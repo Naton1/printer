@@ -1,0 +1,45 @@
+{# First-run setup: broker keys, a model sign-in, then a first strategy that needs
+   no model. Shown until the instance can trade and has a session. Expects `setup`
+   (Setup), `first_start` (the first strategy's StartCard, or none) and
+   `has_sessions`. #}
+{% from "_shared/macros.html" import start_form %}
+{# `sure`: false while done rests on a sign-in this process can't confirm. #}
+{% macro mark(done, sure=true) %}<span class="status-dot {{ ('positive' if sure else 'dim') if done else 'warning' }}"></span>{% endmacro %}
+<section id="setup" class="setup-card" aria-labelledby="setup-title">
+    <h2 id="setup-title">{{ "Set up Printer" if setup.missing else "Start your first strategy" }}</h2>
+    <ol class="setup-steps">
+        <li>
+            <strong>{{ mark(setup.has_broker) }}Broker keys</strong>
+            <ul>
+                {% for b in setup.brokers %}
+                <li>{{ b.name }} <span class="dim">({{ b.markets }})</span>:
+                    {% if b.refused %}refused when Printer started. {{ b.refused }}
+                    {%- elif b.configured %}configured
+                    {%- else %}set {% for key in b.env_keys %}<code>{{ key }}</code>{{ " and " if not loop.last }}{% endfor %} in <code>.env</code>{% endif %}</li>
+                {% endfor %}
+            </ul>
+            <small class="dim">A strategy needs keys only for the markets it trades.{% if not live %} Free Alpaca paper keys are enough to begin.{% endif %}</small>
+        </li>
+        <li>
+            <strong>{{ mark(setup.has_login, sure=setup.has_confirmed_login) }}Model sign-in</strong>, for agent strategies
+            <ul>
+                {% for login in setup.logins %}
+                <li>{{ login.label }} <span class="dim">({{ login.harness }})</span>: {% if login.signed_in %}{{ login.detail }}{% else %}not signed in. {{ login.step[:1] | upper }}{{ login.step[1:] }}{% endif %}</li>
+                {% endfor %}
+            </ul>
+            {% if not setup.has_login %}<small class="warning">No model sign-in yet: an agent strategy needs one of these. <code>noop</code> needs none.</small>{% endif %}
+        </li>
+        <li>
+            <strong>{{ mark(has_sessions) }}A first strategy</strong>
+            {% if has_sessions %}
+            <p>Your sessions are below.</p>
+            {% elif first_start %}
+            <p><code>{{ first_start.strategy.name }}</code> runs the cycle loop with no model and places no orders.{% if first_start.blocked %} <span class="warning">{{ first_start.blocked }}</span>{% endif %}</p>
+            {{ start_form(first_start, "Start " ~ first_start.strategy.name) }}
+            {% else %}
+            <p>Pick one from <strong>Start Strategy</strong> below.</p>
+            {% endif %}
+        </li>
+    </ol>
+    <small class="dim">Restart Printer after editing <code>.env</code>.</small>
+</section>

@@ -1,0 +1,27 @@
+{% extends "base.html" %}
+{% block title %}Runs &mdash; Printer Dashboard{% endblock %}
+{% block content %}
+
+<div class="section-header">
+    <hgroup>
+        <h1>Runs</h1>
+        <p>Every agent run across the system — main cycles, watchers, dreams, ops monitor.</p>
+    </hgroup>
+</div>
+
+<form method="get" action="/runs" class="filter-bar">
+    <select name="agent_type" aria-label="Agent type" onchange="this.form.submit()">
+        <option value="" {% if not agent_type_filter %}selected{% endif %}>All types</option>
+        {% for opt in agent_type_options %}
+        <option value="{{ opt.value }}" {% if agent_type_filter == opt.value %}selected{% endif %}>{{ opt.label }}</option>
+        {% endfor %}
+    </select>
+    <input type="text" name="session_id" aria-label="Session id" value="{{ session_filter or '' }}" placeholder="Filter by session id…"/>
+    {% if agent_type_filter or session_filter %}
+    <a class="outline btn-sm" role="button" href="/runs">Clear</a>
+    {% endif %}
+</form>
+
+{% include "_runs/table.html" %}
+
+{% endblock %}

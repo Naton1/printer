@@ -1,0 +1,2783 @@
+/* Overrides for Pico CSS dark theme */
+
+:root {
+    /* Arctic-blue palette: deep cool navy-black, ice-blue accent, page darker
+       than surfaces for depth. P&L green/red are semantic and stay untouched. */
+    --bg: #0a0e14;
+    --surface-1: #121824;
+    --surface-2: #1a2232;
+    --border: #263042;
+    --border-strong: #384660;
+    --text: #e6ecf4;
+    --muted: #9aa7ba;
+    --dim: #7f8ca0;
+    --accent: #4cc2ff;
+    --accent-hover: #7ad2ff;
+    --positive: #3fb950;
+    --negative: #f85149;
+    --warning: #d9a13e;
+    --system: #bd93f9;
+    --crypto: #f7931a;
+
+    /* Type scale — --fs-xs floors micro-text at 11px for phone legibility */
+    --fs-xs: 0.6875rem;
+    --fs-sm: 0.75rem;
+    --fs-base: 0.875rem;
+    --fs-lg: 1.25rem;
+    --fs-xl: 2rem;
+    --font-numeric: ui-monospace, "SF Mono", "Cascadia Mono", Menlo, Consolas, monospace;
+
+    /* Radius scale */
+    --radius-sm: 4px;
+    --radius-md: 6px;
+    --radius-lg: 10px;
+    --radius-full: 999px;
+
+    /* Elevation — dark-tuned: inset top highlight + drop shadow */
+    --shadow-1: 0 1px 2px rgba(0, 0, 0, 0.35);
+    --shadow-2: 0 6px 16px rgba(0, 0, 0, 0.4);
+    --card-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04), var(--shadow-1);
+
+    /* Chart tokens — consumed by the SVG chart rules (.pchart-*) below */
+    --chart-grid: rgba(127, 140, 160, 0.18);
+    --chart-area-top: rgba(76, 194, 255, 0.16);
+    --chart-area-bottom: rgba(76, 194, 255, 0.02);
+
+    /* Layout */
+    --content-max: 1440px;
+    --content-max-wide: 1800px;
+    --gutter: clamp(1rem, 2.5vw, 2rem);
+
+    /* Bridge into Pico so existing var(--pico-*) references pick up the theme */
+    --pico-background-color: var(--bg);
+    --pico-card-background-color: var(--surface-1);
+    --pico-muted-border-color: var(--border);
+    --pico-border-radius: var(--radius-md);
+    --pico-card-box-shadow: var(--card-shadow);
+    --pico-color: var(--text);
+    --pico-muted-color: var(--muted);
+    --pico-primary: var(--accent);
+    --pico-primary-background: var(--accent);
+    --pico-primary-border: var(--accent);
+    --pico-primary-underline: color-mix(in srgb, var(--accent) 50%, transparent);
+    --pico-primary-hover: var(--accent-hover);
+    --pico-primary-hover-background: var(--accent-hover);
+    --pico-primary-hover-border: var(--accent-hover);
+    --pico-primary-hover-underline: var(--accent-hover);
+    --pico-primary-focus: color-mix(in srgb, var(--accent) 40%, transparent);
+    --pico-primary-inverse: #0a1018;
+    --pico-secondary: var(--muted);
+    --pico-secondary-hover: var(--text);
+    --pico-secondary-border: var(--border-strong);
+    --pico-secondary-hover-border: var(--muted);
+    --pico-secondary-background: var(--border-strong);
+    --pico-secondary-hover-background: var(--muted);
+    --pico-secondary-focus: color-mix(in srgb, var(--muted) 40%, transparent);
+    --pico-secondary-inverse: var(--bg);
+    --pico-text-selection-color: color-mix(in srgb, var(--accent) 20%, transparent);
+    /* Tighten Pico defaults for dashboard density. Pico grows the root to 20px
+       at >=1280px; the type scale is built on 16px. */
+    --pico-font-size: 100%;
+    --pico-block-spacing-vertical: 0.5rem;
+    --pico-block-spacing-horizontal: 0.75rem;
+    --pico-typography-spacing-vertical: 0.75rem;
+}
+
+/* Keyboard focus: a solid accent ring, where Pico's is a 40% glow (about 2.4:1
+   on the page). Text fields keep Pico's own: their border turns accent. */
+:focus-visible,
+details summary:focus-visible:not([role]) { outline: 2px solid var(--accent); outline-offset: 2px; }
+:is(input:not([type="checkbox"], [type="radio"]), select, textarea):focus-visible { outline: none; }
+
+/* Remove Pico's default dotted underline on tooltip elements */
+[data-tooltip]:not(a,button,input,[role=button]) { border-bottom: none; }
+/* Remove Pico's margin-bottom on open details summaries */
+details[open] > summary { margin-bottom: 0; }
+
+/* Centered content column — kills the full-bleed sprawl on wide monitors.
+   Logs opts into the wider cap via layout-wide (long lines earn width). */
+main.container-fluid,
+.topbar nav.container-fluid,
+.site-footer {
+    max-width: var(--content-max);
+    margin-inline: auto;
+    padding-inline: var(--gutter);
+}
+main.container-fluid.layout-wide { max-width: var(--content-max-wide); }
+.topbar {
+    /* Neutralize Pico's body>header padding-block */
+    padding-block: 0;
+    border-bottom: 1px solid var(--border);
+    background: var(--bg);
+    z-index: 50;
+}
+
+/* Element-level tightening */
+nav.container-fluid { margin-bottom: 0; }
+.brand {
+    font-size: var(--fs-lg);
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    text-decoration: none;
+    color: var(--pico-color) !important;
+}
+.brand-icon {
+    width: 1.3em;
+    height: 1.3em;
+    vertical-align: -0.28em;
+    margin-right: 0.15rem;
+}
+main.container-fluid { padding-top: 0.5rem; overflow-x: clip; }
+/* A page's title is its h1, sized as the h2 it replaced */
+main h1 { --pico-font-size: 1.75rem; --pico-line-height: 1.15; }
+main h1, h2 { margin-bottom: 0.5rem; }
+h3 { margin-top: 0; margin-bottom: 0.5rem; }
+hgroup { margin-bottom: 0.5rem; }
+th, td { padding: 0.5rem 0.6rem; white-space: nowrap; }
+/* Inside small text, <small> (the UA's 1/1.2) and code in it compound below legibility */
+small { font-size: max(1em / 1.2, var(--fs-xs)); }
+small code { font-size: max(0.875em, var(--fs-xs)); }
+
+/* P&L coloring */
+.positive { color: var(--positive); }
+.negative { color: var(--negative); }
+.warning { color: var(--warning); }
+.dim { color: var(--dim); }
+
+/* A stamp or chart caption whose refresh failed reads as a warning */
+#last-update.stale,
+.chart-asof.stale { color: var(--warning); }
+.stale-note { display: none; }
+
+/* Layout / text utilities */
+.flex-between { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; }
+.prewrap { white-space: pre-wrap; word-wrap: break-word; }
+/* Long prose keeps a readable line length; the card around it stays full width */
+.sidebar-card p,
+.agent-note-body,
+.agent-notes :is(dd, pre),
+.note-history-content,
+.diff { max-width: 100ch; }
+/* A prose cell wraps (keeping its line breaks) instead of stretching its table;
+   its row's cells line up on the first line */
+td.wrap {
+    white-space: pre-line;
+    overflow-wrap: anywhere;
+    min-width: 24rem;
+}
+tr:has(> td.wrap) > td { vertical-align: baseline; }
+
+/* Running-memory diff (light dream detail) */
+.diff { max-height: 32rem; overflow-y: auto; }
+.diff span { display: block; }
+.diff .diff-add { color: var(--positive); background: color-mix(in srgb, var(--positive) 12%, transparent); }
+.diff .diff-del { color: var(--negative); background: color-mix(in srgb, var(--negative) 12%, transparent); }
+.diff .diff-ctx { color: var(--dim); }
+.diff .diff-gap { color: var(--dim); text-align: center; }
+
+/* Nav layout: brand + links packed left, actions pushed right. Explicit so the
+   three <ul> groups don't get spread apart by Pico's space-between. Too narrow
+   for one row (tablet widths), the actions wrap to a second row rather than
+   squeezing every group. The burger only appears under the phone breakpoint
+   (see @media max-width:600px). */
+nav.container-fluid { justify-content: flex-start; flex-wrap: wrap; }
+nav.container-fluid > .nav-actions { margin-left: auto; }
+/* Specificity must beat Pico's `[type=checkbox] ~ label` (the burger follows the
+   toggle checkbox), so scope under nav.container-fluid. */
+nav.container-fluid .nav-burger { display: none; }
+
+/* Status badges */
+.status-running { color: var(--positive); font-weight: bold; }
+.status-sleeping { color: var(--accent); }
+.status-stopping { color: var(--warning); }
+.status-stopped { color: var(--dim); }
+.status-failed { color: var(--negative); }
+.status-degraded { color: var(--warning); }
+
+/* Summary bar */
+.summary-bar {
+    display: flex;
+    gap: 0.75rem;
+    margin-bottom: 0.75rem;
+    flex-wrap: wrap;
+}
+.summary-link {
+    flex: 1 1 auto;
+    min-width: 100px;
+    text-decoration: none;
+    color: inherit;
+}
+/* Linked tiles fill their link wrapper so all tiles in a row match height */
+.summary-link article { height: 100%; }
+.summary-link article {
+    transition: border-color 0.15s;
+    cursor: pointer;
+}
+.summary-link:hover article {
+    border-color: var(--border-strong);
+}
+
+/* Home attention line: a red list of what needs the operator, then one dim
+   status line that reads as the all-clear when the list is empty */
+.attention { margin-bottom: 0.75rem; }
+.attention ul { list-style: none; margin: 0; padding: 0; }
+.attention li { list-style: none; margin: 0; }
+.attention a { --pico-text-decoration: none; }
+.attention a:hover { --pico-text-decoration: underline; }
+.attention .attention-needs {
+    padding: 0.45rem 0.75rem;
+    margin-bottom: 0.4rem;
+    border: 1px solid color-mix(in srgb, var(--negative) 45%, transparent);
+    border-radius: var(--radius-lg);
+    background: color-mix(in srgb, var(--negative) 8%, var(--surface-1));
+}
+.attention-needs li { display: flex; gap: 0.45rem; padding: 0.15rem 0; }
+.attention-needs li::before { content: "\26A0"; color: var(--negative); }
+.attention-needs a { color: var(--text); }
+.attention-status {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0 0.45rem;
+    font-size: var(--fs-sm);
+    color: var(--dim);
+}
+/* Separators trail their item, so a wrapped line never starts with one */
+.attention-status li:not(:last-child)::after { content: "\00B7"; margin-left: 0.45rem; }
+.attention-status a { color: var(--dim); }
+.attention-status a:hover { color: var(--text); }
+.attention-clear { color: var(--muted); }
+.attention-clear.status-dot::before { background: var(--positive); }
+.attention-setup { color: var(--warning); }
+.attention-setup.status-dot::before { background: var(--warning); }
+.attention-status .attention-setup a { color: var(--warning); }
+.status-note { white-space: nowrap; }
+.sessions-table .status-note { white-space: normal; }
+
+/* Ops nav badge: the attention line's needs-you count */
+.nav-badge {
+    display: inline-block;
+    min-width: 1.2rem;
+    margin-left: 0.3rem;
+    padding: 0 0.3rem;
+    border-radius: var(--radius-full);
+    background: var(--negative);
+    color: var(--bg);
+    font-size: var(--fs-xs);
+    font-weight: 700;
+    line-height: 1.2rem;
+    text-align: center;
+    vertical-align: 0.1em;
+}
+.nav-badge[hidden] { display: none; }
+
+/* Card language — one recipe for card-like surfaces. Hover affordances live
+   only on genuinely clickable cards. */
+.summary-bar article,
+.setup-card,
+.sidebar-card,
+.strategy-card,
+.ops-finding-card,
+.session-header-right,
+.pnl-cal-details,
+.chart-card {
+    background: var(--surface-1);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
+    box-shadow: var(--card-shadow);
+}
+/* Topbar nav: quiet links, accent underline marks the current page */
+.nav-links a {
+    color: var(--muted);
+    text-decoration: none;
+    position: relative;
+}
+.nav-links a:hover {
+    color: var(--text);
+}
+.nav-links a[aria-current="page"] {
+    color: var(--text);
+}
+@media (min-width: 601px) {
+    .topbar {
+        position: sticky;
+        top: 0;
+        background: color-mix(in srgb, var(--bg) 88%, transparent);
+        backdrop-filter: blur(8px);
+        -webkit-backdrop-filter: blur(8px);
+    }
+    /* Underline the label text itself — a border on the link box would
+       follow Pico's rounded corners and curl up at the ends */
+    .nav-links a[aria-current="page"]::after {
+        content: "";
+        position: absolute;
+        inset-inline: 0.65rem;
+        bottom: 0;
+        height: 2px;
+        border-radius: var(--radius-full);
+        background: var(--accent);
+    }
+}
+
+/* Session header: title+meta left, account card right */
+.session-header {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 1.5rem;
+    margin-bottom: 0.5rem;
+}
+.session-header-left { flex: 1; min-width: 0; }
+/* Right-side cluster: action controls sit to the left of the account box, on
+   one row in the top-right corner. */
+.session-header-controls {
+    flex-shrink: 0;
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    gap: 0.75rem;
+}
+.session-header-actions { display: flex; align-items: center; gap: 0.4rem; }
+.session-header-right {
+    flex-shrink: 0;
+    display: grid;
+    grid-template-columns: repeat(3, auto);
+    gap: 0 1.5rem;
+    padding: 0.5rem 0.75rem;
+    font-size: var(--fs-base);
+}
+.acct-cell { white-space: nowrap; }
+.acct-cell-label {
+    color: var(--dim);
+    font-weight: 600;
+    font-size: var(--fs-sm);
+    line-height: 1.2;
+}
+
+/* Title row: strategy name + P&L inline. Wraps as whole units — when the row
+   is tight, the P&L pair drops below the name instead of flex-shrink squeezing
+   the title and wrapping the session id inside the h2. */
+.session-title-row {
+    display: flex;
+    align-items: baseline;
+    gap: 0.25rem 0.75rem;
+    flex-wrap: wrap;
+    margin-bottom: 0.25rem;
+}
+.session-title-row h1 {
+    margin: 0;
+    flex-shrink: 0;
+    /* Last resort: only a name too long for the whole row wraps internally */
+    max-width: 100%;
+    /* The name is a label; the P&L is the hero number. Sizing the title under
+       the hero also lets typical name + P&L rows fit on one line. */
+    font-size: 1.5rem;
+}
+.session-title-row h1 small { font-size: var(--fs-base); }
+/* Value + return pill wrap together, never orphaning the pill */
+.hero-pnl {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 0.75rem;
+    flex-shrink: 0;
+}
+.hero-pnl-value {
+    font-size: var(--fs-xl);
+    font-family: var(--font-numeric);
+    font-variant-numeric: tabular-nums;
+    font-weight: 600;
+    line-height: 1.1;
+}
+.hero-pnl-return {
+    font-size: var(--fs-base);
+    font-weight: 600;
+    padding: 0.1rem 0.55rem;
+    border-radius: var(--radius-full);
+}
+.hero-pnl-return.positive { background: color-mix(in srgb, var(--positive) 15%, transparent); }
+.hero-pnl-return.negative { background: color-mix(in srgb, var(--negative) 15%, transparent); }
+.hero-pnl-meta {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    font-size: var(--fs-sm);
+    color: var(--muted);
+    flex-wrap: wrap;
+}
+.hero-pnl-meta a { --pico-text-decoration: none; }
+.hero-pnl-meta a:hover { --pico-text-decoration: underline; }
+
+/* Stat tiles — every summary bar's labeled numeric tiles (home, session
+   metrics, detail pages). Tiles size to their content (flex-basis auto): a compound value gets a wide
+   tile on one line, and an overflowing tile wraps whole to the next row —
+   never squeezed into multi-line fragments by equal-width division. The cap
+   keeps a tile that wraps alone tile-sized instead of spanning its row. */
+.summary-bar article {
+    flex: 1 1 auto;
+    max-width: max(33%, 24rem);
+    min-width: 100px;
+    margin: 0;
+    padding: 0.5rem 0.75rem;
+    font-family: var(--font-numeric);
+    font-variant-numeric: tabular-nums;
+    font-size: 1.05rem;
+}
+.summary-bar article br { display: none; }
+/* A tile's scope in words ("all sessions"), in the label's face, not the figures'. */
+.summary-bar article .tile-scope {
+    font-family: var(--pico-font-family);
+    font-size: var(--fs-xs);
+}
+.summary-bar article .tile-more { display: block; }
+.summary-bar article strong {
+    display: block;
+    font-family: var(--pico-font-family);
+    font-size: var(--fs-xs);
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--dim);
+    margin-bottom: 0.15rem;
+}
+
+/* Status dots — opt-in wrapper so ⚠ spans reusing status colors stay dot-free.
+   A status badge (status_badge macro) mutes its word; its dot carries the color. */
+.status-badge { color: var(--muted); white-space: nowrap; }
+.status-badge > .dot,
+.status-dot::before {
+    content: "";
+    display: inline-block;
+    width: 0.5em;
+    height: 0.5em;
+    border-radius: 50%;
+    background: currentColor;
+    margin-right: 0.35em;
+    vertical-align: 0.05em;
+}
+.status-badge > .dot.status-running,
+.status-dot.status-running::before { animation: pulse 2s ease-in-out infinite; }
+
+/* Chart cards — charts sit on a surface instead of floating on the page;
+   surface/border/radius/shadow come from the shared card-language rule */
+.chart-card {
+    padding: 0.75rem;
+}
+
+/* CSS-only tabs. The bar is a single horizontal-scroll strip at every width
+   so many tabs never wrap into stacked rows. */
+.tabs { position: relative; }
+/* Hidden from view, not from the keyboard: Tab reaches the checked radio and the
+   arrow keys move through the group. Focus is on the checked radio, so its label
+   wears the ring (--tab-focus-ring, set below). Fixed in the viewport, so focusing
+   it (a tap on its label focuses it too) never scrolls the page; base.html scrolls
+   the label into view when a key moved focus there. */
+.tabs > input[type="radio"] {
+    position: fixed;
+    top: 0;
+    left: 0;
+    width: 1px;
+    height: 1px;
+    margin: 0;
+    opacity: 0;
+    pointer-events: none;
+}
+.tabs > input[type="radio"]:focus-visible { outline: none; }
+.tabs:has(> input[type="radio"]:focus-visible) { --tab-focus-ring: 2px solid var(--accent); }
+.tabs label {
+    flex: 0 0 auto;
+    white-space: nowrap;
+    padding: 0.4rem 0.75rem;
+    cursor: pointer;
+    border-bottom: 2px solid transparent;
+    color: var(--dim);
+    font-size: 0.9rem;
+    margin-bottom: -1px;
+}
+.tabs label:hover {
+    color: var(--pico-color);
+    background: color-mix(in srgb, var(--text) 4%, transparent);
+    border-radius: var(--radius-sm) var(--radius-sm) 0 0;
+}
+.tab-bar {
+    display: flex;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+    border-bottom: 1px solid var(--pico-muted-border-color);
+    margin-bottom: 0.75rem;
+}
+.tab-bar::-webkit-scrollbar { display: none; }
+/* Visual break between the trading tabs and the agent-context tabs.
+   Width-neutral (border only) so the divider itself never causes the bar
+   to overflow into a needless few-pixel scroll. */
+.tab-bar label[for="tab-notes"] {
+    border-left: 1px solid var(--border);
+}
+/* min-height keeps the page from jumping when a refresh lands in a panel */
+.tab-panel { display: none; min-height: 12rem; }
+.orders-history-header { margin-top: 1.2em; }
+/* Session tabs — keep in sync with session.html tab inputs */
+/* Checked tab labels on every tabbed page: keep in sync with each page's tab inputs */
+/* Session tab label highlighting */
+#tab-cycles:checked ~ .tab-bar label[for="tab-cycles"],
+#tab-orders:checked ~ .tab-bar label[for="tab-orders"],
+#tab-fills:checked ~ .tab-bar label[for="tab-fills"],
+#tab-settlements:checked ~ .tab-bar label[for="tab-settlements"],
+#tab-trades:checked ~ .tab-bar label[for="tab-trades"],
+#tab-positions:checked ~ .tab-bar label[for="tab-positions"],
+#tab-notes:checked ~ .tab-bar label[for="tab-notes"],
+#tab-messages:checked ~ .tab-bar label[for="tab-messages"],
+#tab-feedback:checked ~ .tab-bar label[for="tab-feedback"],
+#tab-dreams:checked ~ .tab-bar label[for="tab-dreams"],
+#tab-memory:checked ~ .tab-bar label[for="tab-memory"],
+#tab-risk:checked ~ .tab-bar label[for="tab-risk"],
+/* Cycle tab label highlighting */
+#tab-output:checked ~ .tab-bar label[for="tab-output"],
+#tab-cycle-orders:checked ~ .tab-bar label[for="tab-cycle-orders"],
+#tab-tool-calls:checked ~ .tab-bar label[for="tab-tool-calls"],
+#tab-prompt:checked ~ .tab-bar label[for="tab-prompt"],
+/* Check/run detail tab label highlighting */
+#tab-check-output:checked ~ .tab-bar label[for="tab-check-output"],
+#tab-check-tool-calls:checked ~ .tab-bar label[for="tab-check-tool-calls"],
+#tab-check-prompt:checked ~ .tab-bar label[for="tab-check-prompt"],
+#tab-run-output:checked ~ .tab-bar label[for="tab-run-output"],
+#tab-run-tool-calls:checked ~ .tab-bar label[for="tab-run-tool-calls"],
+#tab-run-exposed-tools:checked ~ .tab-bar label[for="tab-run-exposed-tools"],
+#tab-run-prompt:checked ~ .tab-bar label[for="tab-run-prompt"],
+/* Dream detail tab label highlighting */
+#dtab-output:checked ~ .tab-bar label[for="dtab-output"],
+#dtab-tools:checked ~ .tab-bar label[for="dtab-tools"],
+#dtab-prompt:checked ~ .tab-bar label[for="dtab-prompt"],
+/* Ops detail tab label highlighting */
+#otab-output:checked ~ .tab-bar label[for="otab-output"],
+#otab-prompt:checked ~ .tab-bar label[for="otab-prompt"],
+/* Light dream tab label highlighting */
+#ldtab-output:checked ~ .tab-bar label[for="ldtab-output"],
+#ldtab-tools:checked ~ .tab-bar label[for="ldtab-tools"],
+#ldtab-prompt:checked ~ .tab-bar label[for="ldtab-prompt"],
+/* Dream screen tab label highlighting */
+#dstab-output:checked ~ .tab-bar label[for="dstab-output"],
+#dstab-tools:checked ~ .tab-bar label[for="dstab-tools"],
+#dstab-prompt:checked ~ .tab-bar label[for="dstab-prompt"],
+/* Tools page tab label highlighting */
+#ttab-catalog:checked ~ .tab-bar label[for="ttab-catalog"],
+#ttab-recent:checked ~ .tab-bar label[for="ttab-recent"],
+#ttab-subagents:checked ~ .tab-bar label[for="ttab-subagents"] {
+    border-bottom-color: var(--accent);
+    color: var(--pico-color);
+    outline: var(--tab-focus-ring, none);
+    outline-offset: -2px;
+}
+/* Session tab panels */
+#tab-cycles:checked ~ #panel-cycles,
+#tab-orders:checked ~ #panel-orders,
+#tab-fills:checked ~ #panel-fills,
+#tab-settlements:checked ~ #panel-settlements,
+#tab-trades:checked ~ #panel-trades,
+#tab-positions:checked ~ #panel-positions,
+#tab-notes:checked ~ #panel-notes,
+#tab-messages:checked ~ #panel-messages,
+#tab-feedback:checked ~ #panel-feedback,
+#tab-dreams:checked ~ #panel-dreams,
+#tab-memory:checked ~ #panel-memory,
+#tab-risk:checked ~ #panel-risk { display: block; }
+/* Cycle tab panels */
+#tab-output:checked ~ #panel-output,
+#tab-cycle-orders:checked ~ #panel-cycle-orders,
+#tab-tool-calls:checked ~ #panel-tool-calls,
+#tab-prompt:checked ~ #panel-prompt { display: block; }
+/* Check/run detail tab panels */
+#tab-check-output:checked ~ #panel-check-output,
+#tab-check-tool-calls:checked ~ #panel-check-tool-calls,
+#tab-check-prompt:checked ~ #panel-check-prompt,
+#tab-run-output:checked ~ #panel-run-output,
+#tab-run-tool-calls:checked ~ #panel-run-tool-calls,
+#tab-run-exposed-tools:checked ~ #panel-run-exposed-tools,
+#tab-run-prompt:checked ~ #panel-run-prompt { display: block; }
+/* Dream detail tab panels */
+#dtab-output:checked ~ #dpanel-output,
+#dtab-tools:checked ~ #dpanel-tools,
+#dtab-prompt:checked ~ #dpanel-prompt { display: block; }
+/* Ops detail tab panels */
+#otab-output:checked ~ #opanel-output,
+#otab-prompt:checked ~ #opanel-prompt { display: block; }
+/* Light dream tab panels */
+#ldtab-output:checked ~ #ldpanel-output,
+#ldtab-tools:checked ~ #ldpanel-tools,
+#ldtab-prompt:checked ~ #ldpanel-prompt { display: block; }
+/* Dream screen tab panels */
+#dstab-output:checked ~ #dspanel-output,
+#dstab-tools:checked ~ #dspanel-tools,
+#dstab-prompt:checked ~ #dspanel-prompt { display: block; }
+/* Tools page tab panels */
+#ttab-catalog:checked ~ #tpanel-catalog,
+#ttab-recent:checked ~ #tpanel-recent,
+#ttab-subagents:checked ~ #tpanel-subagents { display: block; }
+
+/* Clickable table rows: the primary cell holds a real link (.row-link), so
+   cmd-click, long-press and Enter work natively, and base.html follows it from
+   a click anywhere else on the row. Only that link carries the accent. */
+table.clickable tbody tr:has(.row-link) {
+    cursor: pointer;
+}
+table.clickable tbody tr:has(.row-link):hover {
+    background-color: color-mix(in srgb, var(--accent) 10%, transparent);
+}
+table.clickable tbody tr:has(.row-link:focus-visible) {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
+    background-color: color-mix(in srgb, var(--accent) 10%, transparent);
+}
+.row-link { --pico-text-decoration: none; }
+.row-link:focus-visible { outline: none; }
+table.clickable tbody tr:hover .row-link { --pico-text-decoration: underline; }
+/* Stopped sessions recede so the live ones lead; P&L keeps its color */
+.sessions-table tr[data-status="stopped"],
+.sessions-table tr[data-status="stopped"] .row-link { --pico-color: var(--muted); }
+/* A continuation row (tr.rc-cont) carries more of the row above it: the pair
+   reads, hovers and selects as one row (and one card on the phone). */
+tbody tr:has(+ .rc-cont) > td { border-bottom-color: transparent; }
+tbody tr.rc-cont > td { padding-top: 0; }
+table.clickable tbody tr:has(.row-link):hover + .rc-cont,
+table.clickable tbody tr:has(.row-link):has(+ .rc-cont:hover),
+table.clickable tbody tr:has(.row-link) + .rc-cont:hover {
+    background-color: color-mix(in srgb, var(--accent) 10%, transparent);
+}
+table.clickable tbody tr.row-selected + .rc-cont {
+    background-color: color-mix(in srgb, var(--accent) 8%, transparent);
+}
+/* A live session's newest report under its row; the link fills the spanned
+   width without widening the table */
+.headline-link {
+    width: 0;
+    min-width: 100%;
+    font-size: var(--fs-sm);
+    color: var(--dim);
+    --pico-text-decoration: none;
+}
+.headline-link:hover { color: var(--text); --pico-text-decoration: underline; }
+/* A failing session's latest failure, under its row and in its header */
+.failing-reason {
+    margin: 0;
+    font-size: var(--fs-sm);
+    overflow-wrap: anywhere;
+}
+
+/* Agent output container */
+.agent-output {
+    background: var(--pico-card-background-color);
+    border: 1px solid var(--pico-muted-border-color);
+    border-radius: var(--pico-border-radius);
+    padding: 0.75rem;
+    font-family: var(--pico-font-family-monospace);
+    font-size: var(--fs-sm);
+    max-height: 50vh;
+    overflow-y: auto;
+    overflow-anchor: none;
+}
+/* Dynamic output regions (div, not the static <pre> prompt blocks) reserve
+   space so streamed/loaded content doesn't jump the page on arrival */
+div.agent-output { min-height: 8rem; }
+/* Inside sidebar-card: strip nested card chrome, use separator line */
+.sidebar-card > .agent-output {
+    border: none;
+    border-top: 1px solid var(--pico-muted-border-color);
+    border-radius: 0;
+    background: none;
+    margin: 0.75rem -0.75rem -0.75rem;
+    padding: 0.5rem 0.75rem;
+}
+.agent-output > :first-child { margin-top: 0; }
+.agent-output:empty::before {
+    content: "Waiting for output\2026";
+    color: var(--pico-muted-color);
+}
+
+/* Shared pre inside formatted sections */
+.out-pre {
+    margin: 0;
+    padding: 0.25rem 0.5rem;
+    white-space: pre-wrap;
+    word-wrap: break-word;
+    font-size: var(--fs-sm);
+    font-family: inherit;
+}
+
+/* Thinking blocks — collapsed, dim */
+.out-thinking {
+    margin: 0.3rem 0;
+    border-left: 2px solid var(--dim);
+    border-radius: var(--radius-sm);
+}
+/* Disclosure chevron shared by the output-stream sections and finding cards. */
+.out-thinking > summary::before,
+.out-compaction > summary::before,
+.out-tool > summary::before,
+.ops-finding-body > summary::before { content: "\25B6\FE0E"; font-size: var(--fs-xs); margin-right: 0.35rem; }
+.out-thinking[open] > summary::before,
+.out-compaction[open] > summary::before,
+.out-tool[open] > summary::before,
+.ops-finding-body[open] > summary::before { content: "\25BC\FE0E"; }
+/* ...in place of Pico's right-hand chevron, not beside it */
+.out-thinking > summary::after,
+.out-compaction > summary::after,
+.out-tool > summary::after,
+.ops-finding-body > summary::after { display: none; }
+.out-thinking > summary {
+    cursor: pointer;
+    margin: 0;
+    padding: 0.15rem 0.5rem;
+    color: var(--dim);
+    font-size: var(--fs-sm);
+    font-style: italic;
+    user-select: none;
+    list-style: none;
+}
+.out-thinking > .out-pre {
+    color: var(--dim);
+}
+
+/* Compaction — system-action accent, collapsed by default */
+.out-compaction {
+    margin: 0.3rem 0;
+    border-left: 2px solid var(--system);
+    border-radius: var(--radius-sm);
+    background: color-mix(in srgb, var(--system) 4%, transparent);
+}
+.out-compaction > summary {
+    cursor: pointer;
+    margin: 0;
+    padding: 0.15rem 0.5rem;
+    color: var(--system);
+    font-size: var(--fs-sm);
+    user-select: none;
+    list-style: none;
+}
+.out-compaction > .out-pre,
+.out-notice > .out-pre {
+    color: var(--dim);
+}
+
+/* Notice — system message injected into the run (deadline/time/budget) */
+.out-notice {
+    margin: 0.3rem 0;
+    border-left: 2px solid var(--system);
+    border-radius: var(--radius-sm);
+    background: color-mix(in srgb, var(--system) 4%, transparent);
+    padding: 0.15rem 0.5rem;
+}
+.out-notice-label {
+    display: block;
+    color: var(--system);
+    font-size: var(--fs-sm);
+    font-weight: 600;
+}
+
+/* Tool calls — accent border, open by default */
+.out-tool {
+    margin: 0.3rem 0;
+    border: 1px solid var(--pico-muted-border-color);
+    border-radius: var(--pico-border-radius);
+    background: color-mix(in srgb, var(--accent) 3%, transparent);
+}
+.out-tool > summary {
+    cursor: pointer;
+    margin: 0;
+    padding: 0.25rem 0.5rem;
+    font-weight: 600;
+    font-size: var(--fs-sm);
+    color: var(--accent);
+    user-select: none;
+    list-style: none;
+}
+.out-tool > .out-pre {
+    color: var(--pico-muted-color);
+    border-top: 1px solid var(--pico-muted-border-color);
+}
+/* Tool calls with no args — plain label, not expandable */
+.out-tool-empty {
+    margin: 0.3rem 0;
+    padding: 0.25rem 0.5rem;
+    font-weight: 600;
+    font-size: var(--fs-sm);
+    color: var(--accent);
+}
+
+/* Tool results — green left border */
+.out-result {
+    margin: 0.15rem 0;
+    border-left: 2px solid var(--positive);
+}
+.out-result > .out-pre { color: var(--pico-muted-color); }
+
+/* Tool errors — red left border */
+.out-error {
+    margin: 0.15rem 0;
+    border-left: 2px solid var(--negative);
+}
+.out-error > .out-pre { color: var(--negative); }
+
+/* Cycle-level error — prominent red block */
+.out-cycle-error {
+    margin: 0.5rem 0;
+    padding: 0.5rem;
+    border-left: 3px solid var(--negative);
+    background: color-mix(in srgb, var(--negative) 8%, transparent);
+    border-radius: var(--radius-sm);
+}
+.out-cycle-error > .out-pre { color: var(--negative); white-space: pre-wrap; }
+
+/* Run summary — duration, tokens, cost */
+.out-run-summary {
+    margin: 0.5rem 0 0.15rem 0;
+    border-top: 1px solid var(--pico-muted-border-color);
+    padding-top: 0.3rem;
+}
+.out-run-summary > .out-pre {
+    color: var(--dim);
+    font-size: var(--fs-sm);
+}
+
+/* Agent text — primary content, stands out */
+.out-text {
+    white-space: pre-wrap;
+    word-wrap: break-word;
+    padding: 0.2rem 0;
+    font-size: var(--fs-base);
+    color: var(--pico-color);
+    line-height: 1.5;
+}
+
+/* ── Streaming mode (flat self-contained divs for SSE beforeend) ── */
+
+/* Section markers — label when a new section starts */
+.out-marker {
+    font-size: var(--fs-sm);
+    padding: 0.15rem 0.5rem;
+    margin: 0.6rem 0 0 0;
+    border-top: 1px solid var(--pico-muted-border-color);
+    padding-top: 0.4rem;
+    user-select: none;
+}
+.out-marker:first-child {
+    border-top: none;
+    margin-top: 0;
+}
+.out-marker-thinking {
+    color: var(--dim);
+    font-style: italic;
+    border-left: 2px solid var(--dim);
+}
+.out-marker-compaction,
+.out-marker-notice {
+    color: var(--system);
+    font-weight: 600;
+    border-left: 2px solid var(--system);
+}
+.out-marker-tool {
+    color: var(--accent);
+    font-weight: 600;
+    border: 1px solid var(--pico-muted-border-color);
+    border-bottom: none;
+    border-radius: var(--pico-border-radius) var(--pico-border-radius) 0 0;
+    background: color-mix(in srgb, var(--accent) 3%, transparent);
+    padding: 0.25rem 0.5rem;
+}
+
+/* Timestamps on section markers */
+.out-ts {
+    font-size: var(--fs-xs);
+    color: var(--dim);
+    font-weight: normal;
+    font-style: normal;
+    margin-left: 0.5rem;
+    opacity: 0.7;
+}
+
+/* Tool call ID badge — short identifier for matching calls to results */
+.out-id {
+    font-size: var(--fs-xs);
+    color: var(--dim);
+    opacity: 0.7;
+    padding: 0.05rem 0.2rem;
+    margin-left: 0.3rem;
+    background: rgba(128, 128, 128, 0.08);
+    border-radius: var(--radius-sm);
+}
+
+/* Result/error labels (tool name matching call → result) */
+.out-result-label,
+.out-error-label {
+    font-size: var(--fs-xs);
+    color: var(--dim);
+    padding: 0.15rem 0.5rem;
+    display: block;
+}
+.out-error-label {
+    color: var(--negative);
+}
+
+/* Streaming result/error markers */
+.out-marker-result {
+    font-size: var(--fs-xs);
+    color: var(--dim);
+    padding: 0.15rem 0.5rem;
+    margin: 0;
+    border: 1px solid var(--pico-muted-border-color);
+    border-top: none;
+    border-radius: 0 0 var(--pico-border-radius) var(--pico-border-radius);
+    background: color-mix(in srgb, var(--accent) 2%, transparent);
+}
+.out-marker-error {
+    font-size: var(--fs-xs);
+    color: var(--negative);
+    padding: 0.15rem 0.5rem;
+    margin: 0;
+}
+.out-marker-cycle-error {
+    font-size: var(--fs-sm);
+    font-weight: 600;
+    color: var(--negative);
+    padding: 0.25rem 0.5rem;
+}
+.out-marker-summary {
+    font-size: var(--fs-xs);
+    color: var(--dim);
+    border-top: 1px solid var(--pico-muted-border-color);
+    padding-top: 0.4rem;
+    margin-top: 0.5rem;
+}
+
+/* Subagent context markers */
+.out-subagent-header {
+    font-size: var(--fs-sm);
+    font-weight: 600;
+    padding: 0.25rem 0.5rem;
+    margin: 0.6rem 0 0 0;
+    border-top: 1px solid var(--pico-muted-border-color);
+    padding-top: 0.4rem;
+}
+.out-subagent-header-enter {
+    color: var(--accent);
+    border-left: 3px solid var(--accent);
+}
+.out-subagent-header-exit {
+    color: var(--dim);
+    border-left: 3px solid var(--dim);
+}
+.out-marker-subagent {
+    font-weight: 600;
+    color: var(--accent);
+    border-left: 3px solid var(--accent);
+}
+.out-marker-main {
+    color: var(--dim);
+    border-left: 3px solid var(--dim);
+}
+
+/* Content chunks — each is a self-contained div */
+.out-chunk {
+    white-space: pre-wrap;
+    word-wrap: break-word;
+    font-size: var(--fs-sm);
+    padding: 0.1rem 0.5rem;
+    margin: 0;
+    font-family: inherit;
+}
+.out-chunk-thinking {
+    color: var(--dim);
+    border-left: 2px solid var(--dim);
+}
+.out-chunk-compaction,
+.out-chunk-notice {
+    color: var(--dim);
+    border-left: 2px solid var(--system);
+    background: color-mix(in srgb, var(--system) 4%, transparent);
+}
+.out-chunk-tool {
+    color: var(--pico-muted-color);
+    border-left: 1px solid var(--pico-muted-border-color);
+    border-right: 1px solid var(--pico-muted-border-color);
+    background: color-mix(in srgb, var(--accent) 3%, transparent);
+}
+.out-chunk-result {
+    border-left: 2px solid var(--positive);
+    color: var(--pico-muted-color);
+}
+.out-chunk-error {
+    border-left: 2px solid var(--negative);
+    color: var(--negative);
+}
+.out-chunk-summary {
+    color: var(--dim);
+    font-size: var(--fs-sm);
+}
+.out-chunk-cycle-error {
+    border-left: 3px solid var(--negative);
+    background: color-mix(in srgb, var(--negative) 8%, transparent);
+    color: var(--negative);
+}
+.out-chunk-plain {
+    font-size: var(--fs-base);
+    color: var(--pico-color);
+    line-height: 1.5;
+    padding: 0.2rem 0;
+}
+
+/* Streaming indicator — pulsing dot while agent is running */
+.agent-output.streaming {
+    position: relative;
+}
+.agent-output.streaming::after {
+    content: "";
+    position: sticky;
+    bottom: 0;
+    display: block;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--positive);
+    margin-left: auto;
+    animation: pulse 1.5s ease-in-out infinite;
+}
+@keyframes pulse {
+    0%, 100% { opacity: 0.3; }
+    50% { opacity: 1; }
+}
+.flash { animation: flash-bg 0.9s ease-out 1; border-radius: var(--radius-sm); }
+@keyframes flash-bg {
+    0% { background: color-mix(in srgb, var(--accent) 55%, transparent); }
+    100% { background: transparent; }
+}
+.agent-output.stream-stalled {
+    position: relative;
+    border-left: 2px solid var(--warning);
+}
+.agent-output.stream-stalled::before {
+    content: "\26A0 live stream stalled — reconnecting\2026";
+    display: block;
+    position: sticky;
+    top: 0;
+    color: var(--warning);
+    font-size: var(--fs-sm);
+    font-weight: bold;
+    margin-bottom: 0.3rem;
+}
+
+/* Equity chart */
+.chart-footer { flex-wrap: wrap; row-gap: 0.35rem; }
+.chart-captions { display: flex; flex-direction: column; }
+.chart-range {
+    display: flex;
+    gap: 0.25rem;
+    width: auto;  /* override Pico's full-width [role=group] segmented bar */
+    margin: 0;    /* drop Pico's [role=group] bottom margin (was a 20px blank gap) */
+}
+.range-btn {
+    flex: 0 0 auto;  /* override Pico's [role=group] child flex:1 stretch */
+    padding: 0.1rem 0.6rem;
+    font-size: var(--fs-sm);
+    line-height: 1.4;
+    width: auto;
+    margin: 0;
+    color: var(--dim);
+    background: transparent;
+    border: 1px solid var(--pico-muted-border-color);
+    border-radius: var(--pico-border-radius);
+}
+/* --text, not --pico-color: Pico rebinds --pico-color inside <button> */
+.range-btn:hover { color: var(--text); }
+.range-btn.active {
+    color: var(--accent);
+    border-color: var(--accent);
+}
+
+/* Custom-window pill: its label becomes the applied range ("Mar 3 – Mar 10"),
+   so it needs room to grow but must not push the presets off a phone. */
+.range-btn-custom {
+    max-width: 11rem;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+}
+/* Date-pair panel behind that pill (surface shared with .reason-pop). */
+.range-pop {
+    min-width: 15rem;
+    padding: 0.75rem;
+}
+.range-pop-field {
+    display: block;
+    margin-bottom: 0.5rem;
+    font-size: var(--fs-xs);
+    color: var(--muted);
+}
+.range-pop input[type="date"] {
+    width: 100%;
+    /* Pico sets an explicit height on inputs; without this it wins over the
+       padding below and the field renders ~25px taller than the panel wants. */
+    height: auto;
+    margin: 0.2rem 0 0;
+    padding: 0.3rem 0.5rem;
+    font-size: var(--fs-sm);
+    color: var(--text);
+    background: var(--surface-1);
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-sm);
+    color-scheme: dark;  /* dark native calendar icon + picker, not black-on-dark */
+}
+.range-pop input[type="date"]::-webkit-calendar-picker-indicator {
+    cursor: pointer;
+}
+.range-pop-err {
+    margin: 0 0 0.5rem;
+    font-size: var(--fs-xs);
+    color: var(--negative);
+}
+.range-pop-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 0.5rem;
+}
+/* Pin the panel to the pill that opened it — centered in the viewport it reads
+   as unrelated to the chart. Phones are excluded on purpose: there the UA's
+   centering is the better reach target (same call .reason-pop makes), and it's
+   also the graceful fallback wherever anchor positioning is missing. */
+@media (min-width: 601px) {
+    @supports (position-area: block-end) {
+        .range-btn-custom { anchor-name: --range-pop-anchor; }
+        .range-pop {
+            position-anchor: --range-pop-anchor;
+            position-area: block-end span-inline-start;
+            position-try-fallbacks: block-start span-inline-start;
+            margin: 0.35rem 0 0;
+        }
+    }
+}
+
+.chart-container {
+    margin: 0.75rem 0;
+    min-height: 300px;
+}
+
+/* Hand-rolled SVG equity chart (pchart.js) */
+.pchart {
+    display: block;
+    touch-action: pan-y;  /* horizontal drags scrub the crosshair, page still scrolls */
+}
+.pchart text {
+    fill: var(--dim);
+    font-family: var(--font-numeric);
+    font-size: var(--fs-xs);
+}
+.pchart-grid line { stroke: var(--chart-grid); }
+.pchart-grid line.pchart-grid-zero { stroke: var(--border-strong); }
+.pchart-stop-top { stop-color: var(--chart-area-top); }
+.pchart-stop-bottom { stop-color: var(--chart-area-bottom); }
+.pchart-line {
+    fill: none;
+    stroke-width: 2;
+    stroke-linejoin: round;
+    stroke-linecap: round;
+}
+.pchart-line--accent { stroke: var(--accent); }
+.pchart-line--bench { stroke: var(--dim); stroke-dasharray: 4 4; }
+.pchart-fill--accent { fill: var(--accent); }
+.pchart-fill--bench { fill: var(--dim); }
+.pchart-key--accent { background: var(--accent); }
+/* Dashed like its line */
+.pchart-key--bench { background: repeating-linear-gradient(90deg, var(--dim) 0 4px, transparent 4px 8px); }
+.pchart-marker { stroke: var(--surface-1); stroke-width: 2; }  /* surface ring */
+.pchart-crosshair line { stroke: var(--border-strong); }
+.pchart-key {
+    width: 12px;
+    height: 2px;
+    border-radius: 1px;
+    flex: 0 0 auto;
+}
+.pchart-tooltip {
+    position: absolute;
+    pointer-events: none;
+    background: var(--surface-2);
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-md);
+    box-shadow: var(--shadow-2);
+    padding: 0.3rem 0.55rem;
+    font-size: var(--fs-xs);
+    white-space: nowrap;
+    z-index: 10;
+}
+.pchart-tooltip-time { color: var(--muted); margin-bottom: 0.15rem; }
+.pchart-tooltip-row {
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+}
+.pchart-tooltip-val {
+    color: var(--text);
+    font-weight: 600;
+    font-family: var(--font-numeric);
+}
+.pchart-tooltip-label { color: var(--muted); }
+.pchart-legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.25rem 0.9rem;
+    padding: 0.1rem 0 0.35rem;
+    font-size: var(--fs-xs);
+    color: var(--muted);
+}
+.pchart-legend-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+}
+
+/* Daily P&L calendar */
+.pnl-cal-details {
+    padding: 0.75rem;
+}
+.pnl-cal-details summary {
+    cursor: pointer;
+    font-weight: 600;
+    font-size: 0.9rem;
+}
+.pnl-cal-details summary:hover { color: var(--accent); }
+.pnl-cal-details[open] summary { margin-bottom: 0.75rem; }
+.pnl-cal-switcher { margin-bottom: 0.6rem; flex-wrap: wrap; }
+.pnl-cal-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 0.6rem;
+}
+.pnl-cal-nav { align-items: center; gap: 0.5rem; }
+.pnl-cal-month { font-size: 0.9rem; }
+.pnl-cal-total { font-weight: 600; }
+.pnl-cal-grid {
+    display: grid;
+    grid-template-columns: repeat(7, 1fr) minmax(4.5rem, auto);
+    gap: 2px;
+}
+.cal-dow {
+    color: var(--dim);
+    font-size: var(--fs-xs);
+    text-align: center;
+    padding-bottom: 0.15rem;
+}
+.cal-day {
+    min-height: 3.2rem;
+    padding: 0.2rem 0.35rem;
+    border: 1px solid var(--pico-muted-border-color);
+    border-radius: var(--pico-border-radius);
+    font-variant-numeric: tabular-nums;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    min-width: 0;
+}
+.cal-day.positive { background: color-mix(in srgb, var(--positive) var(--pnl-a, 10%), transparent); }
+.cal-day.negative { background: color-mix(in srgb, var(--negative) var(--pnl-a, 10%), transparent); }
+.cal-day.cal-today { outline: 1px solid var(--accent); outline-offset: -1px; }
+.cal-day.cal-out { border-color: transparent; }
+.cal-date {
+    align-self: flex-end;
+    font-size: var(--fs-xs);
+    color: var(--dim);
+}
+.cal-pnl { font-size: var(--fs-sm); font-weight: 600; overflow-wrap: break-word; }
+/* Text on a tinted day holds 4.5:1: the date lightens, and on a strong tint the
+   date and P&L read in the body color */
+.cal-day:is(.positive, .negative) .cal-date { color: var(--muted); }
+.cal-day.cal-strong :is(.cal-pnl, .cal-date) { color: var(--text); }
+.cal-pnl-compact { display: none; }
+.cal-week-total {
+    align-self: center;
+    text-align: right;
+    font-size: var(--fs-sm);
+    padding-right: 0.25rem;
+}
+.pnl-cal-empty { margin-top: 0.5rem; font-size: var(--fs-base); }
+@media (max-width: 600px) {
+    .pnl-cal-grid { grid-template-columns: repeat(7, 1fr); gap: 1px; }
+    .cal-week-col { display: none; }
+    .cal-day { min-height: 2.6rem; padding: 0.15rem 0.25rem; }
+    .cal-pnl { font-size: var(--fs-xs); }
+    .cal-pnl-full { display: none; }
+    .cal-pnl-compact { display: inline; }
+}
+
+/* Session comparison — slide/fade transition */
+#compare-bar {
+    max-height: 0;
+    overflow: hidden;
+    opacity: 0;
+    transition: max-height 300ms ease, opacity 200ms ease, margin 200ms ease;
+    margin-top: 0;
+    margin-bottom: 0;
+}
+#compare-bar.visible {
+    max-height: 500px;
+    opacity: 1;
+    margin-bottom: 0.5rem;
+}
+#compare-chart {
+    min-height: 300px;
+}
+
+/* Selected session row highlight */
+table.clickable tbody tr.row-selected {
+    background-color: color-mix(in srgb, var(--accent) 8%, transparent);
+}
+table.clickable tbody tr.row-selected:hover {
+    background-color: color-mix(in srgb, var(--accent) 15%, transparent);
+}
+
+/* Section spacing */
+section {
+    margin-bottom: 1rem;
+}
+
+/* Breadcrumb */
+.breadcrumb {
+    list-style-type: none;
+    display: flex;
+    gap: 0.5rem;
+    padding: 0;
+    margin: 0 0 0.75rem 0;
+    font-size: 0.9rem;
+}
+.breadcrumb li {
+    list-style: none;
+    padding: 0;
+}
+.breadcrumb li::marker {
+    content: none;
+}
+.breadcrumb li + li::before {
+    content: "\203A";
+    margin-right: 0.5rem;
+    color: var(--dim);
+}
+
+/* Right-aligned numeric cells */
+.num { text-align: right; font-variant-numeric: tabular-nums; }
+
+/* Compact tables; tabular numerals keep money columns aligned */
+table {
+    font-size: var(--fs-base);
+    font-variant-numeric: tabular-nums;
+}
+
+/* Responsive table wrapper — wide tables scroll within their own box rather
+   than overflowing the page (main.container-fluid clips any page-level leak). */
+.table-wrap {
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    max-width: 100%;
+    scrollbar-width: thin;
+}
+
+/* Phone-only parts of a row card (see .row-cards in the phone breakpoint) */
+.rc-only { display: none; }
+
+/* Tools table — let name and description wrap; stack tags under name */
+.tools-table td:nth-child(1) { white-space: normal; max-width: 14rem; }
+.tools-table td:nth-child(2) { white-space: normal; max-width: 36rem; }
+.tool-tags { margin-top: 0.25rem; line-height: 1.6; }
+
+/* Subagents table — truncate long descriptions to one line (full text on hover) */
+.subagents-table td:nth-child(3) { max-width: 24rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Ops tables — let text-heavy columns wrap */
+.ops-runs-table td:nth-child(2) { white-space: normal; max-width: 32rem; }
+
+/* Cycles table summary cell — takes the spare width, two lines; full text on hover via title */
+td.cell-summary {
+    white-space: normal;
+    color: var(--muted);
+}
+.clamp-2 {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    overflow: hidden;
+    overflow-wrap: anywhere;
+}
+td.cell-summary .clamp-2 { min-width: 20rem; }
+
+/* Cycle page heading: its number and when it ran, with its neighbors at the right */
+.cycle-heading {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 0.25rem 1rem;
+}
+.cycle-heading h1 { margin-bottom: 0.25rem; }
+.cycle-meta { font-size: var(--fs-sm); color: var(--muted); margin-bottom: 0.5rem; }
+.cycle-nav { display: flex; gap: 0.5rem; }
+.cycle-wake { font-size: var(--fs-sm); color: var(--muted); margin-bottom: 0.5rem; }
+
+/* Ops accounts — one row per account; detail wraps under at phone width */
+.account-rows { list-style: none; padding: 0; margin: 0 0 1rem; }
+.account-row {
+    display: grid;
+    grid-template-columns: minmax(9rem, 16rem) 7rem minmax(0, 1fr);
+    gap: 0.25rem 0.75rem;
+    align-items: baseline;
+    padding: 0.4rem 0;
+    border-bottom: 1px solid var(--border);
+}
+.account-label { font-weight: 600; overflow-wrap: anywhere; }
+.account-error { display: block; font-size: var(--fs-xs); overflow-wrap: anywhere; }
+@media (max-width: 600px) {
+    .account-row { grid-template-columns: minmax(0, 1fr) auto; }
+    .account-detail { grid-column: 1 / -1; }
+}
+
+/* Ops finding cards */
+.ops-finding-card {
+    padding: 0.75rem 1rem;
+    margin-bottom: 0.5rem;
+}
+.ops-finding-card p { margin-bottom: 0.4rem; }
+.ops-finding-card p:last-child { margin-bottom: 0; }
+.ops-finding-card pre.agent-output { max-height: 200px; margin: 0; margin-top: 0.4rem; }
+.ops-finding-header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.25rem 0.75rem;
+    margin-bottom: 0.4rem;
+    font-size: 0.9rem;
+}
+.finding-link { color: var(--dim); text-decoration: none; }
+.finding-link:hover { color: var(--text); text-decoration: underline; }
+/* Collapsed body: the summary line is the teaser; open reveals finding, recommendation, evidence. */
+.ops-finding-body {
+    margin: 0;
+    padding: 0;
+    border: 0;
+}
+.ops-finding-body > summary {
+    cursor: pointer;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    user-select: none;
+}
+.ops-finding-body > summary::-webkit-details-marker { display: none; }
+.ops-finding-body > summary::before { color: var(--dim); }
+/* :not([role]) matches Pico's own summary selector so the dimmed teaser wins once open. */
+.ops-finding-body[open] > summary:not([role]) { color: var(--dim); margin-bottom: 0.4rem; }
+.ops-finding-detail pre.agent-output { max-height: none; }
+/* Operator outcome row: note + Resolve/Dismiss while open, badge + Reopen once triaged. */
+.outcome-form {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem;
+    margin: 0.6rem 0 0;
+    font-size: var(--fs-sm);
+}
+/* Pico makes text inputs full-width; in a flex row that wraps the buttons under it. */
+.outcome-form input[type="text"] {
+    flex: 1 1 8rem;
+    width: auto;
+    min-width: 8rem;
+    height: auto;
+    margin: 0;
+    padding: 0.2rem 0.6rem;
+    font-size: var(--fs-sm);
+}
+/* width:auto must sit on a form-scoped selector: Pico's `form [type=submit]` outranks .btn-sm. */
+.outcome-form button { flex: 0 0 auto; width: auto; }
+.outcome-form .outcome-note { flex: 1 1 12rem; }
+.ops-finding-card.triaged { opacity: 0.65; }
+.ops-finding-card.triaged:hover, .ops-finding-card.triaged:focus-within { opacity: 1; }
+/* A feedback row out of the open queue recedes with its controls row (both carry
+   .off-queue); either row's hover or focus brings the pair back. */
+tbody tr.off-queue > td { opacity: 0.65; }
+tbody tr.off-queue:is(:hover, :focus-within) > td,
+tbody tr.off-queue:is(:hover, :focus-within) + .rc-cont > td,
+tbody tr.off-queue:has(+ .rc-cont:is(:hover, :focus-within)) > td { opacity: 1; }
+.queue-toolbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    margin-bottom: 0.5rem;
+}
+
+/* Loading indicator */
+.htmx-indicator {
+    position: fixed;
+    top: 0;
+    left: 0;
+    right: 0;
+    height: 3px;
+    z-index: 9999;
+    opacity: 0;
+    transition: opacity 200ms;
+}
+.htmx-indicator.htmx-request {
+    opacity: 1;
+    /* Delay the fade-in so sub-300ms background ticks never flash the bar */
+    transition-delay: 300ms;
+}
+.loading-bar {
+    height: 100%;
+    background: var(--accent);
+    animation: loading 1.5s ease-in-out infinite;
+}
+@keyframes loading {
+    0% { width: 0; margin-left: 0; }
+    50% { width: 60%; margin-left: 20%; }
+    100% { width: 0; margin-left: 100%; }
+}
+
+/* Pagination controls */
+.pagination {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0.5rem 0.75rem;
+    font-size: var(--fs-sm);
+}
+.pagination-controls {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+}
+.pagination button:disabled {
+    opacity: 0.3;
+    cursor: not-allowed;
+}
+
+/* Empty states — dashed frame on standalone (non-table-cell) empties so an
+   intentionally blank region reads as designed, not broken */
+.empty-state {
+    text-align: center;
+    padding: 1.5rem 1rem;
+    color: var(--dim);
+}
+div.empty-state {
+    border: 1px dashed var(--border);
+    border-radius: var(--radius-lg);
+}
+/* Already framed by the card — no dashed frame nested inside a solid one */
+.chart-card .empty-state { border: none; }
+.empty-state p {
+    font-size: 1rem;
+    margin-bottom: 0.25rem;
+}
+.empty-state small {
+    opacity: 0.7;
+}
+
+/* Agent notes */
+.agent-notes dt {
+    font-weight: bold;
+    margin-top: 0.75rem;
+    color: var(--pico-color);
+}
+.agent-notes dt small {
+    font-weight: normal;
+}
+.agent-notes dd,
+.agent-note-body {
+    font-size: 0.9rem;
+    color: var(--pico-muted-color);
+    white-space: pre-wrap;
+}
+.agent-notes dd {
+    margin-left: 0;
+    padding: 0.25rem 0;
+    border-bottom: 1px solid var(--pico-muted-border-color);
+}
+.agent-notes dd.note-history-dd {
+    white-space: normal;
+    padding-top: 0;
+}
+.note-history summary {
+    cursor: pointer;
+    display: inline-block;
+}
+.note-history summary small {
+    color: var(--accent);
+}
+.note-history-list {
+    list-style: none;
+    margin: 0.25rem 0 0;
+    padding: 0;
+}
+.note-history-list li {
+    list-style: none;
+    margin-bottom: 0.5rem;
+}
+.note-history-meta {
+    display: flex;
+    align-items: baseline;
+    gap: 0.5rem;
+    margin-bottom: 0.15rem;
+}
+.note-history-content {
+    white-space: pre-wrap;
+    font-size: var(--fs-sm);
+    color: var(--dim);
+    background: var(--surface-2);
+    border-radius: var(--radius-sm);
+    padding: 0.4rem 0.6rem;
+    overflow-wrap: anywhere;
+}
+.reason-overwrite {
+    color: var(--muted);
+    border-color: color-mix(in srgb, var(--muted) 30%, transparent);
+}
+.reason-delete {
+    color: var(--negative);
+    border-color: color-mix(in srgb, var(--negative) 30%, transparent);
+}
+.agent-note {
+    margin: 0;
+    padding: 0.5rem 0;
+    border-bottom: 1px solid var(--pico-muted-border-color);
+    --pico-accordion-open-summary-color: var(--pico-color);
+}
+.agent-note > summary {
+    /* Flex keeps the chevron on the first line when a long key wraps */
+    display: flex;
+    gap: 0.5rem;
+    font-weight: bold;
+    line-height: inherit;
+}
+.agent-note > summary::after { flex: none; margin: 0.25rem 0 0 auto; }
+.agent-note > summary small { font-weight: normal; }
+.agent-note[open] > summary { margin-bottom: 0.25rem; }
+.deleted-notes {
+    margin: 1.25rem 0 0;
+    --pico-accordion-close-summary-color: var(--dim);
+    --pico-accordion-open-summary-color: var(--dim);
+}
+.deleted-notes > summary {
+    line-height: inherit;
+    font-size: var(--fs-sm);
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+}
+
+/* Structured output / sidebar cards */
+.sidebar-card {
+    /* surface/border/radius/shadow come from the shared card-language rule */
+    padding: 0.75rem;
+    margin-bottom: 0.75rem;
+}
+.sidebar-card h4,
+.plan-details > summary {
+    margin: 1rem 0 0.5rem 0;
+    font-size: 0.9rem;
+    color: var(--dim);
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+}
+.sidebar-card h4:first-child {
+    margin-top: 0;
+}
+/* A collapsible card section whose summary reads as one of the card's headings */
+.plan-details {
+    margin: 0;
+    --pico-accordion-close-summary-color: var(--dim);
+    --pico-accordion-open-summary-color: var(--dim);
+}
+.plan-details > summary { font-weight: 700; line-height: inherit; }
+.plan-details[open] > summary { margin-bottom: 0.5rem; }
+.sidebar-card h4 small { font-weight: normal; }
+.sidebar-card h5 { margin: 0.75rem 0 0.25rem 0; font-size: var(--fs-base); }
+.sidebar-card ul { margin: 0; padding-left: 1.25rem; }
+.sidebar-card p + p { margin-top: 0.5rem; }
+/* Trigger-reason callout (watcher pages) — same vertical rhythm as cards */
+.watcher-trigger p { margin: 0; }
+.sidebar-card p {
+    margin: 0;
+    font-size: 0.9rem;
+    white-space: pre-line;
+}
+.report-link {
+    display: inline-block;
+    padding-block: 0.35rem;
+    font-size: var(--fs-sm);
+}
+
+/* Expandable tool call details */
+.tool-detail {
+    font-size: var(--fs-sm);
+    max-height: 300px;
+    overflow-y: auto;
+    margin: 0.5rem 0;
+    padding: 0.5rem;
+    background: var(--pico-card-background-color);
+    border-radius: var(--pico-border-radius);
+}
+.tool-detail pre {
+    white-space: pre-wrap;
+    word-wrap: break-word;
+}
+
+/* Tab panel section headings */
+.tab-panel > h4 {
+    font-size: var(--fs-base);
+    color: var(--dim);
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    margin: 1rem 0 0.5rem 0;
+}
+.tab-panel > h4:first-child {
+    margin-top: 0;
+}
+
+/* Watcher trigger reason accent */
+.watcher-trigger {
+    border-left: 2px solid var(--positive);
+    padding: 0.5rem 0.75rem;
+    margin: 0.5rem 0 0.75rem;
+    font-size: var(--fs-base);
+}
+
+/* Risk utilization bars */
+.risk-utilization {
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+    margin-bottom: 1rem;
+}
+.risk-bar-row {
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+}
+.risk-bar-header {
+    display: flex;
+    justify-content: space-between;
+    font-size: var(--fs-base);
+}
+.risk-bar-label { font-weight: 600; }
+.risk-bar-values { font-variant-numeric: tabular-nums; }
+.risk-bar-track {
+    height: 8px;
+    background: var(--pico-muted-border-color);
+    border-radius: var(--radius-sm);
+    overflow: hidden;
+}
+.risk-bar-track.disabled { opacity: 0.3; }
+.risk-bar-fill {
+    height: 100%;
+    border-radius: var(--radius-sm);
+    transition: width 0.3s ease;
+}
+.risk-bar-fill.positive { background: var(--positive); }
+.risk-bar-fill.warning { background: var(--warning); }
+.risk-bar-fill.negative { background: var(--negative); }
+.risk-bar-fill.dim { background: var(--dim); }
+
+.alert-banner {
+    border: 1px solid var(--negative);
+    border-left: 4px solid var(--negative);
+    border-radius: var(--radius-sm);
+    background: color-mix(in srgb, var(--negative) 12%, transparent);
+    color: var(--negative);
+    font-weight: bold;
+    padding: 0.6rem 0.8rem;
+    margin-bottom: 1rem;
+}
+
+/* Section header (title + action button inline) */
+.section-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 0.5rem;
+}
+.section-header h1 {
+    margin: 0;
+}
+/* A folded section whose summary reads as its heading */
+.section-fold { margin-top: 1.5rem; }
+.section-fold > summary { line-height: inherit; }
+.section-fold > summary :is(h2, h3) { display: inline; }
+/* Home's session groups: Active, then Stopped folded below it */
+.group-title { font-size: var(--fs-base); font-weight: 600; color: var(--muted); margin: 0.75rem 0 0.25rem; }
+.group-fold { margin-top: 1rem; }
+.group-fold:has(.paginated-table[data-total="0"]) { display: none; }
+
+/* First-run setup card: three steps, each with a dot that turns green when done */
+.setup-card { padding: 0.75rem 1rem; margin-bottom: 0.75rem; }
+.setup-card h2 { font-size: var(--fs-lg); }
+.setup-steps { margin: 0 0 0.5rem; padding-left: 1.25rem; }
+.setup-steps > li { margin-bottom: 0.75rem; }
+.setup-steps ul { margin: 0.25rem 0; padding-left: 1rem; font-size: var(--fs-base); }
+.setup-steps ul li { list-style: disc; margin: 0; }
+.setup-steps p { margin: 0.25rem 0 0.4rem; font-size: var(--fs-base); }
+.setup-steps form { margin: 0; }
+.setup-steps form button { width: auto; }
+
+/* Footer: the version a bug report names, the mode, the address, the docs */
+.site-footer { margin-top: 1.5rem; padding-bottom: 1.5rem; color: var(--dim); }
+/* The rule spans the content column, not the gutters */
+.site-footer small { display: block; padding-top: 0.75rem; border-top: 1px solid var(--border); }
+.site-footer a { color: var(--dim); }
+.site-footer a:hover { color: var(--text); }
+
+/* Error page (404, 500) */
+.error-page { padding-block: 1.5rem; }
+.error-links { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-bottom: 0.75rem; }
+
+/* Confirm dialog */
+#confirm-dialog { max-width: 420px; width: 90vw; }
+#confirm-dialog article { margin: 0; }
+#confirm-dialog footer {
+    display: flex;
+    justify-content: flex-end;
+    gap: 0.5rem;
+}
+#confirm-dialog footer button { width: auto; margin: 0; }
+/* Danger fill keeps Pico's dark filled-button label: a light one on this red
+   is 3.4:1 */
+#confirm-dialog-ok {
+    --pico-primary-background: var(--negative);
+    --pico-primary-border: var(--negative);
+    --pico-primary-hover-background: color-mix(in srgb, var(--negative) 85%, var(--text));
+    --pico-primary-hover-border: var(--pico-primary-hover-background);
+    --pico-primary-focus: color-mix(in srgb, var(--negative) 40%, transparent);
+}
+
+/* Strategy picker dialog */
+#strategy-dialog {
+    max-width: 480px;
+    width: 90vw;
+}
+#strategy-dialog article {
+    margin: 0;
+}
+#strategy-dialog header {
+    margin-bottom: 0.5rem;
+}
+#strategy-dialog header h3 {
+    margin: 0;
+}
+/* input.strategy-search outranks Pico's input[type=search] without !important */
+input.strategy-search {
+    margin-bottom: 0.5rem;
+    padding-top: 0.4rem;
+    padding-bottom: 0.4rem;
+    padding-right: 0.6rem;
+    font-size: var(--fs-base);
+}
+.strategy-list {
+    max-height: 60vh;
+    overflow-y: auto;
+}
+.strategy-card {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    padding: 0.75rem;
+    margin-bottom: 0.5rem;
+    transition: border-color 150ms;
+}
+.strategy-card:last-child {
+    margin-bottom: 0;
+}
+.strategy-card.hidden {
+    display: none;
+}
+/* Arrow-key pick from the search box; Enter there starts it */
+.strategy-card.highlighted {
+    border-color: var(--accent);
+    background-color: color-mix(in srgb, var(--accent) 8%, transparent);
+}
+.strategy-card-body {
+    flex: 1;
+    min-width: 0;
+}
+.strategy-card-body strong {
+    display: block;
+    margin-bottom: 0.15rem;
+}
+.strategy-card-body p {
+    margin: 0 0 0.25rem 0;
+    font-size: var(--fs-base);
+    color: var(--pico-muted-color);
+}
+.strategy-card-body small {
+    font-size: var(--fs-sm);
+}
+.strategy-card-body .strategy-warning {
+    color: var(--warning);
+}
+.strategy-card-body .strategy-facts {
+    font-size: var(--fs-sm);
+    color: var(--muted);
+}
+.strategy-card-actions {
+    display: flex;
+    gap: 0.375rem;
+    flex-shrink: 0;
+    align-items: center;
+}
+.strategy-card-actions form {
+    margin: 0;
+}
+.strategy-empty {
+    text-align: center;
+    padding: 1rem 0;
+    margin: 0;
+}
+/* Files the catalog can't load, under the picker: one closed line, never startable.
+   Opened, the list scrolls in a bounded height, so twenty files leave the picker usable. */
+details.strategy-skipped {
+    margin: 0.75rem 0 0 0;
+    font-size: var(--fs-sm);
+}
+details.strategy-skipped summary {
+    color: var(--muted);
+}
+.strategy-skipped ul {
+    max-height: 9rem;
+    overflow-y: auto;
+    margin: 0.25rem 0 0 0;
+    padding-left: 1.1rem;
+}
+.strategy-skipped li {
+    margin-bottom: 0.25rem;
+    color: var(--muted);
+    overflow-wrap: anywhere;
+}
+/* Strategy filter chips */
+.strategy-filters {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.375rem;
+    margin-bottom: 0.5rem;
+}
+.filter-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3rem;
+    padding: 0.2rem 0.6rem;
+    font-size: var(--fs-sm);
+    border: 1px solid var(--pico-muted-border-color);
+    border-radius: var(--radius-full);
+    background: transparent;
+    color: var(--pico-muted-color);
+    cursor: pointer;
+    transition: border-color 150ms, color 150ms, background 150ms;
+    margin: 0;
+    line-height: 1.4;
+}
+.filter-chip:hover {
+    border-color: var(--accent);
+    /* --text, not --pico-color: Pico rebinds --pico-color inside <button> */
+    color: var(--text);
+}
+.filter-chip.active {
+    border-color: var(--accent);
+    background: color-mix(in srgb, var(--accent) 12%, transparent);
+    color: var(--accent);
+}
+.chip-count {
+    font-size: var(--fs-xs);
+    opacity: 0.7;
+}
+/* Market badge on strategy cards */
+.market-badge {
+    display: inline-block;
+    padding: 0.05rem 0.35rem;
+    border-radius: var(--radius-sm);
+    font-size: var(--fs-xs);
+    text-transform: uppercase;
+    letter-spacing: 0.03em;
+    border: 1px solid var(--pico-muted-border-color);
+    margin-right: 0.35rem;
+    vertical-align: baseline;
+}
+.market-stocks {
+    color: var(--positive);
+    border-color: color-mix(in srgb, var(--positive) 30%, transparent);
+}
+.market-prediction {
+    color: var(--accent);
+    border-color: color-mix(in srgb, var(--accent) 30%, transparent);
+}
+.market-crypto {
+    color: var(--crypto);
+    border-color: color-mix(in srgb, var(--crypto) 30%, transparent);
+}
+/* Violet, not warning-orange: a test session is information, not an alert */
+.test-badge {
+    color: var(--system);
+    border-color: color-mix(in srgb, var(--system) 30%, transparent);
+}
+/* Long/short direction chip (positions, round-trip trades) — reuses the
+   .market-badge outline-chip box; color encodes long (green) vs short (red). */
+.dir-long {
+    color: var(--positive);
+    border-color: color-mix(in srgb, var(--positive) 30%, transparent);
+}
+.dir-short {
+    color: var(--negative);
+    border-color: color-mix(in srgb, var(--negative) 30%, transparent);
+}
+/* Trading-mode chip beside the brand: quiet on paper, solid red on live, where a
+   red rule also runs along the top of every page */
+.topbar-live { border-top: 3px solid var(--negative); }
+.topbar-demo { border-top: 3px solid var(--warning); }
+.mode-badge {
+    margin-right: 0;
+    border-color: var(--border-strong);
+    color: var(--muted);
+    font-weight: 700;
+    cursor: default;
+}
+.mode-badge.mode-live {
+    border-color: var(--negative);
+    background: var(--negative);
+    color: var(--bg);
+}
+.mode-badge.mode-demo {
+    border-color: var(--warning);
+    background: var(--warning);
+    color: var(--bg);
+}
+/* Order-action accent: short (a sell) and cover (a buy) keep their buy/sell color
+   and gain an amber underline meaning "short business", so the green=in/red=out read
+   survives while short activity still stands out. */
+.act-short {
+    text-decoration: underline dotted var(--warning);
+    text-underline-offset: 2px;
+}
+/* Order-row rationale: a small ⓘ button opens a top-layer popover (Popover API)
+   holding the agent's entry thesis and pre-committed exit trigger. Rendering in
+   the top layer escapes the horizontally-scrolling .table-wrap clip; click/tap
+   toggles with outside-tap light-dismiss, so it works on touch. The popover keeps
+   the UA-default viewport centering — predictable and unclipped on any width. */
+.reason-btn {
+    appearance: none;
+    border: 0;
+    background: none;
+    margin: 0 0 0 0.2rem;
+    padding: 0 0.15rem;
+    font-size: var(--fs-xs);
+    line-height: 1;
+    color: var(--dim);
+    cursor: help;
+}
+.reason-btn:hover,
+.reason-btn:focus-visible {
+    color: var(--accent);
+}
+/* Top-layer panel surface — shared by every [popover] the dashboard opens. */
+.reason-pop,
+.range-pop {
+    background: var(--surface-2);
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-md);
+    box-shadow: var(--shadow-2);
+    color: var(--text);
+}
+.reason-pop {
+    max-width: min(24rem, 90vw);
+    padding: 0.6rem 0.75rem;
+    font-size: var(--fs-sm);
+    line-height: 1.45;
+}
+.reason-row + .reason-row {
+    margin-top: 0.5rem;
+}
+.reason-label {
+    margin-bottom: 0.15rem;
+    font-size: var(--fs-xs);
+    font-weight: bold;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--muted);
+}
+.test-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    margin-left: auto;
+    font-size: var(--fs-sm);
+    color: var(--pico-muted-color);
+    cursor: pointer;
+    white-space: nowrap;
+}
+.test-toggle input {
+    margin: 0;
+    width: 0.85rem;
+    height: 0.85rem;
+    accent-color: var(--accent);
+}
+/* Strategy view dialog */
+#strategy-view-dialog {
+    max-width: 600px;
+    width: 90vw;
+}
+#strategy-view-dialog article {
+    margin: 0;
+}
+#strategy-view-dialog header {
+    margin-bottom: 0.5rem;
+}
+#strategy-view-dialog header h3 {
+    margin: 0;
+}
+.strategy-yaml {
+    max-height: 65vh;
+    overflow-y: auto;
+    margin: 0;
+    font-size: var(--fs-sm);
+    line-height: 1.5;
+    white-space: pre-wrap;
+    word-break: break-word;
+}
+/* Small-button recipe — one size for compact action buttons. Loaded after
+   Pico, so ordinary class specificity wins without !important. */
+.btn-sm,
+.refresh-btn,
+.btn-view-strategy {
+    padding: 0.2rem 0.6rem;
+    font-size: var(--fs-sm);
+    margin: 0;
+    border-radius: var(--radius-sm);
+}
+
+/* Action cell (button + kebab) */
+.action-cell { display: inline-flex; align-items: center; gap: 0.5rem; }
+
+/* Action overflow menu (kebab dropdown) */
+.action-menu { position: relative; display: inline-block; vertical-align: middle; }
+.action-menu-items {
+    display: none;
+    position: absolute;
+    right: 0;
+    top: 100%;
+    margin-top: 0.25rem;
+    /* Elevated a surface step above whatever it floats over, or it reads as a
+       black hole on the page background */
+    background: var(--surface-2);
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-md);
+    padding: 0.25rem 0;
+    min-width: 7rem;
+    z-index: 100;
+    box-shadow: var(--shadow-2);
+}
+.action-menu.open .action-menu-items { display: block; }
+.action-menu-items button {
+    display: block;
+    width: 100%;
+    background: none;
+    border: none;
+    padding: 0.35rem 0.75rem;
+    font-size: var(--fs-sm);
+    text-align: left;
+    /* --text, not --pico-color: Pico rebinds --pico-color inside <button> to
+       the near-black primary-inverse */
+    color: var(--text);
+    cursor: pointer;
+    margin: 0;
+    border-radius: 0;
+    white-space: nowrap;
+}
+.action-menu-items button:hover { background: color-mix(in srgb, var(--accent) 10%, transparent); }
+.action-menu-items button.negative { color: var(--negative); }
+.action-menu-items button.negative:hover { background: color-mix(in srgb, var(--negative) 10%, transparent); }
+
+/* Toast overlay — a manual popover so notifications enter the top layer and
+   stack above open modal dialogs. Reset the UA popover chrome. */
+#toast-area {
+    position: fixed;
+    top: 4rem;
+    right: 1rem;
+    left: auto;
+    bottom: auto;
+    width: min(360px, calc(100vw - 2rem));
+    margin: 0;
+    padding: 0;
+    border: none;
+    background: transparent;
+    overflow: visible;
+}
+#toast-area:popover-open {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+}
+@media (max-width: 600px) {
+    /* Bottom-anchored on phone so toasts don't cover the nav/actions */
+    #toast-area {
+        top: auto;
+        bottom: 1rem;
+        right: 1rem;
+    }
+}
+.toast {
+    padding: 0.5rem 0.75rem;
+    border-radius: var(--pico-border-radius);
+    margin: 0;
+    font-size: var(--fs-base);
+    border: 1px solid var(--border);
+    background: var(--surface-2);
+    box-shadow: var(--shadow-2);
+    animation: fadeOut 5s forwards;
+}
+.toast.negative {
+    background: color-mix(in srgb, var(--negative) 18%, var(--surface-2));
+    border-color: color-mix(in srgb, var(--negative) 40%, transparent);
+    color: var(--text);
+}
+.toast.positive {
+    background: color-mix(in srgb, var(--positive) 18%, var(--surface-2));
+    border-color: color-mix(in srgb, var(--positive) 40%, transparent);
+    color: var(--text);
+}
+@keyframes fadeOut {
+    0%, 80% { opacity: 1; }
+    100% { opacity: 0; }
+}
+
+/* Tablet-and-down: stack the session header before it gets cramped */
+@media (max-width: 900px) {
+    .hero-pnl-value { font-size: 1.4rem; }
+    .hero-pnl-return { font-size: 0.95rem; }
+    .session-header { flex-direction: column; }
+    /* Drops below the title and stacks: actions on top, account box full-width. */
+    .session-header-controls {
+        align-self: stretch;
+        flex-direction: column;
+        align-items: stretch;
+    }
+    .session-header-right { align-self: stretch; }
+    /* The stacked actions sit at the left edge: open the menu rightward */
+    .session-header-actions .action-menu-items { right: auto; left: 0; }
+}
+
+/* Compact filter bar (runs page, etc.) */
+.filter-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.75rem;
+    margin-bottom: 1rem;
+}
+.filter-bar select,
+.filter-bar input[type="text"] {
+    margin: 0;
+    font-size: var(--fs-sm);
+    height: auto;
+    line-height: normal;
+    width: auto;
+}
+.filter-bar input[type="text"] {
+    padding: 0.3rem 0.5rem;
+}
+.filter-bar select {
+    padding: 0.3rem 1.5rem 0.3rem 0.5rem;
+}
+.filter-bar input[name="session_id"] {
+    width: 16rem;
+}
+
+/* Log viewer */
+.log-controls {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    margin-bottom: 0.75rem;
+    flex-wrap: wrap;
+}
+.log-controls select,
+.log-controls input[type="text"] {
+    margin: 0;
+    font-size: var(--fs-sm);
+    height: auto;
+    line-height: normal;
+    width: auto;
+}
+.log-controls input[type="text"] {
+    padding: 0.3rem 0.5rem;
+}
+.log-controls select {
+    padding: 0.3rem 1.5rem 0.3rem 0.5rem;
+    max-width: 220px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+/* Specificity (.log-controls input.log-search) beats the .log-controls
+   input[type="text"] width:auto above without needing !important. */
+.log-controls input.log-search {
+    width: 150px;
+}
+
+/* Phone breakpoint: collapsible nav, scrollable tabs, full-width controls, and
+   ≥44px touch targets. Placed after every base rule it overrides, so it wins on
+   ordinary specificity + source order — no !important needed. Desktop/tablet
+   layout above is untouched. */
+@media (max-width: 600px) {
+    /* --- Nav: pure-CSS hamburger (no JS) --- */
+    nav.container-fluid {
+        align-items: center;
+        row-gap: 0.25rem;
+    }
+    nav.container-fluid .nav-burger {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        min-width: 44px;
+        min-height: 44px;
+        margin-left: auto;
+        font-size: 1.5rem;
+        line-height: 1;
+        cursor: pointer;
+        color: var(--pico-color);
+    }
+    nav.container-fluid .nav-burger::before { content: "\2630"; }
+    #nav-toggle:checked ~ .nav-burger::before { content: "\2715"; }
+    /* The collapsed menu hides the Ops badge: a dot on the burger stands in */
+    nav.container-fluid .nav-burger { position: relative; }
+    nav:has(.nav-badge:not([hidden])) #nav-toggle:not(:checked) ~ .nav-burger::after {
+        content: "";
+        position: absolute;
+        top: 8px;
+        right: 6px;
+        width: 9px;
+        height: 9px;
+        border-radius: 50%;
+        background: var(--negative);
+        box-shadow: 0 0 0 2px var(--bg);
+    }
+    /* A stale refresh shows beside the burger, outside the collapsed menu,
+       wrapping onto two lines rather than pushing the burger off the row */
+    .stale-note:not([hidden]) {
+        display: block;
+        flex: 1 1 0;
+        text-align: right;
+        line-height: 1.25;
+    }
+    .stale-note:not([hidden]) ~ .nav-burger { margin-left: 0.5rem; }
+    /* Open menu casts a shadow so it reads as a panel over the page */
+    .topbar:has(#nav-toggle:checked) { box-shadow: var(--shadow-2); }
+    /* Collapsed by default; the toggle reveals both groups, stacked full-width. */
+    #nav-toggle:not(:checked) ~ .nav-links,
+    #nav-toggle:not(:checked) ~ .nav-actions { display: none; }
+    #nav-toggle:checked ~ .nav-links,
+    #nav-toggle:checked ~ .nav-actions {
+        display: flex;
+        flex-direction: column;
+        width: 100%;
+        margin: 0;
+        padding: 0;
+    }
+    #nav-toggle:checked ~ .nav-actions {
+        border-top: 1px solid var(--border);
+        margin-top: 0.25rem;
+        padding-top: 0.25rem;
+    }
+    .nav-links li,
+    .nav-actions li { width: 100%; padding: 0; }
+    /* Uniform menu rows: links and the Refresh/Logout buttons share one look.
+       Current page is marked by a left accent edge (the desktop underline
+       reads wrong on full-width rows). */
+    .nav-links a,
+    .nav-actions .refresh-btn {
+        display: flex;
+        align-items: center;
+        justify-content: flex-start;
+        width: 100%;
+        min-height: 44px;
+        margin: 0;
+        border: none;
+        border-left: 2px solid transparent;
+        border-radius: 0;
+        padding: 0 0.5rem;
+    }
+    .nav-links a[aria-current="page"] { border-left-color: var(--accent); }
+    .nav-actions .refresh-btn {
+        background: none;
+        box-shadow: none;
+        color: var(--muted);
+        font-size: 1rem;
+    }
+    .nav-actions .refresh-btn:hover,
+    .nav-actions .refresh-btn:focus {
+        background: none;
+        color: var(--text);
+    }
+    /* Timestamp is metadata, not an action — dim footer line under the menu */
+    .nav-actions li:first-child { order: 1; }
+    .nav-actions #last-update {
+        display: block;
+        padding: 0.5rem 0.5rem 0.75rem calc(0.5rem + 2px);
+    }
+
+    /* --- Tab bar scrolls at every width (base rules); phone adds touch targets --- */
+    .tab-bar { -webkit-overflow-scrolling: touch; }
+    .tabs label {
+        min-height: 44px;
+        display: inline-flex;
+        align-items: center;
+    }
+    /* The strip sticks while its panel scrolls (the phone topbar doesn't).
+       Edge shadows cue tabs past either end: they hold still while bg-colored
+       covers ride the scroll and hide them at the ends. */
+    .tabs > .tab-bar {
+        position: sticky;
+        top: 0;
+        z-index: 20;
+        background:
+            linear-gradient(to right, var(--bg) 40%, transparent) left / 1.5rem 100% no-repeat local,
+            linear-gradient(to left, var(--bg) 40%, transparent) right / 1.5rem 100% no-repeat local,
+            radial-gradient(farthest-side at 0 50%, color-mix(in srgb, var(--text) 25%, transparent), transparent) left / 0.6rem 100% no-repeat scroll,
+            radial-gradient(farthest-side at 100% 50%, color-mix(in srgb, var(--text) 25%, transparent), transparent) right / 0.6rem 100% no-repeat scroll,
+            var(--bg);
+    }
+
+    /* --- Session header density: compact stat grid instead of stacked cards,
+           so the chart and tabs are reachable without a screen of scrolling --- */
+    .summary-bar {
+        display: grid;
+        grid-template-columns: repeat(3, 1fr);
+        gap: 0.4rem;
+    }
+    .summary-bar article {
+        min-width: 0;
+        padding: 0.35rem 0.5rem;
+        font-size: var(--fs-base);
+    }
+    /* A tile's secondary figure takes its own line instead of wrapping mid-value */
+    .summary-bar article small { display: block; }
+    /* A tooltip's one line can't fit a phone, so a tile's opens below it, wrapped to
+       its width, whatever its laptop placement; the caret would point astray. Pico's
+       slide-in, which reveals it on a fine pointer, ends just under the tile. */
+    .summary-bar article[data-tooltip]::before,
+    .summary-bar article[data-tooltip]:is(:hover, :focus)::before {
+        --pico-tooltip-slide-to: translateY(0.25rem);
+        top: 100%;
+        right: 0;
+        bottom: auto;
+        left: 0;
+        transform: translateY(0.25rem);
+        white-space: normal;
+        font-family: var(--pico-font-family);
+    }
+    .summary-bar article[data-tooltip]::after { display: none; }
+    .session-header-right {
+        display: flex;
+        justify-content: space-between;
+        gap: 0.75rem;
+        padding: 0.4rem 0.6rem;
+    }
+    .session-title-row h1 { font-size: 1.15rem; }
+    .hero-pnl-meta { row-gap: 0.15rem; }
+    /* Long agent texts clamp rather than scroll inside the page */
+    .clamp-lines {
+        display: -webkit-box;
+        -webkit-box-orient: vertical;
+        -webkit-line-clamp: 3;
+        overflow: hidden;
+    }
+    .clamp-lines.report-summary { -webkit-line-clamp: 8; }
+
+    /* --- Filter + log controls: stack full-width with bigger tap targets --- */
+    .filter-bar,
+    .log-controls { gap: 0.5rem; }
+    .filter-bar select,
+    .filter-bar input[type="text"],
+    .log-controls select,
+    .log-controls input[type="text"] {
+        width: 100%;
+        max-width: none;
+        min-height: 44px;
+        font-size: 1rem;  /* 16px: iOS zooms in on focus below it */
+    }
+    input.strategy-search { font-size: 1rem; }
+    .filter-bar input[type="text"],
+    .log-controls input[type="text"] {
+        padding: 0.5rem 0.6rem;
+    }
+    .filter-bar select,
+    .log-controls select {
+        padding: 0.5rem 1.6rem 0.5rem 0.6rem;
+    }
+
+    /* --- Row cards drop the compare checkboxes, so nothing to tick --- */
+    .compare-hint { display: none; }
+
+    /* --- The Stopped fold is home's way to a stopped session: a 44px target --- */
+    .group-fold > summary { min-height: 44px; align-content: center; }
+
+    /* --- Bigger tap targets for row selection --- */
+    .session-cb,
+    .select-all { transform: scale(1.3); }
+
+    /* --- Compact buttons and the ⋮ menu: 44px targets --- */
+    .btn-sm {
+        min-height: 44px;
+        min-width: 44px;
+        /* Centres the label in <a role=button> too; <button> already centres */
+        align-content: center;
+    }
+    .action-menu-items button { min-height: 44px; }
+    /* The order ⓘ glyph keeps its size; an invisible 44px square takes the tap */
+    .reason-btn { position: relative; }
+    .reason-btn::after {
+        content: "";
+        position: absolute;
+        inset: calc(50% - 22px);
+    }
+
+    /* --- Give streamed agent output more room on a tall phone screen --- */
+    .agent-output { max-height: 60vh; }
+    .ops-finding-card pre.agent-output { max-height: 240px; }
+
+    /* --- Keep the cross-session compare chart from dominating the first screen --- */
+    #compare-chart { min-height: 220px; }
+
+    /* --- Equity range buttons: comfortable tap size without dominating --- */
+    .range-btn {
+        padding: 0.3rem 0.7rem;
+        font-size: var(--fs-base);
+    }
+    .range-btn-custom { max-width: 9rem; }
+
+    /* --- Date pair: ≥44px targets, and 16px inputs so iOS doesn't zoom in --- */
+    .range-pop { min-width: min(18rem, 80vw); }
+    .range-pop input[type="date"] {
+        min-height: 44px;
+        font-size: 1rem;
+    }
+
+    /* --- Outcome row: 16px input so iOS doesn't zoom, 44px tap targets --- */
+    .outcome-form input[type="text"] {
+        min-height: 44px;
+        font-size: 1rem;
+    }
+
+    /* --- Row cards: a key table's row becomes a two-line card on the same DOM.
+           Cells opt in by role; the rest hide. Line 1: .rc-title (more than one
+           flow left; the last fills unless it's a .num, then the first does) and
+           .rc-value; line 2: .rc-meta, with .rc-meta-end at the right; .rc-note
+           adds a full-width last line, and .rc-body the same at body size.
+           [data-label] prefixes a cell; .rc-only/.rc-hide show or hide a part on the
+           phone; a cell holding only the or_blank() placeholder hides. --- */
+    table.row-cards,
+    table.row-cards tbody { display: block; }
+    table.row-cards thead { display: none; }
+    table.row-cards tbody tr {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: baseline;
+        column-gap: 0.6rem;
+        padding: 0.6rem 0.25rem;
+        border-bottom: 1px solid var(--border);
+    }
+    /* The break between line 1 and line 2 */
+    table.row-cards tbody tr::before {
+        content: "";
+        order: 1;
+        flex-basis: 100%;
+    }
+    table.row-cards td {
+        display: none;
+        padding: 0;
+        border: 0;
+        background: none;
+        white-space: normal;
+        text-align: left;
+    }
+    table.row-cards :is(.rc-title, .rc-value, .rc-meta, .rc-meta-end, .rc-note, .rc-body, .empty-state) {
+        display: block;
+    }
+    table.row-cards .rc-title {
+        flex: 1 1 0;
+        min-width: 0;
+        overflow-wrap: anywhere;
+        font-size: 1rem;
+        font-weight: 600;
+    }
+    table.row-cards .rc-title:has(~ .rc-title) { flex: none; max-width: 60%; }
+    table.row-cards .rc-title ~ .rc-title { font-weight: normal; color: var(--muted); }
+    table.row-cards .rc-title:not(.rc-title ~ .rc-title):has(~ .rc-title.num) { flex: 1 1 0; max-width: none; }
+    table.row-cards .rc-title ~ .rc-title.num { flex: none; white-space: nowrap; }
+    table.row-cards .rc-value { font-size: 1rem; text-align: right; }
+    table.row-cards :is(.rc-meta, .rc-meta-end, .rc-note) {
+        order: 2;
+        margin-top: 0.2rem;
+        color: var(--muted);
+    }
+    table.row-cards .rc-meta-end { order: 3; margin-left: auto; text-align: right; }
+    table.row-cards .rc-note { order: 4; flex-basis: 100%; font-size: var(--fs-sm); }
+    table.row-cards .rc-body { order: 4; flex-basis: 100%; margin-top: 0.2rem; }
+    /* The card is the measure: keep the wrap's line breaks, drop its column floor */
+    table.row-cards td.wrap { white-space: pre-line; min-width: 0; }
+    table.row-cards .empty-state { flex-basis: 100%; }
+    table.row-cards [data-label]::before {
+        content: attr(data-label);
+        margin-right: 0.3em;
+        color: var(--dim);
+    }
+    table.row-cards .rc-hide { display: none; }
+    table.row-cards .rc-only { display: inline; }
+    table.row-cards td:has(> .blank:only-child) { display: none; }
+    /* Stopped sessions collapse to their name and P&L, unless they stopped on their own lately */
+    .sessions-table tr[data-status="stopped"] > .rc-meta-end,
+    .sessions-table tr[data-status="stopped"]:not(:has(.status-note)) > .rc-meta { display: none; }
+    /* A continuation row joins the card above it */
+    table.row-cards tbody tr:has(+ .rc-cont) { border-bottom: 0; padding-bottom: 0; }
+    table.row-cards tbody tr.rc-cont { padding-top: 0; }
+    table.row-cards tbody tr.rc-cont::before { content: none; }
+    td.cell-summary .clamp-2 { min-width: 0; }
+}
+.log-output {
+    background: var(--pico-card-background-color);
+    border: 1px solid var(--pico-muted-border-color);
+    border-radius: var(--pico-border-radius);
+    padding: 0.5rem;
+    font-family: var(--pico-font-family-monospace);
+    font-size: var(--fs-sm);
+    max-height: 70vh;
+    overflow-y: auto;
+    overflow-x: hidden;
+    overflow-anchor: none;
+}
+.log-output:empty::before {
+    content: "No log entries";
+    color: var(--pico-muted-color);
+}
+
+/* Structured log line — flex layout */
+.log-line {
+    display: flex;
+    align-items: baseline;
+    gap: 0.5rem;
+    padding: 0.15rem 0.25rem;
+    line-height: 1.4;
+    border-radius: var(--radius-sm);
+    flex-wrap: wrap;
+}
+.log-line:hover {
+    background: color-mix(in srgb, var(--text) 4%, transparent);
+}
+.log-line:nth-child(even) {
+    background: color-mix(in srgb, var(--text) 1.5%, transparent);
+}
+.log-line:nth-child(even):hover {
+    background: color-mix(in srgb, var(--text) 5%, transparent);
+}
+
+/* Raw/fallback lines (tracebacks) */
+.log-raw {
+    display: block;
+    white-space: pre-wrap;
+    word-wrap: break-word;
+    padding-left: 1rem;
+    color: var(--pico-muted-color);
+}
+
+/* Timestamp */
+.log-ts {
+    color: var(--dim);
+    white-space: nowrap;
+    font-size: var(--fs-xs);
+    flex-shrink: 0;
+}
+
+/* Level badge */
+.log-badge {
+    display: inline-block;
+    font-size: var(--fs-xs);
+    font-weight: 700;
+    letter-spacing: 0.03em;
+    padding: 0.05rem 0.35rem;
+    border-radius: var(--radius-sm);
+    white-space: nowrap;
+    flex-shrink: 0;
+    text-align: center;
+    min-width: 2rem;
+}
+.log-badge-debug {
+    color: var(--dim);
+    background: color-mix(in srgb, var(--dim) 15%, transparent);
+}
+.log-badge-info {
+    color: var(--accent);
+    background: color-mix(in srgb, var(--accent) 12%, transparent);
+}
+.log-badge-warning {
+    color: var(--warning);
+    background: color-mix(in srgb, var(--warning) 15%, transparent);
+}
+.log-badge-error {
+    color: var(--negative);
+    background: color-mix(in srgb, var(--negative) 15%, transparent);
+}
+.log-badge-critical {
+    color: #fff;
+    background: color-mix(in srgb, var(--negative) 60%, transparent);
+    font-weight: 900;
+}
+
+/* Event name */
+.log-event {
+    font-weight: 600;
+    color: var(--pico-color);
+    white-space: nowrap;
+    flex-shrink: 0;
+}
+
+/* Key=value pairs */
+.log-kv { white-space: nowrap; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.log-key { color: var(--dim); }
+.log-val { color: var(--pico-muted-color); }
+
+/* Per-line copy button */
+.log-copy {
+    margin-left: auto;
+    opacity: 0;
+    cursor: pointer;
+    color: var(--dim);
+    font-size: var(--fs-sm);
+    transform: scale(1.6);
+    position: relative;
+    top: -0.15rem;
+    flex-shrink: 0;
+    user-select: none;
+    transition: opacity 0.1s;
+}
+.log-line:hover .log-copy { opacity: 0.6; }
+.log-copy:hover { opacity: 1 !important; color: var(--accent); }
+
+/* Level-specific event coloring */
+.log-debug .log-event { color: var(--dim); }
+.log-warning .log-event { color: var(--warning); }
+.log-error .log-event { color: var(--negative); }
+.log-critical .log-event { color: var(--negative); font-weight: 900; }
+
+/* Auto-scroll toggle */
+.log-autoscroll-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    font-size: var(--fs-sm);
+    color: var(--pico-muted-color);
+    cursor: pointer;
+    white-space: nowrap;
+    margin-left: auto;
+}
+.log-autoscroll-toggle input {
+    margin: 0;
+    width: 0.85rem;
+    height: 0.85rem;
+    accent-color: var(--accent);
+}

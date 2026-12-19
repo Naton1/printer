@@ -1,0 +1,24 @@
+{% extends "base.html" %}
+{% block title %}Dream &mdash; Printer Dashboard{% endblock %}
+{% block content %}
+
+<ul class="breadcrumb">
+    <li><a href="/">Sessions</a></li>
+    {% if session %}
+    <li><a href="/sessions/{{ session.id }}">{{ session.strategy_name }}</a></li>
+    {% endif %}
+    <li>Dream {{ dream.id[:12] }}</li>
+</ul>
+
+<section hx-get="/partials/dreams/{{ dream.id }}/header"
+         hx-trigger="refresh from:body" hx-swap="morph:innerHTML">
+    {% include "_dream/header.html" %}
+</section>
+
+<section>
+    {% include "_dream/learnings.html" %}
+</section>
+
+{% include "_dream/output.html" %}
+
+{% endblock %}

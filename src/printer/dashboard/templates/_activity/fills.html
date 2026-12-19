@@ -1,0 +1,49 @@
+{# Activity fills table — all fills across strategies with pagination.
+   Outer div is the HTMX swap target (outerHTML pattern). #}
+{% set pg = fill_page_info.page %}
+{% set pp = fill_page_info.per_page %}
+<div class="paginated-table"
+     hx-get="/partials/activity/fills?per_page={{ pp }}&amp;page={{ pg }}"
+     hx-trigger="refresh from:body"
+     hx-swap="morph:outerHTML">
+    {% if fill_rows %}
+    <div class="table-wrap">
+    <table>
+        <thead>
+            <tr>
+                <th>Time</th>
+                <th>Strategy</th>
+                <th>Symbol</th>
+                <th>Side</th>
+                <th class="num">Fill Qty</th>
+                <th class="num">Fill Price</th>
+                <th class="num">Progress</th>
+                <th>Type</th>
+            </tr>
+        </thead>
+        <tbody>
+        {% for f in fill_rows %}
+        <tr>
+            <td>{{ f.time }}</td>
+            <td><a href="/sessions/{{ f.session_id }}">{{ f.strategy }}</a></td>
+            <td>{{ f.symbol }}</td>
+            <td><span class="{{ f.side_class }}">{{ f.side }}</span></td>
+            <td class="num">{{ f.fill_qty }}</td>
+            <td class="num">{{ f.fill_price }}</td>
+            <td class="num">{{ f.progress }}</td>
+            <td>{{ f.type }}</td>
+        </tr>
+        {% endfor %}
+        </tbody>
+    </table>
+    </div>
+    {% set hx_url = "/partials/activity/fills?per_page=" ~ pp %}
+    {% set page_info = fill_page_info %}
+    {% include "_shared/pagination.html" %}
+    {% else %}
+    <div class="empty-state">
+        <p>No fills yet</p>
+        <small>Fills will appear as orders are executed</small>
+    </div>
+    {% endif %}
+</div>

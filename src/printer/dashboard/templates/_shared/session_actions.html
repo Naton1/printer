@@ -1,0 +1,72 @@
+{# Session control actions (stop / force-stop / wake / resume / message / liquidate / delete).
+   Shared by the home sessions table and the session detail header so both expose
+   the same controls. `positions` / `open_orders` are the open-position and
+   resting-order counts: a stopped session with either shows Liquidate, and the
+   Liquidate and Delete confirms name the cancels and closes they run. `resume_confirm`, live mode
+   only, is what Resume asks first. `resume_class` colours Resume: the table's
+   stopped rows keep it quiet. #}
+{% macro session_actions(sid, strategy, status_raw, positions=0, open_orders=0, resume_confirm=none, resume_class='primary') %}
+{% if status_raw in ('running', 'sleeping') %}
+<div class="action-cell">
+<button class="outline negative btn-sm"
+        hx-post="/api/sessions/{{ sid }}/stop"
+        hx-target="#toast-area"
+        hx-swap="beforeend"
+        hx-confirm="It finishes the current cycle and stays resumable."
+        data-confirm-title="Stop {{ strategy }}?" data-confirm-ok="Stop">Stop</button>
+<div class="action-menu">
+    <button class="outline secondary btn-sm" aria-haspopup="true" aria-expanded="false"
+            aria-label="More actions for {{ strategy }}" onclick="toggleMenu(this)">&#8942;</button>
+    <div class="action-menu-items" role="menu">
+        {% if status_raw == 'sleeping' %}
+        <button role="menuitem"
+                hx-post="/api/sessions/{{ sid }}/wake"
+                hx-target="#toast-area"
+                hx-swap="beforeend">Wake</button>
+        {% endif %}
+        <button role="menuitem" onclick="openMsgDialog('{{ sid }}', '{{ strategy }}')">Message</button>
+    </div>
+</div>
+</div>
+{% elif status_raw == 'stopping' %}
+<button class="outline negative btn-sm"
+        hx-post="/api/sessions/{{ sid }}/force-stop"
+        hx-target="#toast-area"
+        hx-swap="beforeend"
+        hx-confirm="It interrupts the running cycle."
+        data-confirm-title="Force stop {{ strategy }}?" data-confirm-ok="Force Stop">Force Stop</button>
+{% elif status_raw == 'stopped' %}
+<div class="action-cell">
+<button class="outline {{ resume_class }} btn-sm"
+        hx-post="/api/sessions/{{ sid }}/resume"
+        hx-target="#toast-area"
+        hx-swap="beforeend"
+        {%- if resume_confirm %}
+        hx-confirm="{{ resume_confirm }}"
+        data-confirm-title="Resume {{ strategy }}?" data-confirm-ok="Resume"
+        {%- endif %}>Resume</button>
+<div class="action-menu">
+    <button class="outline secondary btn-sm" aria-haspopup="true" aria-expanded="false"
+            aria-label="More actions for {{ strategy }}" onclick="toggleMenu(this)">&#8942;</button>
+    <div class="action-menu-items" role="menu">
+        <button role="menuitem" onclick="openMsgDialog('{{ sid }}', '{{ strategy }}')">Message</button>
+        {% if (positions and positions > 0) or (open_orders and open_orders > 0) %}
+        <button role="menuitem" class="negative"
+                hx-post="/api/sessions/{{ sid }}/liquidate"
+                hx-target="#toast-area"
+                hx-swap="beforeend"
+                hx-confirm="{% if positions %}Cancels its resting orders and sends closing orders for its {{ positions }} open position{{ 's' if positions != 1 }}; closes may fill late or only in part.{% else %}Cancels its resting orders.{% endif %} The session stays stopped and resumable."
+                data-confirm-title="Liquidate {{ strategy }}?" data-confirm-ok="Liquidate">Liquidate</button>
+        {% endif %}
+        {%- set closes %}its {{ positions }} open position{{ 's' if positions != 1 }}{% endset %}
+        <button role="menuitem" class="negative"
+                hx-delete="/api/sessions/{{ sid }}"
+                hx-target="#toast-area"
+                hx-swap="beforeend"
+                hx-confirm="{% if open_orders and positions %}Cancels its resting orders and closes {{ closes }} first, then deletes it and all its data; nothing is deleted if a cancel fails or a close hasn't filled yet.{% elif open_orders %}Cancels its resting orders first, then deletes it and all its data; nothing is deleted if a cancel fails.{% elif positions %}Closes {{ closes }} first, then deletes it and all its data; nothing is deleted if a close hasn't filled yet.{% else %}All its data is deleted with it.{% endif %} This cannot be undone."
+                data-confirm-title="Delete {{ strategy }}?" data-confirm-ok="Delete">Delete</button>
+    </div>
+</div>
+</div>
+{% endif %}
+{% endmacro %}

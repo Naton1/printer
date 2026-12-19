@@ -1,0 +1,26 @@
+{# Home attention line: red items only the operator can clear, then one dim status
+   line that reads as the all-clear when there are none, or leads with what `setup`
+   (Setup) still lacks: what anything needs to trade, and in live mode the alert
+   webhook. #}
+{% from "_shared/macros.html" import linked_text %}
+<section id="attention" class="attention{% if attention.needs_you %} attention-alert{% endif %}"
+         hx-get="/partials/attention" hx-trigger="refresh from:body" hx-swap="morph:outerHTML">
+    {% if attention.needs_you %}
+    <ul class="attention-needs" aria-label="Needs you">
+        {% for item in attention.needs_you %}
+        <li><a class="clamp-2" href="{{ item.href }}"{% if item.title %} title="{{ item.title }}"{% endif %}>{{ item.text }}</a></li>
+        {% endfor %}
+    </ul>
+    {% endif %}
+    <ul class="attention-status">
+        {% if mode == "demo" %}<li class="attention-setup status-dot">Demo: synthetic sessions, no broker or model behind them, nothing trades</li>
+        {% else %}
+        {% if setup.missing %}<li class="attention-setup status-dot"><a href="/#setup">Setup needed: {{ setup.missing }}</a></li>{% endif %}
+        {% if setup.alerts_unset %}<li class="attention-setup status-dot">No alert webhook: set <code>ALERT_WEBHOOK_URL</code> to hear when a session stops or a breaker trips</li>{% endif %}
+        {% if not (setup.missing or setup.alerts_unset or attention.needs_you) %}<li class="attention-clear status-dot">All clear</li>{% endif %}
+        {% endif %}
+        {% for item in attention.status %}
+        <li>{{ linked_text(item) }}</li>
+        {% endfor %}
+    </ul>
+</section>

@@ -1,0 +1,22 @@
+{# Agent feedback across sessions: the open queue (issues, missing capabilities and
+   suggestions with no outcome yet) unless `feedback_show` is "all", with pagination.
+   The queue shows messages whole: it is short, and the phone has no hover. #}
+{% from "_shared/macros.html" import queue_toolbar %}
+{% set hx_url = "/partials/ops/feedback?per_page=" ~ feedback_page_info.per_page ~ "&show=" ~ feedback_show %}
+<div class="paginated-table"
+     hx-get="{{ hx_url }}&amp;page={{ feedback_page_info.page }}"
+     hx-trigger="refresh from:body"
+     hx-swap="morph:outerHTML">
+    {{ queue_toolbar("/partials/ops/feedback", feedback_page_info.per_page, feedback_show, feedback_open_count, "Feedback filter") }}
+    {% if feedback_rows %}
+    {% set show_strategy = true %}
+    {% set clamp_messages = feedback_show == "all" %}
+    {% include "_shared/feedback_table.html" %}
+    {% set page_info = feedback_page_info %}
+    {% include "_shared/pagination.html" %}
+    {% else %}
+    <div class="empty-state">
+        <p>{% if feedback_show != 'all' %}No open agent feedback{% else %}No agent feedback yet{% endif %}</p>
+    </div>
+    {% endif %}
+</div>

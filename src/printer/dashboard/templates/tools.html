@@ -1,0 +1,48 @@
+{% extends "base.html" %}
+{% block title %}Tools &mdash; Printer Dashboard{% endblock %}
+{% block content %}
+
+<div class="section-header">
+    <h1>Tools</h1>
+    <small><a href="/api/tools" class="dim" target="_blank">Raw JSON</a></small>
+</div>
+
+<section class="tabs">
+    <input type="radio" name="tools-tabs" id="ttab-catalog" {% if not recent_active and not subagents_active %}checked{% endif %}>
+    <input type="radio" name="tools-tabs" id="ttab-recent" {% if recent_active %}checked{% endif %}>
+    <input type="radio" name="tools-tabs" id="ttab-subagents" {% if subagents_active %}checked{% endif %}>
+    <script>pickHashTab();</script>
+    <div class="tab-bar">
+        <label for="ttab-catalog" id="tools-catalog-label">Catalog ({{ tool_count }})</label>
+        <label for="ttab-recent" id="tools-recent-label">Recent Calls ({{ tc_page_info.total }})</label>
+        <label for="ttab-subagents" id="tools-subagents-label">Subagents ({{ subagent_active_count }}/{{ subagent_total_count }})</label>
+    </div>
+    <div class="tab-panel" id="tpanel-catalog">
+        {% include "_tools/catalog.html" %}
+    </div>
+    <div class="tab-panel" id="tpanel-recent">
+        <form method="get" action="/tools" class="filter-bar">
+            <input type="hidden" name="tab" value="recent">
+            <select name="tool_name" aria-label="Tool name" onchange="this.form.submit()">
+                <option value="" {% if not tool_name_filter %}selected{% endif %}>All tools</option>
+                {% for name in tool_options %}
+                <option value="{{ name }}" {% if tool_name_filter == name %}selected{% endif %}>{{ name }}</option>
+                {% endfor %}
+            </select>
+            <select name="status" aria-label="Status" onchange="this.form.submit()">
+                <option value="" {% if not status_filter %}selected{% endif %}>All statuses</option>
+                <option value="errors" {% if status_filter == "errors" %}selected{% endif %}>Errors only</option>
+                <option value="refused" {% if status_filter == "refused" %}selected{% endif %}>Refused only</option>
+            </select>
+            {% if tool_name_filter or status_filter %}
+            <a class="outline btn-sm" role="button" href="/tools?tab=recent">Clear</a>
+            {% endif %}
+        </form>
+        {% include "_tools/recent.html" %}
+    </div>
+    <div class="tab-panel" id="tpanel-subagents">
+        {% include "_tools/subagents.html" %}
+    </div>
+</section>
+
+{% endblock %}

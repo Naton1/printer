@@ -1,0 +1,13 @@
+{% extends "base.html" %}
+{% block title %}{{ title }} &mdash; Printer Dashboard{% endblock %}
+{% block content %}
+<section class="error-page">
+    <h1>{{ title }}</h1>
+    <p>{{ message }}</p>
+    <nav class="error-links" aria-label="Where to go">
+        <a href="/" role="button" class="outline btn-sm">Back to sessions</a>
+        {% if status_code >= 500 %}<a href="/logs?level=error" role="button" class="outline secondary btn-sm">Error logs</a>{% endif %}
+    </nav>
+    <small class="dim">HTTP {{ status_code }}</small>
+</section>
+{% endblock %}

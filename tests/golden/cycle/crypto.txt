@@ -1,0 +1,44 @@
+## Session Context
+Cycle started: Tuesday, 2026-09-22 15:30 UTC | Cycle: 212 | Session duration: 5w 5d
+
+## Previous Cycle Output (2h 0m ago)
+Summary: Added the second NVDA tranche on the pullback to the 20-day; held MSFT.
+Plan you set last cycle (a starting point): Check fills, review AVGO into Thursday, keep 30% cash for the tranche.
+
+## Macro Backdrop (hints — not the full picture)
+Last prints — directional context only; pull tools/news for specifics.
+Policy: Fed funds 4.25% (held since Jul '26)
+Yields: 2Y 3.92% (as of Sep 21, 1w +4bps), 10Y 4.21% (as of Sep 21, 1w +6bps, 1m -9bps)
+Curve: 2s10s +29bps (as of Sep 21)
+Inflation: CPI 2.9% YoY (Aug, prior 3.0%)
+Jobs: Unemployment 4.3% (prior 4.2%) | Initial claims 228k (4w avg 231k, prior 233k)
+Credit: HY OAS 310bps (as of Sep 21)
+Commodities: WTI $71.20 (as of Sep 21)
+Vol: VIX 17.4 (as of Sep 21, 1w +1.5)
+Snapshot fetched 2026-09-22 14:30 UTC.
+
+## Account
+Equity: $15,257.20 | Buying Power: $5,323.83 | Invested (cost basis): $9,886.72 | P&L: $+257.20 (realized $+210.55) | Capital Allocation: $15,000.00
+
+## Portfolio State (snapshot — use tools for live data)
+**Positions:**
+- BTC/USD: 0.042718 coins @ $108,250.00 (now $112,400.00) | P&L: $+177.28 (+3.83%) | held 6d 0h
+- ETH/USD: 1.25 coins @ $4,210.00 (now $4,105.50) | P&L: $-130.62 (-2.48%) | held 6d 0h
+**Open Orders:**
+No open orders.
+
+## Held Underlyings — Technical Structure
+Returns + daily indicators (RSI/MA distances/ATR/vol on daily bars, as of 2m ago; vol = prior session vs 20d avg); 1h: RSI/EMA21 on hourly bars. Directional context; confirm with live tools.
+BTC/USD: 1d +0.4% · 1w -1.8% · 1m +3.1% · RSI 48 · EMA21 -0.2% · SMA50 -1.0% · SMA200 +8.7% · ATR $2,248.00 (2.0%) · vol 1.3x · 1h: RSI 55 · EMA21 +0.2%
+_(tech omitted for 1 other holding(s) — fetch technicals on demand)_
+
+## Session Order Journal
+No orders this session.
+
+## Your Notes
+_(1 note · 63 of 40,000 chars.)_
+
+### thesis (2d 0h ago)
+<note>
+Core AI book: NVDA, MSFT, AVGO. Add on pullbacks to the 20-day.
+</note>

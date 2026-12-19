@@ -1,0 +1,116 @@
+Current time: Tuesday, 2026-09-22 15:30 UTC
+Latest completed cycle: 7
+
+## Strategy Mandate
+
+You trade liquid US stocks and ETFs, and your job is to grow the portfolio.
+
+Look for prices that have not yet caught up with what you can find out:
+guidance changes, earnings surprises, sector rotation, overreactions to
+headlines, breakouts on heavy volume. Research before you commit, and record
+why you are in a trade and what would prove you wrong.
+
+Size each position by your conviction and by how far the price can move
+against you. Holding cash when nothing clears your bar is a decision, not a
+failure.
+
+Review every holding each cycle against its reason for being there. Exit when
+that reason breaks, not merely because the position is down, and take profits
+when the move you expected has happened.
+
+
+## Cycle Outputs
+
+Oldest first. The earlier ones ended before a memory update could run, so this rewrite is their only capture; their market state is already out of date.
+
+### Cycle 5
+
+**Summary:** Held both; volume thin ahead of FOMC.
+
+### Cycle 6
+
+**Summary:** Added 5 MSFT at 427.40 on the Fed dip.
+
+### Cycle 7
+
+**Summary:** Raised the NVDA stop to 106.
+
+**Plan for next cycle:** Hold into the open.
+
+## Agent's Reasoning in Cycles 5–7
+
+The agent's own narration and thinking, plus the subagent streams it read, in order and labelled. Use it to recover what the summaries left out, not to re-summarise the cycles. In a subagent block, the durable part is usually near the end — gaps, conflicting information, source-quality notes, and mechanics it verified — so read those closely and capture the ones the agent's notes don't already hold. A truncated block names the get_cycle_events call that returns it in full; tool calls and results are one call away (event_type='tool_call' or 'tool_result').
+
+### Cycle 5
+
+[seq 0 · thinking]
+Cycle 5.
+
+[seq 1]
+Held both; volume thin ahead of FOMC.
+
+### Cycle 6
+
+[seq 0 · thinking]
+Cycle 6.
+
+[seq 1]
+Added 5 MSFT at 427.40 on the Fed dip.
+
+### Cycle 7
+
+[seq 0 · thinking]
+Cycle 7.
+
+[seq 1]
+Raised the NVDA stop to 106.
+
+
+
+## Standing Background Review
+
+An automated review of the agent's recent cycles — observations on trading decisions, patterns, and reasoning. The agent sees this in every cycle until the next review replaces it.
+
+New review, completed Saturday, 2026-09-19 16:20 UTC after cycle 3 (stands for the next 7 days):
+
+Entries sized well; exits late.
+
+1. Trim into strength before the close, not after.
+
+## Agent's Current Notes
+
+The agent's own notes, saved via save_note. These persist across cycles and are always visible to the agent.
+
+### RULES (2d 23h ago)
+<note>
+No new entries on FOMC day.
+</note>
+
+---
+
+### NVDA_THESIS (2d 23h ago)
+<note>
+Gap fills hold above 101; exit below 103.
+</note>
+
+## Platform Mechanics — Ground Truth
+
+Broker and market mechanics as documented for this session — the agent already sees this same text every cycle. Use it to correct or drop memory entries that contradict it; don't copy it into memory.
+
+- Broker: Alpaca
+- Indices aren't quotable (VIX, SPX, ^VIX, ...) — trade proxy ETFs/ETPs instead (SPY/QQQ; VIXY/VXX for VIX); VIX is already in your macro backdrop
+- time_in_force 'day' (default) or 'gtc'; both are accepted anytime. Without extended_hours an order works only in regular hours (9:30am-4pm ET): placed outside them it queues for the next open, where 'day' lasts that session and 'gtc' persists (auto-cancels after 90 days). Stops and trailing stops trigger only in regular hours
+- Fractional-qty orders must be time_in_force='day' and order_class='simple' (no bracket/OCO, no trailing stop), so a fractional-qty stop lasts one session — re-place it each session (placing it after the close queues it for the open)
+- Bracket orders must open a position (buy entry, or sell-to-open short) — a bracket sell against a position you hold is rejected ("bracket orders must be entry orders"); exit an existing position with OCO instead. Brackets attach linked stop-loss + take-profit legs, 'day'/'gtc' TIF only. For buys the take-profit limit sits above the stop-loss stop (reversed for short-entry sells), at least $0.01 apart; if the take-profit partially fills, the stop-loss auto-adjusts to the remaining qty. OCO attaches an exit pair to a position you already hold (no entry leg): use order_type='limit' with limit_price as the take-profit and stop_loss_stop_price as the stop (take_profit_limit_price defaults to limit_price). Once the entry fills, the stop leg shows status 'held' (armed at the broker) and the take-profit shows 'new' (resting) — both are working; whichever fills first auto-cancels the other
+- Entry vs exit is judged on the whole brokerage account's net position, which includes other strategies' holdings in this symbol: when those sit opposite your trade, your entry reads as an exit and your exit reads as an entry, so bracket, OCO, and OTO are all unavailable for it even when your own portfolio shows flat. Enter simple, then protect the fill with a standalone stop — standalone orders carry no entry/exit classification. A resting sell holds its shares, so a second exit on the same shares is rejected — watch the target and swap the stop for a limit sell when it's reached
+- A limit caps the fill (buy ≤ limit, sell ≥ limit), it isn't the fill price: a marketable limit fills at the current/auction price — often better than your limit on a gap
+- Limit-price precision: 2 decimals at $1.00 and above, 4 decimals below $1.00
+- Commission-free equities; minor regulatory fees on sells; no borrow or locate fee while a short's name is easy to borrow
+
+## Current Running Memory
+
+NVDA gap fills held three times this month.
+
+---
+
+Capture what the agent learned in cycles 5–7, folding each lesson into the section it belongs to; several cycles' lessons still fit the one ~10,000-character budget. Where a later cycle corrects an earlier claim, keep only the correction, wherever the claim appears. The reasoning above is the highest-signal source; when an action needs detail, get_cycle_events with event_type='tool_call' or 'tool_result' has it. Then rewrite the running memory in the agent's own first-person voice. Carry every accumulated section forward — the rules, lessons, and learned mechanics the agent relies on — and change an entry only when these cycles' evidence supersedes it; make room by tightening wording and shedding transient state, not by dropping accumulated entries. The reasoning is for adding what the summaries left out, not for replacing the memory with these cycles' story.

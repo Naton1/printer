@@ -1,0 +1,135 @@
+{% set w = watcher %}
+{% set w_duration = watcher_duration %}
+<hgroup>
+    <h1>
+        Watcher
+        <span class="dim">&mdash;</span>
+        {% include "_shared/watcher_status.html" %}
+    </h1>
+</hgroup>
+<div class="summary-bar">
+    <article data-tooltip="Checks attempted, and how many did not complete">
+        <strong>Checks</strong><br>
+        {% if watcher_stats and watcher.id in watcher_stats %}
+        {% set ws = watcher_stats[watcher.id] %}
+        {{ ws.check_count }}{% if ws.error_count %} <span class="negative">({{ ws.error_count }} failed)</span>{% endif %}
+        {% else %}0{% endif %}
+    </article>
+    <article data-tooltip="Average check duration">
+        <strong>Avg Duration</strong><br>
+        {% if watcher_stats and watcher.id in watcher_stats and watcher_stats[watcher.id].avg_duration_ms > 0 %}
+        {{ "%.1f"|format(watcher_stats[watcher.id].avg_duration_ms / 1000) }}s
+        {% else %}&mdash;{% endif %}
+    </article>
+    <article data-tooltip="Polling interval between checks">
+        <strong>Interval</strong><br>{{ watcher.poll_seconds | duration }}
+    </article>
+    <article data-tooltip="Symbols being monitored">
+        <strong>Symbols</strong><br>{{ watcher.symbols | join(', ') }}
+    </article>
+</div>
+<div class="sidebar-card">
+    <h4>Condition</h4>
+    <pre class="prewrap">{{ watcher.prompt }}</pre>
+</div>
+{% if watcher.baseline %}
+<div class="sidebar-card">
+    <h4>Baseline</h4>
+    <pre class="prewrap">{{ watcher.baseline }}</pre>
+</div>
+{% endif %}
+{% if watcher.status == 'triggered' and watcher.trigger_details %}
+<div class="watcher-trigger">
+    <h4>Trigger Reason</h4>
+    <p>{{ watcher.trigger_details }}</p>
+    {% if watcher.triggered_at %}<small class="dim">{{ watcher.triggered_at }}</small>{% endif %}
+</div>
+{% endif %}
+{% if watcher.optimizer_run_id %}
+<div class="sidebar-card">
+    <h4>
+        Fast Path
+        <small class="dim">&mdash; structured triggers extracted by the optimizer</small>
+    </h4>
+    {% if optimizer_plan.has_any_trigger %}
+        {% if optimizer_plan.price_triggers %}
+        <div class="table-wrap">
+        <table>
+            <thead>
+                <tr>
+                    <th>Market</th>
+                    <th>Symbol</th>
+                    <th>Side</th>
+                    <th>Quote</th>
+                    <th>Direction</th>
+                    <th>Threshold</th>
+                </tr>
+            </thead>
+            <tbody>
+            {% for t in optimizer_plan.price_triggers %}
+            <tr>
+                <td>{{ t.market }}</td>
+                <td>{{ t.symbol }}</td>
+                <td>{{ t.contract_side or '—' }}</td>
+                <td>{{ t.price_side }}</td>
+                <td>{{ t.direction }}</td>
+                <td>{{ t.threshold }}</td>
+            </tr>
+            {% endfor %}
+            </tbody>
+        </table>
+        </div>
+        {% endif %}
+        {% if optimizer_plan.order_fill_triggers %}
+        <h5>Order-fill triggers</h5>
+        <ul>
+            {% for f in optimizer_plan.order_fill_triggers %}
+            <li>{{ f.describe() }}</li>
+            {% endfor %}
+        </ul>
+        {% endif %}
+        {% if optimizer_plan.order_terminal_triggers %}
+        <h5>Order-status triggers</h5>
+        <ul>
+            {% for f in optimizer_plan.order_terminal_triggers %}
+            <li>{{ f.describe() }}</li>
+            {% endfor %}
+        </ul>
+        {% endif %}
+        {% if optimizer_plan.feed_poll_triggers %}
+        <h5>Feed-poll triggers</h5>
+        <ul>
+            {% for fp in optimizer_plan.feed_poll_triggers %}
+            <li>
+                {{ fp.feed }}
+                {% if fp.feed == 'truth_social' %}
+                    <code>acct={{ fp.acct }}</code>
+                {% elif fp.feed == 'alpaca_news' %}
+                    {% if fp.symbols %}<code>symbols={{ fp.symbols }}</code>
+                    {% else %}<span class="dim">(firehose)</span>{% endif %}
+                {% endif %}
+                {% if fp.relevance_query %}
+                    <div class="dim" style="margin-top:0.25rem;font-size:0.85em;">
+                        &mdash; relevance gate: <em>{{ fp.relevance_query }}</em>
+                    </div>
+                {% endif %}
+            </li>
+            {% endfor %}
+        </ul>
+        {% endif %}
+        {% if optimizer_plan.residual_conditions %}
+        <h5>Left to the LLM tier</h5>
+        <ul>
+            {% for c in optimizer_plan.residual_conditions %}
+            <li>{{ c }}</li>
+            {% endfor %}
+        </ul>
+        {% endif %}
+    {% else %}
+        <p class="dim">No fast-path triggers extracted &mdash; LLM tier handles all conditions.</p>
+    {% endif %}
+    <p>
+        <small><a href="/runs/{{ watcher.optimizer_run_id }}">View optimizer run</a></small>
+    </p>
+</div>
+{% endif %}

@@ -1,0 +1,66 @@
+{% if positions_unavailable %}
+<div class="alert-banner" role="alert">
+    &#9888; Positions unavailable — utilization may understate exposure
+</div>
+{% endif %}
+
+{% if max_loss_breached or max_drawdown_breached %}
+<div class="alert-banner" role="alert">
+    &#9888; Circuit breaker tripped
+    ({% if max_loss_breached and max_drawdown_breached %}max loss &amp; max drawdown{% elif max_loss_breached %}max loss{% else %}max drawdown{% endif %})
+    — new entries are blocked. Closing positions is still allowed.
+</div>
+{% endif %}
+
+{# Risk utilization progress bars #}
+<h4>Utilization</h4>
+{% if risk_utilization %}
+<div class="risk-utilization">
+    {% for item in risk_utilization %}
+    <div class="risk-bar-row">
+        <div class="risk-bar-header">
+            <span class="risk-bar-label">{{ item.label }}</span>
+            <span class="risk-bar-values">
+                {{ item.current }}
+                {% if item.has_limit %} / {{ item.limit }}{% else %} <span class="dim">({{ item.limit }})</span>{% endif %}
+            </span>
+        </div>
+        {% if item.has_limit %}
+        <div class="risk-bar-track">
+            <div class="risk-bar-fill {{ item.color_class }}" style="width: {{ item.pct }}%"></div>
+        </div>
+        {% else %}
+        <div class="risk-bar-track disabled"></div>
+        {% endif %}
+    </div>
+    {% endfor %}
+</div>
+{% else %}
+<div class="empty-state">
+    <p>No risk data available</p>
+    <small>Risk limits appear after the first cycle completes</small>
+</div>
+{% endif %}
+
+{# Effective limits table #}
+<h4>Effective Limits</h4>
+{% if risk_limits_table %}
+<div class="table-wrap">
+<table>
+    <thead>
+        <tr>
+            <th>Parameter</th>
+            <th class="num">Value</th>
+        </tr>
+    </thead>
+    <tbody>
+        {% for row in risk_limits_table %}
+        <tr>
+            <td>{{ row.label }}</td>
+            <td class="num">{{ row.value }}</td>
+        </tr>
+        {% endfor %}
+    </tbody>
+</table>
+</div>
+{% endif %}

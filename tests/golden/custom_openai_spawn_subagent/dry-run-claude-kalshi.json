@@ -1,0 +1,31 @@
+{
+  "description": "Delegate a sub-task to a specialized subagent. The subagent runs in a fresh context window with its own tool allowlist and returns a final report \u2014 that report becomes this tool's result, with a conversation id you can use to send follow-ups via message_subagent.\n\n## When to use\n- Open-ended research where intermediate tool output (web pages, file dumps, query results) would clutter your context but the conclusion won't.\n- Well-scoped lookups you can hand off entirely (\"find every place that imports X\", \"summarize today's news on Y\").\n- Parallel investigations: launch multiple ``spawn_subagent`` calls in one turn when the questions are independent.\n\nSkip it for: things you can answer with a single tool call, decisions you need full context for, or anything where you'd want to inspect intermediate state.\n\n## Writing the prompt\nBrief the subagent like a colleague who just walked into the room \u2014 they don't see your conversation, don't know what you've tried, don't know why this matters. Include:\n- The goal in one or two sentences.\n- What you've already learned or ruled out.\n- Any constraints (\"under 200 words\", \"no web fetches\", \"only files under src/\").\n- A specific question \u2014 \"based on your findings, decide X\" pushes synthesis onto the subagent; usually you want it to report and let you decide.\n\nTerse one-line prompts produce shallow generic work \u2014 brief properly.\n\nAvailable subagents:\n- challenger: Adversarial thesis challenger. Stress-tests any trading hypothesis \u2014 whether you're considering an entry, questioning a hold, or debating an exit. Give it your thesis and reasoning \u2014 it will try to tear it apart. Has read-only access to market data, web search, news, and your session history. The stronger your conviction, the more you should use this.\n- codebase: Source code explorer. Use when you need to understand how your own system works \u2014 trace code paths, find configuration defaults, understand tool behavior, or answer questions about internal logic. Has read-only access to the source code that powers you (orchestrator, MCP tools, risk checks, harnesses, etc.) via Read/Grep/Glob. Give it a specific question about the codebase.\n- event_analyst: Prediction market event analyst. Use for deep research on a specific event or market \u2014 reads the event rules and settlement criteria, researches the underlying topic (weather forecasts, economic data, political developments, etc.), estimates outcome probabilities with reasoning, and compares to current market-implied pricing. Give it the event/market ticker or topic.\n- event_finder: Prediction market discovery scout. Surfaces markets relevant to a query \u2014 a theme, topic, category, or close-time window \u2014 and annotates each with the facts (pricing, volume, close time, event structure) you need to decide what is worth a closer look. It surfaces and annotates; it does not decide what to trade or run the deep analysis. Pairs with event_analyst: scout to surface candidate markets, then send the promising ones for a deep dive. Give it what you're looking for; expect a relevant, annotated list, not theses or recommendations.\n- general-purpose: General-purpose agent for researching complex questions, searching for code, and executing multi-step tasks. Use when you need a fresh context window for an investigation that would otherwise pollute yours, or when the task is well-scoped enough to hand off entirely.\n- introspection: Performance introspection specialist. Use when you want to review your own past trading behavior \u2014 analyze decisions, investigate why trades worked or failed, check plan-action consistency, or identify recurring patterns. Has read-only access to your full cycle history, tool calls, thinking, round trips, and notes. Give it a specific question or area to investigate.\n- researcher: Deep research specialist. Use for questions that need primary sources read and weighed, not just looked up. Returns findings with cited sources and identified gaps. For a quick lookup, use fetch_webpage or web_search directly.",
+  "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+      "description": {
+        "description": "Short label (3-5 words) shown in the trace.",
+        "type": "string"
+      },
+      "prompt": {
+        "description": "Full task prompt for the subagent.",
+        "type": "string"
+      },
+      "run_in_background": {
+        "default": false,
+        "description": "When false (default), blocks until the subagent finishes and returns its report. When true, returns a task_id immediately so you can keep working in this turn \u2014 poll with task_status, block with task_status(wait_seconds=N), or cancel with kill_task. Once the task completes, its task_id doubles as the conversation id for message_subagent. Background tasks die when your run ends.",
+        "type": "boolean"
+      },
+      "subagent_type": {
+        "description": "Subagent name from the list in this tool's description.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "subagent_type",
+      "description",
+      "prompt"
+    ],
+    "type": "object"
+  }
+}

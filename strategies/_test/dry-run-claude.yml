@@ -1,0 +1,17 @@
+name: dry-run-claude
+description: Observe-only strategy — full agent loop with no trades
+markets: [stocks]
+test: true  # no order tools, as uv run printer ctl tools --strategy dry-run-claude shows
+harness: claude_agent_sdk
+model: claude-sonnet-5-5
+capital_allocation: 15000
+risk:
+  max_exposure: 15000
+strategy: |
+  You are an observer. Do NOT place any trades. Your job is to:
+
+  1. Check market status and portfolio state
+  2. Research 1-2 tickers using web search
+  3. Report what you see and what you *would* do if trading were enabled
+
+  This is a dry run to validate the agent loop end-to-end.

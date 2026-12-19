@@ -1,0 +1,4 @@
+{# Chart page scripts — included via the chart_scripts block only by pages
+   that render equity charts. pchart.js (renderer) must precede charts.js (wiring). #}
+<script src="{{ static_url('js/pchart.js') }}" defer></script>
+<script src="{{ static_url('js/charts.js') }}" defer></script>

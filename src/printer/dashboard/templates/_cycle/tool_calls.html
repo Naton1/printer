@@ -1,0 +1,4 @@
+{% set tc_entity_id = cycle_id %}
+{% set tc_url_prefix = "/partials/cycles/" ~ tc_entity_id ~ "/tool-calls" %}
+{% set tc_empty_label = "the agent uses" %}
+{% include "_shared/tool_calls_table.html" %}

@@ -1,0 +1,23 @@
+{# Portfolio summary tiles. They sit above the calendar, outside the positions
+   swap region, so the positions refresh re-renders them out of band (`oob`). #}
+<div class="summary-bar" id="portfolio-summary"{% if oob is defined and oob %} hx-swap-oob="true"{% endif %}>
+    <article>
+        <strong>Open Positions</strong><br>
+        {{ position_rows|length }}
+    </article>
+    <article data-tooltip="Market value of open positions; one with no quote counts at its cost basis">
+        <strong>Total Exposure</strong><br>
+        {{ total_exposure }}{% if exposure_at_cost %} <small class="dim" title="{{ exposure_at_cost }} with no quote, counted at cost basis rather than market value">({{ exposure_at_cost }} at cost)</small>{% endif %}
+    </article>
+    <article>
+        <strong>Unrealized P&amp;L</strong><br>
+        <span class="{{ total_unrealized_pnl.css_class }}">{{ total_unrealized_pnl.value }}</span>
+    </article>
+    <article data-placement="left" data-tooltip="Realized P&amp;L of every position, earlier trades in symbols still held included">
+        <strong>Realized P&amp;L</strong><br>
+        <span class="{{ total_realized_pnl.css_class }}">{{ total_realized_pnl.value }}</span>
+        {%- if open_realized_pnl %}
+        <small class="dim tile-scope tile-more">incl. {{ open_realized_pnl.value }} on open positions</small>
+        {%- endif %}
+    </article>
+</div>

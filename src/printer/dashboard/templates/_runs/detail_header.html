@@ -1,0 +1,30 @@
+{% from "_shared/macros.html" import status_badge %}
+<hgroup>
+    <h1>
+        {{ type_label }}
+        &middot;
+        {{ status_badge(run.status) }}
+        <small class="dim" style="font-weight:normal">{{ run_short }}</small>
+    </h1>
+    <p class="dim">
+        {% if run.started_at %}started {{ run.started_at | format_dt }}{% endif %}
+        {% if run.ended_at %}&middot; ended {{ run.ended_at | format_dt }}{% endif %}
+        {% if duration and duration != "—" %}&middot; {{ duration }}{% endif %}
+        {% if session %}&middot; session <a href="/sessions/{{ session.id }}">{{ session.id[:8] }}</a>{% endif %}
+        {% if run.cycle_id and run.cycle_id != run_id %}&middot; cycle <a href="/cycles/{{ run.cycle_id }}">{{ run.cycle_id[:8] }}</a>{% endif %}
+    </p>
+</hgroup>
+
+{% if run.error %}
+<div class="sidebar-card">
+    <h4>Error</h4>
+    <pre class="prewrap {{ run.status | status_class }}">{{ run.error }}</pre>
+</div>
+{% endif %}
+
+{% if result_pretty %}
+<details class="sidebar-card" open>
+    <summary><strong>Result</strong></summary>
+    <pre class="agent-output" style="margin-top:0.5rem;">{{ result_pretty }}</pre>
+</details>
+{% endif %}

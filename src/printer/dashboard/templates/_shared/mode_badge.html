@@ -1,0 +1,7 @@
+{# The mode chip: quiet on paper, solid and spelled out on live (red) and over the
+   demo's synthetic data (amber). #}
+{% set label, title = {
+    "live": ("live · real money", "Live trading: real money"),
+    "demo": ("demo · synthetic data", "Demo: synthetic sessions, no broker, nothing trades"),
+}.get(mode, (mode, "Paper trading: no real money")) %}
+<span class="market-badge mode-badge mode-{{ mode }}" title="{{ title }}">{{ label }}</span>

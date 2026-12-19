@@ -1,0 +1,264 @@
+[
+  {
+    "body": {
+      "include": [
+        "reasoning.encrypted_content"
+      ],
+      "input": [
+        {
+          "content": [
+            {
+              "text": "<system prompt>",
+              "type": "input_text"
+            }
+          ],
+          "role": "developer",
+          "type": "message"
+        },
+        {
+          "content": [
+            {
+              "text": "Check SPY and today's news.",
+              "type": "input_text"
+            }
+          ],
+          "role": "user",
+          "type": "message"
+        },
+        {
+          "encrypted_content": "enc-1",
+          "summary": [
+            {
+              "text": "Quote first, then the news.",
+              "type": "summary_text"
+            }
+          ],
+          "type": "reasoning"
+        },
+        {
+          "action": {
+            "query": "SPY news",
+            "type": "search"
+          },
+          "id": "ws_1",
+          "status": "completed",
+          "type": "web_search_call"
+        },
+        {
+          "content": [
+            {
+              "text": "Checking the quote.",
+              "type": "output_text"
+            }
+          ],
+          "phase": "commentary",
+          "role": "assistant",
+          "type": "message"
+        },
+        {
+          "arguments": "{\"symbol\": \"SPY\"}",
+          "call_id": "call_1",
+          "name": "get_quote",
+          "namespace": "tools",
+          "type": "function_call"
+        },
+        {
+          "call_id": "call_1",
+          "output": "{\"last\": 601}",
+          "type": "function_call_output"
+        },
+        {
+          "arguments": "{\"text\": \"SPY 601\"}",
+          "call_id": "call_2",
+          "name": "save_note",
+          "namespace": "tools",
+          "type": "function_call"
+        },
+        {
+          "call_id": "call_2",
+          "output": [
+            {
+              "text": "saved",
+              "type": "input_text"
+            },
+            {
+              "image_url": "data:image/png;base64,iVBO",
+              "type": "input_image"
+            }
+          ],
+          "type": "function_call_output"
+        },
+        {
+          "content": [
+            {
+              "text": "Continue.",
+              "type": "input_text"
+            }
+          ],
+          "role": "user",
+          "type": "message"
+        }
+      ],
+      "model": "gpt-6.2-sol",
+      "parallel_tool_calls": true,
+      "prompt_cache_key": "<cache-key>",
+      "reasoning": {
+        "effort": "max",
+        "summary": "auto"
+      },
+      "store": false,
+      "stream": true,
+      "text": {
+        "verbosity": "low"
+      },
+      "tool_choice": "auto",
+      "tools": [
+        {
+          "description": "Tools available in this run.",
+          "name": "tools",
+          "tools": [
+            {
+              "description": "Latest quote for a ticker.",
+              "name": "get_quote",
+              "parameters": {
+                "additionalProperties": false,
+                "properties": {
+                  "symbol": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "symbol"
+                ],
+                "type": "object"
+              },
+              "strict": true,
+              "type": "function"
+            },
+            {
+              "description": "Save a note.",
+              "name": "save_note",
+              "parameters": {
+                "properties": {
+                  "text": {
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              },
+              "strict": false,
+              "type": "function"
+            }
+          ],
+          "type": "namespace"
+        },
+        {
+          "external_web_access": true,
+          "type": "web_search"
+        }
+      ]
+    },
+    "headers": {
+      "accept": "text/event-stream",
+      "authorization": "Bearer <token>",
+      "content-encoding": "zstd",
+      "content-type": "application/json",
+      "session-id": "<cache-key>",
+      "user-agent": "printer/<build>"
+    },
+    "name": "agent_turn",
+    "url": "https://api.openai.com/v1/responses"
+  },
+  {
+    "body": {
+      "include": [
+        "reasoning.encrypted_content"
+      ],
+      "input": [
+        {
+          "content": [
+            {
+              "text": "You are a helpful assistant.",
+              "type": "input_text"
+            }
+          ],
+          "role": "developer",
+          "type": "message"
+        },
+        {
+          "content": [
+            {
+              "text": "Summarize this page.",
+              "type": "input_text"
+            }
+          ],
+          "role": "user",
+          "type": "message"
+        }
+      ],
+      "model": "gpt-6.2-sol",
+      "prompt_cache_key": "<cache-key>",
+      "reasoning": {
+        "effort": "max",
+        "summary": "auto"
+      },
+      "store": false,
+      "stream": true,
+      "text": {
+        "verbosity": "low"
+      }
+    },
+    "headers": {
+      "accept": "text/event-stream",
+      "authorization": "Bearer <token>",
+      "content-encoding": "zstd",
+      "content-type": "application/json",
+      "session-id": "<cache-key>",
+      "user-agent": "printer/<build>"
+    },
+    "name": "completion",
+    "url": "https://api.openai.com/v1/responses"
+  },
+  {
+    "body": {
+      "input": [
+        {
+          "content": [
+            {
+              "text": "<compaction prompt>",
+              "type": "input_text"
+            }
+          ],
+          "role": "developer",
+          "type": "message"
+        },
+        {
+          "content": "<transcript>",
+          "role": "user",
+          "type": "message"
+        }
+      ],
+      "model": "gpt-6.2-sol",
+      "prompt_cache_key": "<cache-key>",
+      "reasoning": {
+        "effort": "low",
+        "summary": "auto"
+      },
+      "store": false,
+      "stream": true,
+      "text": {
+        "verbosity": "low"
+      }
+    },
+    "headers": {
+      "accept": "text/event-stream",
+      "authorization": "Bearer <token>",
+      "content-encoding": "zstd",
+      "content-type": "application/json",
+      "session-id": "<cache-key>",
+      "user-agent": "printer/<build>"
+    },
+    "name": "compaction_summary",
+    "url": "https://api.openai.com/v1/responses"
+  }
+]

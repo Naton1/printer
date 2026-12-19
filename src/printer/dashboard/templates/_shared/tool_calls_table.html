@@ -1,0 +1,72 @@
+{% from "_shared/macros.html" import status_badge %}
+{# Shared tool calls table with pagination.
+   Expects: tc_entity_id, tc_url_prefix, tc_empty_label, tool_call_rows, tc_page_info.
+   The outer div is the HTMX swap target — its hx-get carries the current page
+   so auto-refresh preserves pagination state (outerHTML swap pattern). #}
+{% set pg = tc_page_info.page %}
+{% set pp = tc_page_info.per_page %}
+{% set has_subagents = tool_call_rows and tool_call_rows | selectattr('subagent_name') | list | length > 0 %}
+<div class="paginated-table"
+     hx-get="{{ tc_url_prefix }}?per_page={{ pp }}&amp;page={{ pg }}"
+     hx-trigger="refresh from:body"
+     hx-swap="morph:outerHTML">
+    <div class="table-wrap">
+    <table>
+        <thead>
+            <tr>
+                <th>Time</th>
+                <th>Tool</th>
+                <th>Duration</th>
+                <th>Status</th>
+                {% if has_subagents %}<th>Subagent</th>{% endif %}
+                <th>Result</th>
+            </tr>
+        </thead>
+        <tbody>
+        {% for tc in tool_call_rows %}
+        <tr>
+            <td>{{ tc.time }}</td>
+            <td>{{ tc.tool }}</td>
+            <td>{{ tc.duration }}</td>
+            <td>{{ status_badge(tc.status) }}</td>
+            {% if has_subagents %}<td><small>{{ tc.subagent_name or '—' }}</small></td>{% endif %}
+            <td>
+                {% if tc.args_json or tc.result_text or tc.error %}
+                <details id="tc-{{ tc.id }}">
+                    <summary><small>{{ tc.preview }}</small></summary>
+                    {% if tc.args_json %}
+                    <div class="tool-detail">
+                        <strong>Args:</strong><br>
+                        <pre>{{ tc.args_json }}</pre>
+                    </div>
+                    {% endif %}
+                    {% if tc.result_text %}
+                    <div class="tool-detail">
+                        <strong>Result:</strong><br>
+                        <pre>{{ tc.result_text }}</pre>
+                    </div>
+                    {% elif tc.error %}
+                    <div class="tool-detail">
+                        <strong>Error:</strong><br>
+                        <pre class="negative">{{ tc.error }}</pre>
+                    </div>
+                    {% endif %}
+                </details>
+                {% else %}
+                <small>{{ tc.preview }}</small>
+                {% endif %}
+            </td>
+        </tr>
+        {% else %}
+        <tr><td colspan="{% if has_subagents %}6{% else %}5{% endif %}" class="empty-state">
+            <p>No tool calls</p>
+            <small>Tool calls will appear as {{ tc_empty_label }} MCP tools</small>
+        </td></tr>
+        {% endfor %}
+        </tbody>
+    </table>
+    </div>
+    {% set page_info = tc_page_info %}
+    {% set hx_url = tc_url_prefix ~ "?per_page=" ~ pp %}
+    {% include "_shared/pagination.html" %}
+</div>

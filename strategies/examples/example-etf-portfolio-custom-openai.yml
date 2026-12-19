@@ -1,0 +1,13 @@
+# The same small ETF portfolio as example-etf-portfolio, on the custom_openai
+# harness, which signs in with a ChatGPT plan or an OpenAI API key. `extends`
+# inherits every field of the base, so a variant sets only what differs. Its name
+# must match its filename.
+#
+# What it costs: it wakes as often as the base, so a day holds the same runs. On a
+# ChatGPT plan, each of them counts toward the plan's usage limits. On an API key,
+# the base's estimate is for Claude. This harness's default model, gpt-6.2-sol,
+# lists at half the per-token price of Claude's default, and a cycle on it averaged
+# about $0.90 in my sessions.
+name: example-etf-portfolio-custom-openai
+extends: example-etf-portfolio
+harness: custom_openai

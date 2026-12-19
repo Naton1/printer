@@ -1,0 +1,39 @@
+{# Operator-message dialog. Shared by the sessions table and the session detail
+   page so the Message control works from either. Defines window.openMsgDialog. #}
+<dialog id="msg-dialog">
+    <article>
+        <header>
+            <button aria-label="Close" rel="prev" onclick="document.getElementById('msg-dialog').close()"></button>
+            <h3>Message <span id="msg-dialog-strategy"></span></h3>
+        </header>
+        <p class="dim" style="margin-top:0">Delivered to the agent at the start of its next cycle.</p>
+        <form id="msg-dialog-form" hx-target="#toast-area" hx-swap="beforeend">
+            <textarea name="message" rows="3" placeholder="e.g. Scale back position sizing to half positions" required></textarea>
+            <footer>
+                <button type="submit">Send</button>
+            </footer>
+        </form>
+    </article>
+</dialog>
+
+<script>
+(function() {
+    window.openMsgDialog = function(sessionId, strategyName) {
+        var dlg = document.getElementById('msg-dialog');
+        var form = document.getElementById('msg-dialog-form');
+        document.getElementById('msg-dialog-strategy').textContent = strategyName;
+        form.setAttribute('hx-post', '/api/sessions/' + sessionId + '/message');
+        htmx.process(form);
+        form.querySelector('textarea').value = '';
+        dlg.showModal();
+        form.querySelector('textarea').focus();
+    };
+    document.getElementById('msg-dialog').addEventListener('click', function(e) {
+        if (e.target === this) this.close();
+    });
+    // Close only on success — a failed send keeps the dialog (and message) open.
+    document.getElementById('msg-dialog-form').addEventListener('htmx:afterRequest', function(evt) {
+        if (evt.detail.successful) document.getElementById('msg-dialog').close();
+    });
+})();
+</script>

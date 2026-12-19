@@ -1,0 +1,127 @@
+{% macro per_cycle(items, field) %}
+{% for c in items %}
+{% if many %}
+### Cycle {{ c.number }}
+
+{% endif %}
+{{ c[field] }}
+{% if not loop.last %}
+
+{% endif %}
+{% endfor %}
+{%- endmacro %}
+{% set many = cycles | length > 1 %}
+{% set latest = cycles | last %}
+{% set catching_up = latest_cycle > latest.number %}
+{% set any_reasoning = cycles | selectattr("reasoning") | list %}
+{% set span = "cycles {}–{}".format(cycles[0].number, latest.number) if many else "cycle {}".format(latest.number) %}
+{% set these = "these cycles'" if many else "this cycle's" %}
+{% set the_summary = "the summaries" if many else "the summary" %}
+{% set in_span = "in These Cycles" if many else "This Cycle" %}
+{% set the_cycle = "the cycles" if many else "the cycle" %}
+Current time: {{ now }}
+Latest completed cycle: {{ latest_cycle }}
+
+## Strategy Mandate
+
+{{ strategy_text }}
+
+{% if many %}
+## Cycle Outputs
+
+Oldest first. {{ "These" if catching_up else "The earlier ones" }} ended before a memory update could run, so this rewrite is their only capture; their market state is already out of date.{% if catching_up %} The agent has since reached cycle {{ latest_cycle }}; the cycles after these are captured in later updates, and its notes below may already reflect them.{% endif %}
+
+
+{% for c in cycles %}
+### Cycle {{ c.number }}
+
+{% if c.has_output %}
+**Summary:** {{ c.summary }}
+{% if loop.last and not catching_up %}
+
+**Plan for next cycle:** {{ c.plan }}
+{% endif %}
+{% else %}
+No structured output.
+{% endif %}
+{% if not loop.last %}
+
+{% endif %}
+{% endfor %}
+{% elif latest.has_output %}
+## Latest Cycle Output
+
+**Summary:** {{ latest.summary }}
+
+**Plan for next cycle:** {{ latest.plan }}
+{% else %}
+## Latest Cycle Output
+
+No structured output from the previous cycle (it may have failed). {% if latest.reasoning %}The reasoning below shows what happened; get_cycle_events has the tool calls and results.{% else %}Use get_cycle_events (event_type='text' or 'thinking') to see what happened.{% endif %}
+{% endif %}
+
+{% if any_reasoning %}
+## Agent's Reasoning in {{ span | capitalize }}
+
+The agent's own narration and thinking, plus the subagent streams it read, in order and labelled. Use it to recover what {{ the_summary }} left out, not to re-summarise {{ the_cycle }}. In a subagent block, the durable part is usually near the end — gaps, conflicting information, source-quality notes, and mechanics it verified — so read those closely and capture the ones the agent's notes don't already hold. A truncated block names the get_cycle_events call that returns it in full; tool calls and results are one call away (event_type='tool_call' or 'tool_result').
+
+{{ per_cycle(any_reasoning, "reasoning") -}}
+{% endif %}
+
+{% set deletions = cycles | selectattr("note_deletions") | list %}
+{% if deletions %}
+## Notes Deleted {{ in_span }}
+
+{{ per_cycle(deletions, "note_deletions") -}}
+{% endif %}
+
+{% set messages = cycles | selectattr("operator_messages") | list %}
+{% if messages %}
+## Messages Received {{ in_span }}
+
+Operator messages and system notices delivered to the agent {{ in_span | lower }} — each block labels its source (the human operator vs. automatic platform updates). These are shown to the agent once and not repeated.
+
+{{ per_cycle(messages, "operator_messages") -}}
+{% endif %}
+
+{% if deep_review %}
+## Standing Background Review
+
+An automated review of the agent's recent cycles — observations on trading decisions, patterns, and reasoning. The agent sees this in every cycle until the next review replaces it.
+
+{{ deep_review }}
+{% endif %}
+
+{% if notes %}
+## Agent's Current Notes
+
+The agent's own notes, saved via save_note. These persist across cycles and are always visible to the agent.
+
+{{ notes }}
+{% endif %}
+
+{% if platform_mechanics %}
+## Platform Mechanics — Ground Truth
+
+Broker and market mechanics as documented for this session — the agent already sees this same text every cycle. Use it to correct or drop memory entries that contradict it; don't copy it into memory.
+
+{{ platform_mechanics }}
+{% endif %}
+
+{% if current_memory %}
+## Current Running Memory
+
+{% if current_memory_chars > max_memory_chars %}
+_Currently {{ "{:,}".format(current_memory_chars) }} chars — above the ~{{ "{:,}".format(max_memory_chars) }} target. Tighten the least-valuable entries as you rewrite, keeping durable knowledge._
+
+{% endif %}
+{{ current_memory }}
+{% else %}
+## Current Running Memory
+
+No running memory yet — this is the first observation.
+{% endif %}
+
+---
+
+Capture what the agent learned in {{ span }}{% if many %}, folding each lesson into the section it belongs to; several cycles' lessons still fit the one ~{{ "{:,}".format(max_memory_chars) }}-character budget. Where a later cycle corrects an earlier claim, keep only the correction, wherever the claim appears{% endif %}. {% if any_reasoning %}The reasoning above is the highest-signal source; when an action needs detail, get_cycle_events with event_type='tool_call' or 'tool_result' has it.{% else %}Use get_cycle_events with event_type='text' (the agent's narration) or 'thinking' to read its reasoning — the highest-signal source — and event_type='tool_call' for the actions taken.{% endif %} Then rewrite the running memory in the agent's own first-person voice. Carry every accumulated section forward — the rules, lessons, and learned mechanics the agent relies on — and change an entry only when {{ these }} evidence supersedes it; make room by tightening wording and shedding transient state, not by dropping accumulated entries.{% if any_reasoning %} The reasoning is for adding what {{ the_summary }} left out, not for replacing the memory with {{ these }} story.{% endif %}

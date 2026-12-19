@@ -1,0 +1,40 @@
+{% extends "base.html" %}
+{% block title %}Ops Run &mdash; Printer Dashboard{% endblock %}
+{% block content %}
+
+<ul class="breadcrumb">
+    <li><a href="/ops">Ops</a></li>
+    <li>Run {{ run.id[:12] }}</li>
+</ul>
+
+<section hx-get="/partials/ops/{{ run.id }}/header"
+         hx-trigger="refresh from:body" hx-swap="morph:innerHTML">
+    {% include "_ops/header.html" %}
+</section>
+
+<section class="tabs">
+    <input type="radio" name="ops-tabs" id="otab-output" checked>
+    <input type="radio" name="ops-tabs" id="otab-prompt">
+    <script>pickHashTab();</script>
+    <div class="tab-bar">
+        <label for="otab-output">Agent Log</label>
+        <label for="otab-prompt">Prompt</label>
+    </div>
+
+    <div class="tab-panel" id="opanel-output">
+        {% if running_id %}
+        {% from "_shared/macros.html" import sse_stream_region %}
+        {{ sse_stream_region("ops-output", "/partials/ops/" ~ run.id ~ "/output",
+                             "/sse/runs/" ~ running_id ~ "/output") }}
+        {% else %}
+        {# Only a running review's log changes, and that one streams. #}
+        {% include "_ops/output.html" %}
+        {% endif %}
+    </div>
+
+    <div class="tab-panel" id="opanel-prompt">
+        <pre class="agent-output">{{ prompt_text }}</pre>
+    </div>
+</section>
+
+{% endblock %}

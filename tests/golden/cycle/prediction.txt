@@ -1,0 +1,26 @@
+## Session Context
+Cycle started: Tuesday, 2026-09-22 15:30 UTC | Cycle: 571 | Session duration: 17w 1d
+
+## Previous Cycle Output (1h 0m ago)
+Summary: Added the second NVDA tranche on the pullback to the 20-day; held MSFT.
+Plan you set last cycle (a starting point): Check fills, review AVGO into Thursday, keep 30% cash for the tranche.
+
+## Account
+Equity: $6,370.70 | Buying Power: $6,342.30 | Invested (cost basis): $24.80 | P&L: $+280.70 (realized $+277.10) | Capital Allocation: $6,090.00
+
+## Portfolio State (snapshot — use tools for live data)
+**Positions:**
+- KXFEDDECISION-26OCT-H0:yes: 40 contracts @ $0.62 (now $0.71) | P&L: $+3.60 (+14.52%) | held 3d 0h | closes 2026-10-28 18:00Z (in 36d 2h), resolves 2026-10-28 19:00Z (in 36d 3h), can settle early on trigger
+**Open Orders:**
+- BUY 25 KXCPI-26SEP-T3.0:yes (limit yes=$0.44, DAY) — resting · 2h 0m ago · id k1
+
+## Session Order Journal
+No orders this session.
+
+## Your Notes
+_(1 note · 40 of 40,000 chars.)_
+
+### calibration (1d 0h ago)
+<note>
+Fed hold priced at 71c; my estimate 78%.
+</note>

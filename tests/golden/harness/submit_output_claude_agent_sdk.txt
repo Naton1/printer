@@ -1,0 +1,5 @@
+<system rules>
+
+## Submitting your final output
+
+When your turn is complete, you MUST call the MCP tool `mcp__trading__submit_output` exactly once. Its `output` argument is a `CycleReport` object — the tool's own input schema describes the exact shape. The server validates against it; invalid input is returned as a tool error so you can correct it and resubmit within the same turn. Do not end your turn until the submit_output call returns `{"ok": true}` — the one exception is a background subagent or command you started that is still running: end your turn, and its result is delivered to you — then end your turn. The submitted report is the only record your next wake reads: anything you do after it still executes and stays in this cycle's event log, but is not in that report, so finish your notes and any cleanup first. If tasks you spawned are still running, the first call returns their list instead — fold them in, or call again to finalize without them.

@@ -1,0 +1,50 @@
+<label for="tab-settlements" id="settlements-tab-label" hx-swap-oob="true">Settlements ({{ settlement_total }})</label>
+{# Self-contained session settlements table with pagination.
+   The outer div is the HTMX swap target — its hx-get carries the current page
+   so auto-refresh preserves pagination state (outerHTML swap pattern). #}
+{% set sid = session_id %}
+{% set pg = settlement_page_info.page %}
+{% set pp = settlement_page_info.per_page %}
+<div class="paginated-table"
+     hx-get="/partials/sessions/{{ sid }}/settlements?per_page={{ pp }}&amp;page={{ pg }}"
+     hx-trigger="refresh[tabVisible(this)] from:body, tab-shown"
+     hx-swap="morph:outerHTML">
+    {% if settlement_rows %}
+    <div class="table-wrap">
+    <table>
+        <thead>
+            <tr>
+                <th>Time</th>
+                <th>Symbol</th>
+                <th class="num">Qty</th>
+                <th class="num">Entry</th>
+                <th class="num">Settlement</th>
+                <th class="num">P&L</th>
+                <th>Result</th>
+            </tr>
+        </thead>
+        <tbody>
+        {% for s in settlement_rows %}
+        <tr>
+            <td>{{ s.time }}</td>
+            <td>{{ s.symbol }}</td>
+            <td class="num">{{ s.qty }}</td>
+            <td class="num">{{ s.avg_entry }}</td>
+            <td class="num">{{ s.settlement_price }}</td>
+            <td class="num"><span class="{{ s.pnl_class }}">{{ s.pnl }}</span></td>
+            <td>{{ s.result }}{% if s.note %}<br><small class="dim">{{ s.note }}</small>{% endif %}</td>
+        </tr>
+        {% endfor %}
+        </tbody>
+    </table>
+    </div>
+    {% set hx_url = "/partials/sessions/" ~ sid ~ "/settlements?per_page=" ~ pp %}
+    {% set page_info = settlement_page_info %}
+    {% include "_shared/pagination.html" %}
+    {% else %}
+    <div class="empty-state">
+        <p>No settlements yet</p>
+        <small>Settlements appear when prediction market positions resolve</small>
+    </div>
+    {% endif %}
+</div>

@@ -1,0 +1,49 @@
+{# Self-contained cycles table with pagination.
+   The outer div is the HTMX swap target — its hx-get carries the current page
+   so auto-refresh preserves pagination state (outerHTML swap pattern). #}
+{% set sid = session_id %}
+{% set pg = cycle_page_info.page %}
+{% set pp = cycle_page_info.per_page %}
+<div class="paginated-table"
+     hx-get="/partials/sessions/{{ sid }}/cycles?per_page={{ pp }}&amp;page={{ pg }}"
+     hx-trigger="refresh[tabVisible(this)] from:body, tab-shown"
+     hx-swap="morph:outerHTML">
+    <div class="table-wrap">
+    <table class="clickable row-cards">
+        <thead>
+            <tr>
+                <th>#</th>
+                <th>When</th>
+                <th>Summary</th>
+                <th class="num">Orders</th>
+                <th class="num" data-placement="left" data-tooltip="Change in account equity over the cycle (realized + unrealized). The cycle's own P&amp;L figure is realized round-trip P&amp;L only.">Equity Chg</th>
+                <th class="num">Duration</th>
+            </tr>
+        </thead>
+        <tbody>
+        {% for row in cycle_rows %}
+        <tr>
+            <td class="rc-title"><a class="row-link" href="/cycles/{{ row.id }}"><span class="rc-only">#</span>{{ row.num }}</a></td>
+            <td class="rc-title" title="{{ row.started }}">{{ row.when }}</td>
+            <td class="cell-summary rc-meta" title="{{ row.error or row.summary }}"><div class="clamp-2">
+                {%- if row.status != "completed" %}<span class="{{ row.status | status_class }}">{% if row.status in ("failed", "degraded") %}&#9888; {% endif %}{{ row.status | replace('_', ' ') }}</span> {% endif %}
+                {%- if row.wake_reason %}<span class="dim" title="Woken early: {{ row.wake_reason }}">&#9889;</span> {% endif %}
+                {{- row.summary or row.error -}}
+            </div></td>
+            <td class="num">{{ row.orders }}</td>
+            <td class="num rc-value"><span class="{{ row.pnl.css_class }}">{{ row.pnl.value }}</span></td>
+            <td class="num" title="{{ row.tool_calls }} tool call{{ 's' if row.tool_calls != 1 }}">{{ row.duration }}</td>
+        </tr>
+        {% else %}
+        <tr><td colspan="6" class="empty-state">
+            <p>No cycles yet</p>
+            <small>Cycles will appear as the agent runs</small>
+        </td></tr>
+        {% endfor %}
+        </tbody>
+    </table>
+    </div>
+    {% set page_info = cycle_page_info %}
+    {% set hx_url = "/partials/sessions/" ~ sid ~ "/cycles?per_page=" ~ pp %}
+    {% include "_shared/pagination.html" %}
+</div>

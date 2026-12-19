@@ -1,0 +1,80 @@
+{% extends "base.html" %}
+{% block title %}Light Dream &mdash; Printer Dashboard{% endblock %}
+{% block content %}
+
+<ul class="breadcrumb">
+    <li><a href="/">Sessions</a></li>
+    {% if session %}
+    <li><a href="/sessions/{{ session.id }}">{{ session.strategy_name }}</a></li>
+    {% endif %}
+    <li>Light Dream (Cycle {{ entry.cycle_number }})</li>
+</ul>
+
+<hgroup>
+    <h1>
+        Light Dream
+        <span class="dim">&mdash; Cycle {{ entry.cycle_number }}</span>
+        {% if duration %}<span class="dim">&mdash; {{ duration }}</span>{% endif %}
+    </h1>
+</hgroup>
+
+<div class="summary-bar">
+    <article data-tooltip="Newest cycle this light dream captured">
+        <strong>After Cycle</strong><br>
+        #{{ entry.cycle_number }}
+    </article>
+    <article data-tooltip="Light dream execution time">
+        <strong>Duration</strong><br>
+        {{ duration }}
+    </article>
+    <article data-tooltip="Running memory size after this run">
+        <strong>Memory Size</strong><br>
+        {{ entry.content | length }} chars
+    </article>
+</div>
+
+<section>
+    <h3>Running Memory (after this run)</h3>
+    <div class="agent-notes">
+        <pre class="prewrap" style="font-family:inherit;">{{ entry.content }}</pre>
+    </div>
+</section>
+
+{% if memory_diff %}
+<section>
+    <h3>Changes from previous run
+        <span class="dim">&mdash; Cycle {{ prev_cycle_number }} &rarr; {{ entry.cycle_number }}</span>
+    </h3>
+    <pre class="diff prewrap">{% for l in memory_diff %}<span class="diff-{{ l.tag }}">{{ l.text }}</span>{% endfor %}</pre>
+</section>
+{% endif %}
+
+<section class="tabs">
+    <input type="radio" name="ld-tabs" id="ldtab-output" checked>
+    <input type="radio" name="ld-tabs" id="ldtab-tools">
+    <input type="radio" name="ld-tabs" id="ldtab-prompt">
+    <script>pickHashTab();</script>
+    <div class="tab-bar">
+        <label for="ldtab-output">Agent Log</label>
+        <label for="ldtab-tools">Tool Calls ({{ tool_calls | length }})</label>
+        <label for="ldtab-prompt">Prompt</label>
+    </div>
+
+    <div class="tab-panel" id="ldpanel-output">
+        {% if output_html %}
+        <div class="agent-output">{{ output_html | safe }}</div>
+        {% else %}
+        <p class="dim">No output captured.</p>
+        {% endif %}
+    </div>
+
+    <div class="tab-panel" id="ldpanel-tools">
+        {% include "_shared/simple_tool_calls.html" %}
+    </div>
+
+    <div class="tab-panel" id="ldpanel-prompt">
+        <pre class="agent-output">{{ prompt_text }}</pre>
+    </div>
+</section>
+
+{% endblock %}

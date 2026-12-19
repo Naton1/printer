@@ -1,0 +1,56 @@
+{% from "_shared/macros.html" import status_badge %}
+{# Raw & in the URL: autoescape encodes it once, in the attribute. #}
+{% set hx_url = "/partials/runs?per_page=" ~ runs_page_info.per_page %}
+{% if agent_type_filter %}{% set hx_url = hx_url ~ "&agent_type=" ~ agent_type_filter %}{% endif %}
+{% if session_filter %}{% set hx_url = hx_url ~ "&session_id=" ~ session_filter|urlencode %}{% endif %}
+<div class="paginated-table"
+     hx-get="{{ hx_url }}&amp;page={{ runs_page_info.page }}"
+     hx-trigger="refresh from:body"
+     hx-swap="morph:outerHTML">
+    {% if runs %}
+    <div class="table-wrap">
+    <table class="agent-runs-table clickable">
+        <thead>
+            <tr>
+                <th>Started</th>
+                <th>Type</th>
+                <th>Session</th>
+                <th>Cycle</th>
+                <th>Status</th>
+                <th>Duration</th>
+                <th>Tokens</th>
+                <th>Cost</th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for r in runs %}
+            <tr>
+                <td><a class="row-link" href="{{ r.detail_url }}">{{ r.started_at | format_dt if r.started_at else "—" }}</a></td>
+                <td>{{ r.type_label }}</td>
+                <td>
+                    {% if r.session_id %}
+                    <a href="/sessions/{{ r.session_id }}">{{ r.session_short }}</a>
+                    {% else %}—{% endif %}
+                </td>
+                <td>
+                    {% if r.cycle_id %}
+                    <a href="/cycles/{{ r.cycle_id }}">{{ r.cycle_short }}</a>
+                    {% else %}—{% endif %}
+                </td>
+                <td>{{ status_badge(r.status) }}</td>
+                <td>{{ r.duration }}</td>
+                <td class="dim">{{ r.tokens }}</td>
+                <td class="dim">{{ r.cost }}{% if r.billed %} <small>billed</small>{% endif %}</td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+    </div>
+    {% set page_info = runs_page_info %}
+    {% include "_shared/pagination.html" %}
+    {% else %}
+    <div class="empty-state">
+        <p>No agent runs match your filters</p>
+    </div>
+    {% endif %}
+</div>

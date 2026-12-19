@@ -1,0 +1,30 @@
+{% if dream.assessment %}
+<div class="sidebar-card">
+    <h4>Assessment</h4>
+    <p style="margin:0;">{{ dream.assessment }}</p>
+</div>
+{% endif %}
+
+{% if dream_learnings %}
+<h3>Findings ({{ dream_learnings | length }})</h3>
+{% for lr in dream_learnings %}
+<div class="sidebar-card" style="margin-bottom:0.75rem;">
+    <p style="margin:0.25rem 0;"><strong>{{ loop.index }}.</strong> {{ lr.insight }}{% if lr.recurrence_count %} <small class="dim">(flagged by {{ lr.recurrence_count }} consecutive reviews)</small>{% endif %}</p>
+    {% if lr.evidence %}
+    <div class="tool-detail" style="margin:0.5rem 0;">
+        <small class="dim">Evidence:</small><br>
+        <small>{{ lr.evidence }}</small>
+    </div>
+    {% endif %}
+</div>
+{% endfor %}
+{% elif dream.status == 'completed' %}
+<p class="dim">No specific findings — the dreamer may have determined there wasn't enough data.</p>
+{% endif %}
+
+{% if dream.error %}
+<div class="sidebar-card">
+    <h4>Error</h4>
+    <pre class="prewrap negative">{{ dream.error }}</pre>
+</div>
+{% endif %}

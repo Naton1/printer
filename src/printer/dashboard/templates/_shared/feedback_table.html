@@ -1,0 +1,41 @@
+{# Agent feedback rows, each followed by its outcome controls. `show_strategy` adds
+   the session column for a cross-session view; `clamp_messages` clamps long
+   messages to two lines (full text on hover), otherwise they wrap whole with their
+   line breaks. A row out of the open queue (triaged, or an observation) recedes. #}
+{% from "_shared/macros.html" import or_blank, outcome_form %}
+{% set category_class = {"issue": "negative", "suggestion": "positive", "missing_capability": "warning"} %}
+<div class="table-wrap">
+    <table class="row-cards">
+        <thead>
+            <tr>
+                <th>Time</th>
+                {% if show_strategy %}<th>Strategy</th>{% endif %}
+                <th>Category</th>
+                <th>Message</th>
+                <th>Cycle</th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for fb in feedback_rows %}
+            {% set off_queue = not fb.is_open %}
+            <tr{% if off_queue %} class="off-queue"{% endif %}>
+                <td class="rc-meta">{{ fb.created_at.strftime('%m/%d %H:%M') }}</td>
+                {% if show_strategy %}<td class="rc-title"><a href="/sessions/{{ fb.session_id }}#tab-feedback">{{ fb.strategy_name }}</a></td>{% endif %}
+                <td class="{{ 'rc-value' if show_strategy else 'rc-title' }}"><span class="{{ category_class.get(fb.category, 'dim') }}">{{ fb.category | replace('_', ' ') }}</span></td>
+                {% if clamp_messages %}
+                <td class="cell-summary rc-note"><div class="clamp-2" title="{{ fb.message }}">{{ fb.message }}</div></td>
+                {% else %}
+                <td class="wrap rc-body">{{ fb.message }}</td>
+                {% endif %}
+                <td class="rc-meta-end">
+                    {%- if fb.cycle_id %}<a href="/cycles/{{ fb.cycle_id }}">{{ fb.cycle_id[:8] }}</a>{% else %}{{ or_blank("—") }}{% endif -%}
+                </td>
+            </tr>
+            <tr class="rc-cont{% if off_queue %} off-queue{% endif %}">
+                <td></td>
+                <td colspan="{{ 4 if show_strategy else 3 }}" class="rc-note">{{ outcome_form("/api/feedback/" ~ fb.id ~ "/outcome", fb, "fb-note-" ~ fb.id) }}</td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+</div>

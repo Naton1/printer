@@ -1,0 +1,61 @@
+{
+  "$defs": {
+    "DreamLearning": {
+      "additionalProperties": false,
+      "description": "One finding.",
+      "properties": {
+        "evidence": {
+          "description": "Cycle numbers, prices, tool calls, or quotes that support this finding. Not shown to the agent \u2014 stored for audit only.",
+          "title": "Evidence",
+          "type": "string"
+        },
+        "insight": {
+          "description": "Self-contained finding for the agent to weigh: the pattern, the cases behind it, and what it cost or earned. What to change is the agent's call. 2-4 sentences max.",
+          "title": "Insight",
+          "type": "string"
+        },
+        "recurrence_count": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "When this finding continues a pattern flagged by prior reviews: the number of consecutive reviews that have flagged it, including this one. Omit for first-time findings.",
+          "title": "Recurrence Count"
+        }
+      },
+      "required": [
+        "insight",
+        "evidence"
+      ],
+      "title": "DreamLearning",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "Your review.",
+  "properties": {
+    "assessment": {
+      "description": "Overall assessment \u2014 what's working, what isn't, key takeaways.",
+      "title": "Assessment",
+      "type": "string"
+    },
+    "learnings": {
+      "description": "Specific findings grounded in evidence from the logs.",
+      "items": {
+        "$ref": "#/$defs/DreamLearning"
+      },
+      "title": "Learnings",
+      "type": "array"
+    }
+  },
+  "required": [
+    "assessment"
+  ],
+  "title": "DreamReport",
+  "type": "object"
+}

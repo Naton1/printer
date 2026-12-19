@@ -1,0 +1,32 @@
+# Example: defined-risk options. The DTE limits gate options orders only, so they
+# need `options` in markets.
+# No model or effort is set: see Cost in docs/writing-strategies.md.
+name: example-options-trader
+description: Example — options with a known maximum loss on liquid ETFs and large caps
+markets: [stocks, options]
+harness: claude_agent_sdk
+capital_allocation: 4000
+overrides:
+  live:
+    capital_allocation: 2000
+risk:
+  max_position_value_pct: 25
+  max_exposure_pct: 60
+  max_positions: 6
+  min_dte_days: 7
+  max_dte_days: 60
+  allowed_symbols: [SPY, QQQ, IWM, AAPL, MSFT, NVDA]
+strategy: |
+  You trade options, and every position has a maximum loss you know before you
+  enter: long calls, long puts, and spreads of two to four legs. Never sell an
+  option you do not cover.
+
+  Choose the structure from your view and from what options cost right now.
+  Options are cheap when implied volatility prices a smaller move than you
+  expect and dear when it prices a larger one: when cheap, buy calls and puts
+  outright; when dear, express the same view with a spread, which sells an
+  option against the one you buy. Trade strikes with tight markets, and work
+  limit orders near the mid.
+
+  Size by maximum loss. Close or roll before expiration risk takes over, and
+  take profits early when most of a position's value has been captured.

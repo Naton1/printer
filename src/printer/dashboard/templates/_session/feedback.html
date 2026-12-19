@@ -1,0 +1,23 @@
+<label for="tab-feedback" id="feedback-tab-label" hx-swap-oob="true">Feedback ({{ feedback_total }})</label>
+{# Self-contained agent feedback table with pagination.
+   The outer div is the HTMX swap target — its hx-get carries the current page
+   so auto-refresh preserves pagination state (outerHTML swap pattern). #}
+{% set sid = session_id %}
+{% set pg = feedback_page_info.page %}
+{% set pp = feedback_page_info.per_page %}
+<div class="paginated-table"
+     hx-get="/partials/sessions/{{ sid }}/feedback?per_page={{ pp }}&amp;page={{ pg }}"
+     hx-trigger="refresh[tabVisible(this)] from:body, tab-shown"
+     hx-swap="morph:outerHTML">
+    {% if feedback_rows %}
+    {% with show_strategy = false, clamp_messages = false %}{% include "_shared/feedback_table.html" %}{% endwith %}
+    {% set hx_url = "/partials/sessions/" ~ sid ~ "/feedback?per_page=" ~ pp %}
+    {% set page_info = feedback_page_info %}
+    {% include "_shared/pagination.html" %}
+    {% else %}
+    <div class="empty-state">
+        <p>No agent feedback</p>
+        <small>Agents can submit feedback via the send_feedback tool</small>
+    </div>
+    {% endif %}
+</div>

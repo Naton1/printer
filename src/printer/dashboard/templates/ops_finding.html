@@ -1,0 +1,15 @@
+{% extends "base.html" %}
+{% block title %}Ops Finding &mdash; Printer Dashboard{% endblock %}
+{% block content %}
+
+<ul class="breadcrumb">
+    <li><a href="/ops">Ops</a></li>
+    <li>Finding {{ f.id[:8] }}</li>
+</ul>
+
+<section hx-get="/partials/ops/findings/{{ f.id }}"
+         hx-trigger="refresh from:body" hx-swap="morph:innerHTML">
+    {% include "_ops/finding_detail.html" %}
+</section>
+
+{% endblock %}

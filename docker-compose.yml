@@ -1,0 +1,50 @@
+services:
+  printer:
+    build:
+      context: .
+    container_name: printer-agent
+    restart: unless-stopped
+    init: true # Chrome's helper processes outlive each browser; an init reaps them
+    stop_grace_period: 30s
+    # Root runs only docker-init, the entrypoint and operator execs,
+    # so it keeps only what the first two use: KILL to forward stop signals to the
+    # server (another uid), SETUID/SETGID for setpriv's drop to printer, and
+    # DAC_OVERRIDE to read the host's mode-600 .env.
+    cap_drop: [ALL]
+    cap_add: [KILL, SETUID, SETGID, DAC_OVERRIDE]
+    security_opt: ["no-new-privileges:true"]
+    ports:
+      # the `local` env — reach it with `printer ctl --local`
+      - "127.0.0.1:8081:8080"
+    volumes:
+      # Persistent SQLite DB and agent notes
+      - printer-data:/home/printer/.printer
+      # The host .env, read only by the root entrypoint (see docker/entrypoint.py)
+      - type: bind
+        source: ./.env
+        target: /etc/printer/env
+        read_only: true
+        bind:
+          create_host_path: false # a missing .env must fail, not become a directory
+    environment:
+      # os.process_cpu_count() sees CPU affinity, not the cpus quota below; this
+      # sizes the embedding model's threads and the default executor to it.
+      PYTHON_CPU_COUNT: "4"
+    command: ["start", "--host", "0.0.0.0", "--port", "8080"]
+    deploy:
+      resources:
+        limits:
+          cpus: "4.0"
+          memory: 8G
+        reservations:
+          cpus: "1.0"
+          memory: 2G
+    logging:
+      driver: json-file
+      options:
+        max-size: "50m"
+        max-file: "5"
+        compress: "true" # rotated captures gzip ~7x — 250 MB of disk becomes ~35 MB
+
+volumes:
+  printer-data:

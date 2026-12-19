@@ -1,0 +1,7 @@
+{# Finding header row; the includer sets `finding_header_meta` for the trailing id/time/link part. #}
+<div class="ops-finding-header">
+    <span class="{{ f.severity_class }}">{{ f.severity }}</span>
+    <code>{{ f.category }}</code>
+    {% if f.strategy_name %}<span>{{ f.strategy_name }}</span>{% endif %}
+    {{ finding_header_meta }}
+</div>

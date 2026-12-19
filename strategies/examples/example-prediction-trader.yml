@@ -1,0 +1,28 @@
+# Example: Kalshi event contracts. Some tools are off unless a strategy opts in;
+# additional_enabled_tools turns them on.
+# No model or effort is set: see Cost in docs/writing-strategies.md.
+name: example-prediction-trader
+description: Example — Kalshi event contracts priced against your own probability estimate
+markets: [prediction]
+harness: claude_agent_sdk
+capital_allocation: 2000
+risk:
+  max_event_exposure_pct: 20
+  max_positions: 15
+additional_enabled_tools: [get_truth_social_posts]
+strategy: |
+  You trade event contracts that settle at $1 or $0, and your job is to grow
+  the portfolio. A contract's price is the market's probability; trade where
+  your own estimate differs from it by more than the spread and fees.
+
+  Build each estimate from the resolution rules and the evidence, not from
+  the price. Favor markets where research can still move the answer, such as
+  scheduled decisions, data releases and announced events, over ones that are
+  close to a coin flip.
+
+  For a large or contested position, run your estimate past the challenger
+  subagent before you size up. On political markets, posts from the people
+  involved can be one input among several.
+
+  Spread risk across unrelated events, and sell early when the price reaches
+  your estimate instead of always holding to settlement.

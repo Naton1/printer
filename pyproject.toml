@@ -1,0 +1,192 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "printer"
+version = "0.1.0"
+description = "LLM-powered automated trading system"
+license = "Apache-2.0"
+authors = [{ name = "Naton1" }]
+keywords = [
+    "trading",
+    "algorithmic-trading",
+    "llm",
+    "ai-agents",
+    "mcp",
+    "alpaca",
+    "kalshi",
+    "prediction-markets",
+]
+classifiers = [
+    "Operating System :: MacOS",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: Office/Business :: Financial :: Investment",
+    "Typing :: Typed",
+]
+requires-python = ">=3.14"
+dependencies = [
+    "fastmcp>=4.2.9",
+    "typer>=0.24.1",
+    "pydantic-settings>=2.13.1",
+    "python-dotenv>=1.2.1",
+    "rich>=14.3.3",
+    "structlog>=25.5.0",
+    # 6.0.4 resolves `<<` merge sequences in the wrong order (yaml/pyyaml#1013).
+    "pyyaml>=6.0.3,!=6.0.4",
+    # Bundles its own claude CLI, which gates model support. Pinned to the release
+    # that bundles the Dockerfile's apt CLI (a test checks), so dev (bundled binary)
+    # and the image run one CLI version. The image points the SDK at its apt-pinned
+    # CLI via CLAUDE_CLI_PATH.
+    "claude-agent-sdk==0.2.194",
+    "tomli-w>=1.2.0",
+    "aiosqlite>=0.21.0",
+    "httpx>=0.28.0",
+    # 0.17.0 bundles Brotli 1.2.1, the decoder fix for GHSA-9v8h-qqgm-4m35.
+    "curl-cffi>=0.17.0",
+    "cryptography>=51.0.1",
+    # Verifies the ChatGPT sign-in's ID token against the issuer's key set.
+    "pyjwt[crypto]>=2.15.1",
+    "fastapi>=0.115.0",
+    "uvicorn[standard]>=0.34.0",
+    "sse-starlette>=3.4.11",
+    "jsonschema>=4.26.0",
+    "jinja2>=3.1.6",
+    # 4.3.0 is the first release outside every published filelock advisory.
+    "filelock>=4.3.0",
+    "markdownify>=0.14.1",
+    "markitdown[docx,pptx,xlsx]>=0.1.0",
+    "pypdfium2>=5.15.2",
+    "playwright>=1.49.0",
+    # 0.9.1 lifts the pillow<13 cap; Pillow 13 fixes decoder advisories that OCR reaches.
+    "fastembed>=0.9.1",
+    # OCR of images and scanned PDF pages. It names no inference runtime, so the next
+    # line does.
+    "rapidocr>=3.10.1",
+    # 1.32.0 keeps 20-40 MB more resident than 1.29-1.31.1 in the relevance gate (embedding
+    # bursts in the image, 2 CPUs, offline) for bit-identical scores. Re-measure at the
+    # next release.
+    "onnxruntime>=1.29.0,<1.32",
+]
+
+[project.urls]
+Repository = "https://github.com/Naton1/printer"
+Documentation = "https://github.com/Naton1/printer#readme"
+Issues = "https://github.com/Naton1/printer/issues"
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=9.0.2",
+    "pytest-asyncio>=1.3.0",
+    "pytest-cov>=7.0.0",
+    "pytest-timeout>=2.4",
+    "pytest-xdist>=3.6",
+    "mypy>=1.19.1",
+    "ruff>=0.15.2",
+    "types-PyYAML>=6.0.12.20250915",
+]
+
+[project.scripts]
+printer = "printer.cli:app"
+s = "printer.support._scripts:main"
+
+[tool.uv]
+# A floor: older uv writes uv.lock differently. CI and the Dockerfile pin the
+# exact version, and CI's --locked catches a lock another uv rewrote.
+required-version = ">=0.13.15"
+
+[tool.ruff]
+line-length = 100
+target-version = "py314"
+src = ["src", "."]
+
+[tool.ruff.lint]
+select = [
+    "E",    # pycodestyle errors
+    "W",    # pycodestyle warnings
+    "F",    # pyflakes
+    "I",    # isort
+    "N",    # pep8-naming
+    "UP",   # pyupgrade
+    "B",    # flake8-bugbear
+    "SIM",  # flake8-simplify
+    "RUF",  # ruff-specific
+    "A",    # flake8-builtins
+    "C4",   # flake8-comprehensions
+    "DTZ",  # flake8-datetimez — naive datetimes
+    "ISC",  # implicit string concatenation
+    "PIE",  # flake8-pie
+    "PERF", # perflint
+    "RET",  # flake8-return
+    "T20",  # print statements
+]
+
+[tool.ruff.lint.per-file-ignores]
+"src/printer/support/_scripts.py" = ["T20"] # script runner prints to the operator's terminal
+"scripts/*" = ["T20"] # dev/ops scripts print to the terminal
+"tests/*" = [
+    "DTZ001",  # naive datetimes are deliberate fixture inputs
+    "PERF401", # loop-vs-comprehension churn isn't worth it in tests
+    "PIE807",  # lambda: {} in FastAPI dependency_overrides — bare dict breaks signature inspection
+]
+
+[tool.ruff.format]
+quote-style = "double"
+indent-style = "space"
+
+[tool.mypy]
+strict = true
+python_version = "3.14"
+plugins = ["pydantic.mypy"]
+# curl_cffi ships py.typed but leaves Response.raise_for_status unannotated.
+untyped_calls_exclude = ["curl_cffi.requests.models.Response"]
+
+[[tool.mypy.overrides]]
+module = ["pypdfium2.*"]
+ignore_missing_imports = true
+
+
+[[tool.mypy.overrides]]
+module = ["tests.*"]
+strict = false
+disable_error_code = [
+    "no-untyped-def",
+    "attr-defined",
+    "no-any-return",
+    "index",
+    "no-untyped-call",
+    "unused-ignore",
+    "valid-type",
+    "arg-type",
+    "method-assign",
+]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+# Unset warns (an error here); "function" is the loop every async fixture already gets.
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]
+pythonpath = ["."]
+# Warnings are errors, except ResourceWarnings (raised at garbage collection, in
+# whichever test happens to be running).
+filterwarnings = [
+    "error",
+    "default::ResourceWarning",
+]
+# A hang fails that one test with a traceback instead of eating the CI job.
+timeout = 120
+# "logical", not "auto": with psutil installed auto means physical cores, which is
+# 1 worker on the 2-vCPU CI runner.
+addopts = "-n logical"
+
+[tool.pyright]
+pythonVersion = "3.14"
+venvPath = "."
+venv = ".venv"
+# Match defaults (`case _: raise ValueError`) are intentional runtime safety, not dead code.
+reportUnreachable = "none"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/printer"]

@@ -1,0 +1,12 @@
+{# The stopped sessions, a page at a time: a self-contained paginated table inside
+   the Stopped fold, so paging swaps the table and never the fold. #}
+{% set pg = page_info.page %}
+{% set pp = page_info.per_page %}
+<div class="paginated-table" data-total="{{ page_info.total }}"
+     hx-get="/partials/sessions-table?per_page={{ pp }}&amp;page={{ pg }}"
+     hx-trigger="refresh from:body"
+     hx-swap="morph:outerHTML">
+    {% with rows = stopped_rows, group = "stopped" %}{% include "_shared/session_group.html" %}{% endwith %}
+    {% set hx_url = "/partials/sessions-table?per_page=" ~ pp %}
+    {% include "_shared/pagination.html" %}
+</div>

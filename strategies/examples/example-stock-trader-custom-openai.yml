@@ -1,0 +1,6 @@
+# Example variant: example-stock-trader's mandate on the custom_openai harness.
+# `extends` inherits every field of the base (nested mappings merge key by key), so
+# a variant sets only what differs. Its name must match its filename.
+name: example-stock-trader-custom-openai
+extends: example-stock-trader
+harness: custom_openai

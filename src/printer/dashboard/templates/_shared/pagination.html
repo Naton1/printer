@@ -1,0 +1,32 @@
+{# Reusable pagination controls.
+   Expects: page_info (PageInfo), hx_url (base URL with page= placeholder removed) #}
+{% if page_info.total_pages > 1 %}
+<nav class="pagination" aria-label="Table pagination">
+    <span class="dim">
+        {{ page_info.showing_start }}&ndash;{{ page_info.showing_end }} of {{ page_info.total }}
+    </span>
+    <span class="pagination-controls">
+        {% if page_info.has_prev %}
+        <button class="outline btn-sm"
+                hx-get="{{ hx_url }}&amp;page={{ page_info.page - 1 }}"
+                hx-target="closest .paginated-table"
+                hx-swap="outerHTML">
+            &lsaquo; Prev
+        </button>
+        {% else %}
+        <button class="outline btn-sm" disabled>&lsaquo; Prev</button>
+        {% endif %}
+        <span class="dim" style="font-variant-numeric:tabular-nums">{{ page_info.page }}/{{ page_info.total_pages }}</span>
+        {% if page_info.has_next %}
+        <button class="outline btn-sm"
+                hx-get="{{ hx_url }}&amp;page={{ page_info.page + 1 }}"
+                hx-target="closest .paginated-table"
+                hx-swap="outerHTML">
+            Next &rsaquo;
+        </button>
+        {% else %}
+        <button class="outline btn-sm" disabled>Next &rsaquo;</button>
+        {% endif %}
+    </span>
+</nav>
+{% endif %}

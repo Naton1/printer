@@ -1,0 +1,35 @@
+{% if structured %}
+{% include "_shared/structured_summary.html" %}
+{% else %}
+<div class="empty-state">
+    <p>No structured summary</p>
+    <small>See the Output tab for raw agent output</small>
+</div>
+{% endif %}
+
+{% if watcher %}
+{% set w = watcher %}
+{% set w_duration = watcher_duration %}
+<div class="sidebar-card">
+    <h4>Watcher</h4>
+    <div class="flex-between">
+        <span>{% include "_shared/watcher_status.html" %}</span>
+        <a href="/watchers/{{ watcher.id }}">details &rarr;</a>
+    </div>
+    <p style="margin:0.5rem 0;">{{ watcher.prompt }}</p>
+    <small class="dim">
+        {{- watcher.symbols | join(', ') }}
+        &bull; every {{ watcher.poll_seconds | duration }}
+        {%- if watcher.id in watcher_stats %}
+        {%- set ws = watcher_stats[watcher.id] %}
+        &bull; {{ ws.check_count }} check{{ 's' if ws.check_count != 1 else '' }}
+        {%- if ws.error_count %} <span class="negative">({{ ws.error_count }} failed)</span>{% endif -%}
+        {%- endif -%}
+    </small>
+    {% if watcher.status == 'triggered' and watcher.trigger_details %}
+    <div class="watcher-trigger" style="margin-top:0.5rem;">
+        <p style="margin:0;">{{ watcher.trigger_details }}</p>
+    </div>
+    {% endif %}
+</div>
+{% endif %}

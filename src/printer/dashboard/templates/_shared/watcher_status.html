@@ -1,0 +1,4 @@
+{# Shared watcher status badge. Expects: w (watcher row), w_duration (optional string) #}
+{% from "_shared/macros.html" import status_badge %}
+{{ status_badge(w.status, 'watching' if w.status == 'active') }}
+{% if w_duration %}<span class="dim">&mdash; {{ w_duration }}</span>{% endif %}

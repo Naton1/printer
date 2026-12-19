@@ -1,0 +1,95 @@
+<label for="tab-orders" id="orders-tab-label" hx-swap-oob="true">Orders ({{ open_orders|length }}/{{ order_total }})</label>
+{# Combined open orders + order history with pagination.
+   The outer div is the HTMX swap target — its hx-get carries the current page
+   so auto-refresh preserves pagination state (outerHTML swap pattern). #}
+{% from "_shared/macros.html" import card_time, or_blank, order_reason, status_badge %}
+{% set sid = session_id %}
+{% set pg = page_info.page %}
+{% set pp = page_info.per_page %}
+{% set has_open = open_orders %}
+<div class="paginated-table"
+     hx-get="/partials/sessions/{{ sid }}/orders?per_page={{ pp }}&amp;page={{ pg }}"
+     hx-trigger="refresh[tabVisible(this)] from:body, tab-shown"
+     hx-swap="morph:outerHTML">
+    {% if has_open %}
+    <h4 class="dim">Open</h4>
+    <div class="table-wrap">
+    <table class="row-cards">
+        <thead>
+            <tr>
+                <th>Time</th>
+                <th>Symbol</th>
+                <th>Side</th>
+                <th class="num">Filled</th>
+                <th>Type</th>
+                <th>TIF</th>
+                <th class="num">Limit</th>
+                <th class="num">Stop</th>
+                <th class="num">Trail</th>
+                <th class="num">Fill Price</th>
+                <th>Status</th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for o in open_orders %}
+            <tr>
+                <td class="rc-meta">{{ card_time(o) }}</td>
+                <td class="rc-title">{{ o.symbol }}</td>
+                <td class="rc-title"><span class="{{ o.side_class }}">{{ o.side }}</span></td>
+                <td class="num rc-title">{{ o.filled }}</td>
+                <td>{{ o.type }}</td>
+                <td>{{ o.tif }}</td>
+                <td class="num rc-meta" data-label="limit">{{ or_blank(o.limit) }}</td>
+                <td class="num rc-meta" data-label="stop">{{ or_blank(o.stop) }}</td>
+                <td class="num rc-meta" data-label="trail">{{ or_blank(o.trail) }}</td>
+                <td class="num rc-meta" data-label="@">{{ or_blank(o.fill_price) }}</td>
+                <td class="rc-value">{{ status_badge(o.status) }}</td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+    </div>
+    {% endif %}
+    {% if session_orders %}
+    {% if has_open %}<h4 class="dim orders-history-header">History</h4>{% endif %}
+    <div class="table-wrap">
+    <table class="row-cards">
+        <thead>
+            <tr>
+                <th>Time</th>
+                <th>Symbol</th>
+                <th>Side</th>
+                <th class="num">Qty</th>
+                <th>Type</th>
+                <th class="num">Fill</th>
+                <th class="num">Fee</th>
+                <th>Status</th>
+                <th>Cycle</th>
+            </tr>
+        </thead>
+        <tbody>
+        {% for t in session_orders %}
+        <tr>
+            <td class="rc-meta">{{ card_time(t) }}</td>
+            <td class="rc-title">{{ t.symbol }}{{ order_reason(t) }}</td>
+            <td class="rc-title"><span class="{{ t.side_class }}">{{ t.side }}</span></td>
+            <td class="num rc-title">{{ t.qty }}</td>
+            <td class="rc-meta">{{ t.type }}</td>
+            <td class="num rc-meta" data-label="@">{{ or_blank(t.fill) }}</td>
+            <td class="num">{{ t.fee }}</td>
+            <td class="rc-value">{{ status_badge(t.status) }}</td>
+            <td><a href="/cycles/{{ t.cycle_id }}">{{ t.cycle_id[:8] }}</a></td>
+        </tr>
+        {% endfor %}
+        </tbody>
+    </table>
+    </div>
+    {% set hx_url = "/partials/sessions/" ~ sid ~ "/orders?per_page=" ~ pp %}
+    {% include "_shared/pagination.html" %}
+    {% elif not has_open %}
+    <div class="empty-state">
+        <p>No orders yet</p>
+        <small>Orders will appear as the agent submits them</small>
+    </div>
+    {% endif %}
+</div>

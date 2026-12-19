@@ -1,0 +1,56 @@
+{# Self-contained cycle orders table with pagination.
+   The outer div is the HTMX swap target — its hx-get carries the current page
+   so auto-refresh preserves pagination state (outerHTML swap pattern). #}
+{% from "_shared/macros.html" import order_reason, status_badge %}
+{% set cid = cycle_id %}
+{% set pg = order_page_info.page %}
+{% set pp = order_page_info.per_page %}
+<div class="paginated-table"
+     hx-get="/partials/cycles/{{ cid }}/orders?per_page={{ pp }}&amp;page={{ pg }}"
+     hx-trigger="refresh from:body"
+     hx-swap="morph:outerHTML">
+    <div class="table-wrap">
+    <table>
+        <thead>
+            <tr>
+                <th>Time</th>
+                <th>Symbol</th>
+                <th>Side</th>
+                <th class="num">Qty</th>
+                <th>Type</th>
+                <th class="num">Limit</th>
+                <th class="num">Stop</th>
+                <th class="num">Trail</th>
+                <th class="num">Fill</th>
+                <th class="num">Fee</th>
+                <th>Status</th>
+            </tr>
+        </thead>
+        <tbody>
+        {% for t in order_rows %}
+        <tr>
+            <td>{{ t.time }}</td>
+            <td>{{ t.symbol }}{{ order_reason(t) }}</td>
+            <td><span class="{{ t.side_class }}">{{ t.side }}</span></td>
+            <td class="num">{{ t.qty }}</td>
+            <td>{{ t.type }}</td>
+            <td class="num">{{ t.limit }}</td>
+            <td class="num">{{ t.stop }}</td>
+            <td class="num">{{ t.trail }}</td>
+            <td class="num">{{ t.fill }}</td>
+            <td class="num">{{ t.fee }}</td>
+            <td>{{ status_badge(t.status) }}</td>
+        </tr>
+        {% else %}
+        <tr><td colspan="11" class="empty-state">
+            <p>No orders</p>
+            <small>Orders will appear as the agent submits them</small>
+        </td></tr>
+        {% endfor %}
+        </tbody>
+    </table>
+    </div>
+    {% set page_info = order_page_info %}
+    {% set hx_url = "/partials/cycles/" ~ cid ~ "/orders?per_page=" ~ pp %}
+    {% include "_shared/pagination.html" %}
+</div>

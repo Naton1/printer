@@ -1,0 +1,16 @@
+{
+  "dry-run-claude": "dry-run-claude.json",
+  "dry-run-claude-crypto": "dry-run-claude-crypto.json",
+  "dry-run-claude-kalshi": "dry-run-claude-kalshi.json",
+  "dry-run-codex": "dry-run-claude.json",
+  "dry-run-custom-openai": "dry-run-claude.json",
+  "example-crypto-trader": "dry-run-claude-crypto.json",
+  "example-dollar-cost-average": "dry-run-claude.json",
+  "example-etf-portfolio": "dry-run-claude.json",
+  "example-etf-portfolio-custom-openai": "dry-run-claude.json",
+  "example-options-trader": "dry-run-claude.json",
+  "example-prediction-trader": "dry-run-claude-kalshi.json",
+  "example-stock-trader": "dry-run-claude.json",
+  "example-stock-trader-custom-openai": "dry-run-claude.json",
+  "noop": "dry-run-claude.json"
+}

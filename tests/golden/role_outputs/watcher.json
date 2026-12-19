@@ -1,0 +1,39 @@
+{
+  "additionalProperties": false,
+  "description": "Whether the watched conditions are met right now.",
+  "properties": {
+    "error": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Set when the check itself failed (timeout, API error, etc.).",
+      "title": "Error"
+    },
+    "reason": {
+      "default": "",
+      "description": "What triggered (or why not). Include relevant prices and data.",
+      "title": "Reason",
+      "type": "string"
+    },
+    "summary": {
+      "default": "",
+      "description": "Brief snapshot of watched symbols and current state.",
+      "title": "Summary",
+      "type": "string"
+    },
+    "triggered": {
+      "default": false,
+      "description": "True only when stated conditions are literally met right now, grounded in tool results. Not for 'close enough' or different conditions.",
+      "title": "Triggered",
+      "type": "boolean"
+    }
+  },
+  "title": "WatcherCheckResult",
+  "type": "object"
+}

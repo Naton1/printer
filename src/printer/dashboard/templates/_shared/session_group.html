@@ -1,0 +1,83 @@
+{# One group of the sessions table: `rows`, with `group` ("active" or "stopped")
+   naming them. Its select-all ticks only its own rows. An empty Active group says
+   what to do, by `stopped_total`. #}
+{% from "_shared/macros.html" import or_blank, status_badge, status_note %}
+{% from "_shared/session_actions.html" import session_actions %}
+<div class="table-wrap">
+<table class="clickable row-cards sessions-table">
+    <thead>
+        <tr>
+            <th style="width:2rem" title="Tick sessions to compare them on the chart above"><input type="checkbox" class="select-all" aria-label="Compare every {{ group }} session listed" onchange="toggleAllSessions(this)"></th>
+            <th>Strategy</th>
+            <th>Status</th>
+            <th class="num">Equity</th>
+            <th class="num" title="Market value of open positions; one with no quote counts at its cost basis">Exposure</th>
+            <th class="num" title="Total P&amp;L since the session started, at live prices">P&amp;L</th>
+            <th class="num" title="P&amp;L since today's market open (midnight ET), at live prices">Today</th>
+            <th class="num">Orders</th>
+            <th class="num">Positions</th>
+            <th>Last Cycle</th>
+            <th>Next Cycle</th>
+            <th></th>
+        </tr>
+    </thead>
+    <tbody>
+    {% for row in rows %}
+    <tr data-status="{{ row.status_raw }}">
+        <td class="row-controls"><input type="checkbox" class="session-cb" value="{{ row.id }}" aria-label="Compare {{ row.strategy }}" onchange="onSessionToggle(this)"></td>
+        <td class="rc-title"><a class="row-link" href="/sessions/{{ row.id }}">{{ row.strategy }}</a></td>
+        <td class="rc-meta">{{ status_badge(row.status_raw) }}
+            {{- status_note(row.status_note) }}
+            {%- if row.idle_detail %} <span class="status-failed rc-hide" title="{{ row.idle_detail }}">&#9888;</span>{% endif %}</td>
+        <td class="num">{{ row.equity }}</td>
+        <td class="num">{{ row.exposure }}{% if row.exposure_at_cost %} <small class="dim" title="{{ row.exposure_at_cost }} with no quote, counted at cost basis rather than market value">({{ row.exposure_at_cost }} at cost)</small>{% endif %}</td>
+        <td class="num rc-value"><span class="{{ row.pnl.css_class }}">{{ row.pnl.value }}</span></td>
+        <td class="num rc-meta-end" data-label="today"><span class="{{ row.today_pnl.css_class }}">{{ row.today_pnl.value }}</span></td>
+        <td class="num">{{ row.orders }}</td>
+        <td class="num">{{ row.positions }}</td>
+        {% if row.last_cycle_failed %}
+        <td class="status-failed" title="Last cycle failed — needs attention">&#9888; {{ row.last_cycle }}</td>
+        {% else %}
+        <td>{{ row.last_cycle }}</td>
+        {% endif %}
+        <td class="rc-meta">{{ or_blank(row.next_wake) }}</td>
+        <td class="row-controls">
+            {{ session_actions(row.id, row.strategy, row.status_raw, row.positions, row.open_orders,
+                               resume_confirm=row.resume_confirm, resume_class='secondary') }}
+        </td>
+        {% if row.last_cycle_failed or row.idle_detail %}
+        <td class="rc-note rc-only">
+            {%- if row.last_cycle_failed %}<span class="status-failed">&#9888;</span> Last cycle failed{% endif %}
+            {%- if row.last_cycle_failed and row.idle_detail %} · {% endif %}
+            {%- if row.idle_detail %}<span class="status-failed">&#9888;</span> {{ row.idle_detail }}{% endif -%}
+        </td>
+        {% endif %}
+    </tr>
+    {% set failing = row.status_note.reason if row.status_note else "" %}
+    {% if failing or row.headline %}
+    {# Under its row: why the session is failing, and its newest report as a teaser #}
+    <tr class="rc-cont">
+        <td></td>
+        <td colspan="11" class="rc-note">
+            {%- if failing %}<div class="failing-reason clamp-2 {{ row.status_note.css_class }}" title="{{ failing }}">Latest failure: {{ failing }}</div>{% endif %}
+            {%- if row.headline %}<a class="headline-link clamp-2" href="/cycles/{{ row.headline.cycle_id }}" title="{{ row.headline.title }}">{{ row.headline.text }}</a>{% endif -%}
+        </td>
+    </tr>
+    {% endif %}
+    {% else %}
+    {# Stopped is hidden while empty, so only Active says what to do #}
+    {% if group == "active" %}
+    <tr><td colspan="12" class="empty-state">
+        {% if stopped_total %}
+        <p>No active sessions</p>
+        <small>Resume one from <strong>Stopped</strong> below, or click <strong>Start Strategy</strong> above</small>
+        {% else %}
+        <p>No sessions found</p>
+        <small>Click <strong>Start Strategy</strong> above to begin</small>
+        {% endif %}
+    </td></tr>
+    {% endif %}
+    {% endfor %}
+    </tbody>
+</table>
+</div>

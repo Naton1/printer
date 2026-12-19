@@ -1,0 +1,177 @@
+{% extends "base.html" %}
+{% block title %}Logs &mdash; Printer Dashboard{% endblock %}
+{% block main_class %}layout-wide{% endblock %}
+{% block content %}
+
+<section>
+    <div class="section-header">
+        <h1>Logs <small><a href="/logs/raw" class="dim" target="_blank">Raw</a></small></h1>
+    </div>
+
+    <div class="log-controls">
+        <select id="log-level" aria-label="Minimum level" onchange="reconnectLogStream()">
+            {% for l in levels %}
+            <option value="{{ l }}" {% if l == level %}selected{% endif %}>{{ l | capitalize }}+</option>
+            {% endfor %}
+        </select>
+
+        <select id="log-strategy" aria-label="Strategy" onchange="reconnectLogStream()">
+            <option value="">All strategies</option>
+            {% for s in strategies %}
+            <option value="{{ s }}" {% if s == strategy %}selected{% endif %}>{{ s }}</option>
+            {% endfor %}
+        </select>
+
+        <select id="log-component" aria-label="Component" onchange="reconnectLogStream()">
+            <option value="">All components</option>
+            {% for c in components %}
+            <option value="{{ c }}" {% if c == component %}selected{% endif %}>{{ c }}</option>
+            {% endfor %}
+        </select>
+
+        <select id="log-event" aria-label="Event" onchange="reconnectLogStream()">
+            <option value="">All events</option>
+            {% for e in events %}
+            <option value="{{ e }}" {% if e == event %}selected{% endif %}>{{ e }}</option>
+            {% endfor %}
+        </select>
+
+        <input type="text" id="log-search" class="log-search" aria-label="Search logs"
+               placeholder="Search logs..." oninput="filterLogLines()">
+
+        <button class="outline secondary btn-sm" onclick="copyVisibleLogs()">Copy</button>
+        <button class="outline secondary btn-sm" onclick="clearLogOutput()">Clear</button>
+
+        <label class="log-autoscroll-toggle">
+            <input type="checkbox" id="log-autoscroll" checked>
+            Auto-scroll
+        </label>
+    </div>
+
+    <div id="log-sse-container"
+         hx-ext="sse"
+         sse-connect="/sse/logs?level={{ level }}&strategy={{ strategy | urlencode }}&component={{ component | urlencode }}&event={{ event | urlencode }}&after={{ file_pos }}">
+        <div id="log-output" class="log-output" sse-swap="log" hx-swap="beforeend">
+            {%- for line_html in rendered_entries %}
+            {{ line_html | safe }}
+            {%- else %}
+            <div id="log-empty" class="empty-state"><p>No log lines match the current filters</p></div>
+            {%- endfor %}
+        </div>
+    </div>
+</section>
+
+<script>
+(function() {
+    var output = document.getElementById('log-output');
+    // "No matches" placeholder (present only when the initial render was empty);
+    // captured once and dropped when the first real line streams in.
+    var emptyPlaceholder = document.getElementById('log-empty');
+
+    // Auto-scroll to bottom on initial load
+    requestAnimationFrame(function() {
+        output.scrollTop = output.scrollHeight;
+    });
+
+    var autoScroll = document.getElementById('log-autoscroll');
+
+    // Apply search filter to new SSE lines
+    document.body.addEventListener('htmx:sseMessage', function() {
+        applySearchToNew();
+    });
+
+    // Pause auto-scroll when user scrolls up
+    output.addEventListener('scroll', function() {
+        var atBottom = output.scrollHeight - output.scrollTop - output.clientHeight < 30;
+        autoScroll.checked = atBottom;
+    }, { passive: true });
+
+    // Auto-scroll + cap DOM size via MutationObserver (fires after DOM changes)
+    var MAX_LINES = 5000;
+    var observer = new MutationObserver(function(mutations) {
+        var added = mutations.some(function(m) { return m.addedNodes.length > 0; });
+        if (added) {
+            // Drop the "no matches" placeholder once real lines start streaming in.
+            if (emptyPlaceholder) { emptyPlaceholder.remove(); emptyPlaceholder = null; }
+            if (autoScroll.checked) output.scrollTop = output.scrollHeight;
+        }
+        var lines = output.children;
+        if (lines.length > MAX_LINES) {
+            var excess = lines.length - MAX_LINES;
+            for (var i = 0; i < excess; i++) {
+                output.removeChild(lines[0]);
+            }
+        }
+    });
+    observer.observe(output, { childList: true });
+
+    // Reconnect SSE with new filter params (full page navigation to get history)
+    window.reconnectLogStream = function() {
+        var level = document.getElementById('log-level').value;
+        var strategy = document.getElementById('log-strategy').value;
+        var component = document.getElementById('log-component').value;
+        var event = document.getElementById('log-event').value;
+        var url = '/logs?level=' + encodeURIComponent(level) +
+                  '&strategy=' + encodeURIComponent(strategy) +
+                  '&component=' + encodeURIComponent(component) +
+                  '&event=' + encodeURIComponent(event);
+        window.location.href = url;
+    };
+
+    window.clearLogOutput = function() {
+        output.innerHTML = '';
+    };
+
+    function showCopyToast(msg) {
+        window.showToast(msg, true);
+    }
+
+    window.copyLogLine = function(el) {
+        var raw = el.parentElement.getAttribute('data-raw');
+        if (raw) navigator.clipboard.writeText(raw).then(function() {
+            showCopyToast('Copied line');
+        });
+    };
+
+    window.copyVisibleLogs = function() {
+        var lines = output.getElementsByClassName('log-line');
+        var rawLines = [];
+        for (var i = 0; i < lines.length; i++) {
+            if (lines[i].style.display !== 'none') {
+                var raw = lines[i].getAttribute('data-raw');
+                if (raw) rawLines.push(raw);
+            }
+        }
+        navigator.clipboard.writeText(rawLines.join('\n')).then(function() {
+            showCopyToast('Copied ' + rawLines.length + ' lines');
+        });
+    };
+
+    // Client-side text search
+    var searchInput = document.getElementById('log-search');
+    var searchTerm = '';
+
+    window.filterLogLines = function() {
+        searchTerm = searchInput.value.toLowerCase();
+        var lines = output.getElementsByClassName('log-line');
+        for (var i = 0; i < lines.length; i++) {
+            var text = lines[i].textContent.toLowerCase();
+            lines[i].style.display = (!searchTerm || text.indexOf(searchTerm) !== -1) ? '' : 'none';
+        }
+    };
+
+    // Apply search filter to newly appended SSE lines
+    function applySearchToNew() {
+        if (!searchTerm) return;
+        var lines = output.getElementsByClassName('log-line');
+        for (var i = Math.max(0, lines.length - 10); i < lines.length; i++) {
+            var text = lines[i].textContent.toLowerCase();
+            if (text.indexOf(searchTerm) === -1) {
+                lines[i].style.display = 'none';
+            }
+        }
+    }
+})();
+</script>
+
+{% endblock %}

@@ -1,0 +1,37 @@
+{# Shared structured output summary card — expects `structured` dict in context.
+   Outside its cycle page, `summary_cycle_id` names the cycle that wrote it: the
+   summary links to that full report and clamps on a phone. #}
+<div class="sidebar-card">
+    {% if structured.summary is defined and structured.summary %}
+    <h4>Summary</h4>
+    <p{% if summary_cycle_id is defined %} class="clamp-lines report-summary"{% endif %}>{{ structured.summary }}</p>
+    {% if summary_cycle_id is defined %}
+    <a class="report-link" href="/cycles/{{ summary_cycle_id }}">Full report &rarr;</a>
+    {% endif %}
+    {% endif %}
+    {% if structured.next_cycle_plan is defined and structured.next_cycle_plan %}
+    {# Collapsed: what the cycle did reads first. The session page's poll swaps
+       this card whole, so there the plan is preserved per cycle to stay open. #}
+    <details class="plan-details"{% if summary_cycle_id is defined %} id="plan-{{ summary_cycle_id }}" hx-preserve{% endif %}>
+        <summary>Next Cycle Plan</summary>
+        <p>{{ structured.next_cycle_plan }}</p>
+    </details>
+    {% endif %}
+    <h4>Schedule</h4>
+    <p><small>
+        {%- if structured.wake_at is defined and structured.wake_at -%}
+            Wakes at {{ structured.wake_at | format_iso }}
+        {%- elif structured.wait_seconds is defined and structured.wait_seconds -%}
+            {%- set ws = structured.wait_seconds | int -%}
+            {%- if ws >= 3600 -%}
+                Waits {{ ws // 3600 }}h {{ (ws % 3600) // 60 }}m
+            {%- elif ws >= 60 -%}
+                Waits {{ ws // 60 }}m
+            {%- else -%}
+                Waits {{ ws }}s
+            {%- endif -%}
+        {%- else -%}
+            &mdash;
+        {%- endif -%}
+    </small></p>
+</div>

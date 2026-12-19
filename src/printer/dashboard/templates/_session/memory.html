@@ -1,0 +1,63 @@
+<label for="tab-memory" id="memory-tab-label" hx-swap-oob="true">Memory ({{ memory_history_total }})</label>
+{# Self-contained running memory + history table with pagination.
+   The outer div is the HTMX swap target — its hx-get carries the current page
+   so auto-refresh preserves pagination state (outerHTML swap pattern). #}
+{% set sid = session_id %}
+{% set pg = memory_page_info.page %}
+{% set pp = memory_page_info.per_page %}
+<div class="paginated-table"
+     hx-get="/partials/sessions/{{ sid }}/memory?per_page={{ pp }}&amp;page={{ pg }}"
+     hx-trigger="refresh[tabVisible(this)] from:body, tab-shown"
+     hx-swap="morph:outerHTML">
+    {% if running_memory %}
+    {% if light_dream_enabled %}
+    <h4>Current Memory</h4>
+    {% else %}
+    <hgroup>
+        <h4>Last Memory</h4>
+        <p>Running memory is off; the agent no longer sees this</p>
+    </hgroup>
+    {% endif %}
+    <div class="agent-notes">
+        <pre class="prewrap" style="font-family:inherit;">{{ running_memory }}</pre>
+    </div>
+    {% else %}
+    <div class="empty-state">
+        <p>No running memory</p>
+        {% if light_dream_enabled %}
+        <small>Running memory appears after the first sleep cycle</small>
+        {% else %}
+        <small>Running memory is off</small>
+        {% endif %}
+    </div>
+    {% endif %}
+
+    {% if memory_history %}
+    <h4 style="margin-top: 1.5em;">History ({{ memory_history_total }})</h4>
+    <div class="table-wrap">
+    <table class="clickable">
+        <thead>
+            <tr>
+                <th>After Cycle</th>
+                <th>Duration</th>
+                <th>Length</th>
+                <th>Time</th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for entry in memory_history %}
+            <tr>
+                <td><a class="row-link" href="/light-dreams/{{ entry.id }}">Cycle {{ entry.cycle_number }}</a></td>
+                <td>{{ "%.1f"|format(entry.duration_ms / 1000) }}s</td>
+                <td>{{ entry.content|length }} chars</td>
+                <td>{{ entry.created_at | format_dt }}</td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+    </div>
+    {% set hx_url = "/partials/sessions/" ~ sid ~ "/memory?per_page=" ~ pp %}
+    {% set page_info = memory_page_info %}
+    {% include "_shared/pagination.html" %}
+    {% endif %}
+</div>

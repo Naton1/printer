@@ -1,0 +1,307 @@
+{
+  "$defs": {
+    "AlpacaNewsFeedTrigger": {
+      "additionalProperties": false,
+      "description": "Fires when Alpaca news produces a new article matching the filter.\n\n``symbols`` (comma-separated tickers, e.g. ``\"AAPL,TSLA\"``) scopes to a\nticker list. Leave None for the unfiltered firehose \u2014 but then\n``relevance_query`` is required (the firehose is too noisy to fire on\nevery article).",
+      "properties": {
+        "feed": {
+          "const": "alpaca_news",
+          "default": "alpaca_news",
+          "title": "Feed",
+          "type": "string"
+        },
+        "relevance_query": {
+          "anyOf": [
+            {
+              "maxLength": 500,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Natural-language description of what's worth waking up for. When set, each new item is scored against this query and only matches fire \u2014 others are silently skipped while the cursor advances. Leave None to fire on every new item (e.g. when the source itself is already curated, like a specific Truth Social account).",
+          "title": "Relevance Query"
+        },
+        "symbols": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Comma-separated ticker list to scope news to (e.g. 'AAPL,TSLA,NVDA'). Leave None for the unfiltered firehose; ``relevance_query`` is then required.",
+          "title": "Symbols"
+        }
+      },
+      "title": "AlpacaNewsFeedTrigger",
+      "type": "object"
+    },
+    "FeedPollTrigger": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/TruthSocialFeedTrigger"
+        },
+        {
+          "$ref": "#/$defs/AlpacaNewsFeedTrigger"
+        },
+        {
+          "$ref": "#/$defs/KalshiResolutionFeedTrigger"
+        }
+      ]
+    },
+    "KalshiResolutionFeedTrigger": {
+      "additionalProperties": false,
+      "description": "Fires when a tracked Kalshi market's outcome resolves.\n\nFires once per market on the transition into a resolved state (outcome\ndetermined or finalized), with the result in the wake reason. The ticker\nlist is the curation \u2014 ``relevance_query`` is rarely needed.",
+      "properties": {
+        "feed": {
+          "const": "kalshi_resolution",
+          "default": "kalshi_resolution",
+          "title": "Feed",
+          "type": "string"
+        },
+        "relevance_query": {
+          "anyOf": [
+            {
+              "maxLength": 500,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Natural-language description of what's worth waking up for. When set, each new item is scored against this query and only matches fire \u2014 others are silently skipped while the cursor advances. Leave None to fire on every new item (e.g. when the source itself is already curated, like a specific Truth Social account).",
+          "title": "Relevance Query"
+        },
+        "tickers": {
+          "description": "Comma-separated Kalshi market tickers to watch for resolution (e.g. 'KXFED-25DEC-T3.75,FEDHIKE-26DEC31'). Use exact market tickers.",
+          "title": "Tickers",
+          "type": "string"
+        }
+      },
+      "required": [
+        "tickers"
+      ],
+      "title": "KalshiResolutionFeedTrigger",
+      "type": "object"
+    },
+    "OrderFillTrigger": {
+      "additionalProperties": false,
+      "description": "Fires when one of the agent's orders fills, even partially, after the watcher starts.",
+      "properties": {
+        "symbol": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Optional symbol filter \u2014 fire only on fills for this symbol. Leave None for any of the agent's orders.",
+          "title": "Symbol"
+        }
+      },
+      "title": "OrderFillTrigger",
+      "type": "object"
+    },
+    "OrderTerminalTrigger": {
+      "additionalProperties": false,
+      "description": "Fires when one of the agent's orders reaches a final status.\n\nFinal means the order is done \u2014 filled, canceled, expired, rejected, or\notherwise terminal \u2014 including transitions that produce no fill event\n(a cancel completing, a day order expiring unfilled). ``symbol``\noptionally narrows the filter.",
+      "properties": {
+        "symbol": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Optional symbol filter \u2014 fire only when this symbol's orders reach a final status. Leave None for any of the agent's orders.",
+          "title": "Symbol"
+        }
+      },
+      "title": "OrderTerminalTrigger",
+      "type": "object"
+    },
+    "PriceTrigger": {
+      "additionalProperties": false,
+      "description": "Fires when a stock, crypto or prediction-market quote crosses a price level.",
+      "properties": {
+        "contract_side": {
+          "anyOf": [
+            {
+              "enum": [
+                "yes",
+                "no"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Prediction markets only \u2014 which side of the contract. Required for market='prediction'; must be None for stocks/crypto.",
+          "title": "Contract Side"
+        },
+        "direction": {
+          "description": "Comparison direction: 'above' fires when observed > threshold; 'below' fires when observed < threshold.",
+          "enum": [
+            "above",
+            "below"
+          ],
+          "title": "Direction",
+          "type": "string"
+        },
+        "market": {
+          "description": "Which market the symbol/ticker belongs to.",
+          "enum": [
+            "stocks",
+            "crypto",
+            "prediction"
+          ],
+          "title": "Market",
+          "type": "string"
+        },
+        "price_side": {
+          "description": "Which side of the quote to compare. 'mid' is the safest default for prompts that don't specify (least flicker-prone).",
+          "enum": [
+            "bid",
+            "ask",
+            "mid"
+          ],
+          "title": "Price Side",
+          "type": "string"
+        },
+        "regular_hours_only": {
+          "default": false,
+          "description": "Stocks only \u2014 evaluate this level only during regular market hours; pre-market, after-hours, and overnight quotes never fire it.",
+          "title": "Regular Hours Only",
+          "type": "boolean"
+        },
+        "symbol": {
+          "description": "Stock ticker (e.g. 'SPY'), crypto pair (e.g. 'BTC/USD'), or prediction-market ticker.",
+          "title": "Symbol",
+          "type": "string"
+        },
+        "threshold": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0.0,
+              "type": "number"
+            },
+            {
+              "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+              "type": "string"
+            }
+          ],
+          "description": "Price level to compare against. For prediction markets, must be in (0, 1] (probability/dollar form, 0.30 == 30\u00a2).",
+          "title": "Threshold"
+        }
+      },
+      "required": [
+        "market",
+        "symbol",
+        "price_side",
+        "direction",
+        "threshold"
+      ],
+      "title": "PriceTrigger",
+      "type": "object"
+    },
+    "TruthSocialFeedTrigger": {
+      "additionalProperties": false,
+      "description": "Fires when a tracked Truth Social account posts a new item.\n\nThe account is the curation \u2014 every post from a watched account is by\ndefinition \"interesting.\" ``relevance_query`` is optional and only useful\nif the prompt wants to narrow to a topic within the account's stream.",
+      "properties": {
+        "acct": {
+          "default": "realDonaldTrump",
+          "description": "Truth Social account handle to monitor (e.g. 'realDonaldTrump', 'JDVance').",
+          "title": "Acct",
+          "type": "string"
+        },
+        "feed": {
+          "const": "truth_social",
+          "default": "truth_social",
+          "title": "Feed",
+          "type": "string"
+        },
+        "relevance_query": {
+          "anyOf": [
+            {
+              "maxLength": 500,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Natural-language description of what's worth waking up for. When set, each new item is scored against this query and only matches fire \u2014 others are silently skipped while the cursor advances. Leave None to fire on every new item (e.g. when the source itself is already curated, like a specific Truth Social account).",
+          "title": "Relevance Query"
+        }
+      },
+      "title": "TruthSocialFeedTrigger",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "Fast-path triggers extracted from the watcher prompt.",
+  "properties": {
+    "feed_poll_triggers": {
+      "description": "Extracted triggers for 'wake on new content from X' style conditions where X is one of the supported content feeds (e.g. new Truth Social posts).",
+      "items": {
+        "$ref": "#/$defs/FeedPollTrigger"
+      },
+      "maxItems": 5,
+      "title": "Feed Poll Triggers",
+      "type": "array"
+    },
+    "order_fill_triggers": {
+      "description": "Extracted order-fill triggers for 'if my orders fill' style conditions. Fires on any new fill since the watcher started.",
+      "items": {
+        "$ref": "#/$defs/OrderFillTrigger"
+      },
+      "maxItems": 10,
+      "title": "Order Fill Triggers",
+      "type": "array"
+    },
+    "order_terminal_triggers": {
+      "description": "Extracted order-status triggers for 'when my order is canceled / expires / is done' style conditions. Fires when one of the agent's orders reaches any final status after the watcher starts.",
+      "items": {
+        "$ref": "#/$defs/OrderTerminalTrigger"
+      },
+      "maxItems": 10,
+      "title": "Order Terminal Triggers",
+      "type": "array"
+    },
+    "price_triggers": {
+      "description": "Extracted price-level triggers (stocks, crypto, prediction). Empty when nothing cleanly extractable \u2014 the LLM tier handles those.",
+      "items": {
+        "$ref": "#/$defs/PriceTrigger"
+      },
+      "maxItems": 20,
+      "title": "Price Triggers",
+      "type": "array"
+    },
+    "residual_conditions": {
+      "description": "Wake conditions from the prompt that the extracted triggers do NOT capture, as short phrases (e.g. 'VIX spikes above 20', 'major Middle East escalation headlines'). An empty list asserts the extracted triggers cover every way this watcher should fire \u2014 only return empty when that is literally true. When unsure whether a condition is covered, list it here.",
+      "items": {
+        "type": "string"
+      },
+      "maxItems": 20,
+      "title": "Residual Conditions",
+      "type": "array"
+    }
+  },
+  "title": "OptimizedWatcher",
+  "type": "object"
+}

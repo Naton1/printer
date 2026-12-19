@@ -1,0 +1,28 @@
+Current time: {{ now }}
+Session has {{ session_summary }}. {{ review_window }}
+{% if activity_text %}
+{{ activity_text }}
+{% endif %}
+{% if screen_reason %}
+
+{% if forced %}
+{{ screen_reason }}
+{% else %}
+A screening agent flagged this period for review: {{ screen_reason }}
+Use this as a starting point, but do your own comprehensive review — there may be other patterns or issues worth surfacing.
+{% endif %}
+{% endif %}
+{% if stalled_since %}
+
+No order has filled since your review completed {{ stalled_since }} ({{ stalled_age }}). Read your reviews since then. Where they asked for a change that still hasn't happened, don't restate the diagnosis — name the one specific change that would break the pattern, and state plainly in your assessment whether an operator directive is now warranted.
+{% endif %}
+
+## Strategy Mandate
+
+The agent is operating under the following strategy:
+
+{{ strategy_text }}
+
+---
+
+Review this session's trading decisions. Start with overall performance and completed trades for context, then drill into the cycles where the most consequential decisions were made.

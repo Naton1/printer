@@ -1,0 +1,72 @@
+{% extends "base.html" %}
+{% block title %}{{ cycle_label }} &middot; {{ cycle.strategy_name or cycle.session_id[:12] }} &mdash; Printer Dashboard{% endblock %}
+{% block content %}
+
+<ul class="breadcrumb">
+    <li><a href="/">Sessions</a></li>
+    <li><a href="/sessions/{{ cycle.session_id }}">{{ cycle.strategy_name or cycle.session_id[:12] }}</a></li>
+    <li>{{ cycle_label }}</li>
+</ul>
+
+<div class="cycle-heading">
+    <h1>{{ cycle_label }}</h1>
+    {% if prev_cycle_id or next_cycle_id %}
+    <nav class="cycle-nav" aria-label="Neighboring cycles">
+        {% if prev_cycle_id %}<a class="outline btn-sm" role="button" href="/cycles/{{ prev_cycle_id }}" rel="prev">&lsaquo; #{{ cycle_num - 1 }}</a>{% endif %}
+        {% if next_cycle_id %}<a class="outline btn-sm" role="button" href="/cycles/{{ next_cycle_id }}" rel="next">#{{ cycle_num + 1 }} &rsaquo;</a>{% endif %}
+    </nav>
+    {% endif %}
+</div>
+{% if cycle.wake_reason %}
+<p class="cycle-wake clamp-2" title="{{ cycle.wake_reason }}">&#9889; Woken early:
+    {% if wake_href %}<a href="{{ wake_href }}">{{ cycle.wake_reason }}</a>{% else %}{{ cycle.wake_reason }}{% endif %}</p>
+{% endif %}
+
+<section hx-get="/partials/cycles/{{ cycle.id }}/header" hx-trigger="refresh from:body" hx-swap="morph:innerHTML">
+    {% include "_cycle/header.html" %}
+</section>
+
+{# Structured output summary (primary content) #}
+<section hx-get="/partials/cycles/{{ cycle.id }}/structured" hx-trigger="refresh from:body" hx-swap="morph:innerHTML">
+    {% include "_cycle/structured.html" %}
+</section>
+
+{# CSS-only tabs: Agent Log | Orders | Tool Calls | Prompt #}
+<section class="tabs">
+    <input type="radio" name="cycle-tabs" id="tab-output" checked>
+    <input type="radio" name="cycle-tabs" id="tab-cycle-orders">
+    <input type="radio" name="cycle-tabs" id="tab-tool-calls">
+    <input type="radio" name="cycle-tabs" id="tab-prompt">
+    <script>pickHashTab();</script>
+    <div class="tab-bar">
+        <label for="tab-output">Agent Log</label>
+        <label for="tab-cycle-orders">Orders ({{ order_page_info.total }})</label>
+        <label for="tab-tool-calls">Tool Calls ({{ tc_page_info.total }})</label>
+        <label for="tab-prompt">Prompt</label>
+    </div>
+
+    <div class="tab-panel" id="panel-output">
+        {% if running_id %}
+        {% from "_shared/macros.html" import sse_stream_region %}
+        {{ sse_stream_region("cycle-output", "/partials/cycles/" ~ cycle.id ~ "/output",
+                             "/sse/cycles/" ~ running_id ~ "/output") }}
+        {% else %}
+        {# Only a running cycle's log changes, and that one streams. #}
+        {% include "_cycle/output.html" %}
+        {% endif %}
+    </div>
+
+    <div class="tab-panel" id="panel-cycle-orders">
+        {% include "_cycle/orders.html" %}
+    </div>
+
+    <div class="tab-panel" id="panel-tool-calls">
+        {% include "_cycle/tool_calls.html" %}
+    </div>
+
+    <div class="tab-panel" id="panel-prompt">
+        <pre class="agent-output">{{ prompt_text }}</pre>
+    </div>
+</section>
+
+{% endblock %}

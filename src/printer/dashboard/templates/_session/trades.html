@@ -1,0 +1,63 @@
+<label for="tab-trades" id="trades-tab-label" hx-swap-oob="true">Trades ({{ trade_rows|length }})</label>
+{% if symbol_rows %}
+<h4>By Symbol</h4>
+<div class="table-wrap">
+<table>
+    <thead>
+        <tr>
+            <th>Symbol</th>
+            <th class="num">Trips</th>
+            <th class="num">Win Rate</th>
+            <th class="num">Net P&amp;L</th>
+        </tr>
+    </thead>
+    <tbody>
+        {% for s in symbol_rows %}
+        <tr>
+            <td>{{ s.symbol }}</td>
+            <td class="num">{{ s.trips }}</td>
+            <td class="num">{{ s.win_rate }}</td>
+            <td class="num"><span class="{{ s.pnl.css_class }}">{{ s.pnl.value }}</span></td>
+        </tr>
+        {% endfor %}
+    </tbody>
+</table>
+</div>
+{% endif %}
+{% if trade_rows %}
+<div class="table-wrap">
+<table>
+    <thead>
+        <tr>
+            <th>Closed</th>
+            <th>Symbol</th>
+            <th>Dir</th>
+            <th class="num">Qty</th>
+            <th class="num">Entry</th>
+            <th class="num">Exit</th>
+            <th class="num">P&amp;L</th>
+            <th class="num">P&amp;L %</th>
+        </tr>
+    </thead>
+    <tbody>
+        {% for t in trade_rows %}
+        <tr>
+            <td>{{ t.time }}</td>
+            <td>{{ t.symbol }}</td>
+            <td>{% if t.direction %}<span class="market-badge {{ t.direction_class }}">{{ t.direction }}</span>{% else %}&mdash;{% endif %}</td>
+            <td class="num">{{ t.qty }}</td>
+            <td class="num">{{ t.entry }}</td>
+            <td class="num">{{ t.exit }}</td>
+            <td class="num"><span class="{{ t.pnl.css_class }}">{{ t.pnl.value }}</span></td>
+            <td class="num"><span class="{{ t.pnl_pct.css_class }}">{{ t.pnl_pct.value }}</span></td>
+        </tr>
+        {% endfor %}
+    </tbody>
+</table>
+</div>
+{% else %}
+<div class="empty-state">
+    <p>No completed trades</p>
+    <small>Matched entry/exit pairs will appear after round-trip trades complete</small>
+</div>
+{% endif %}

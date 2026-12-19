@@ -1,0 +1,105 @@
+{# session_status and session_id must be set before including this fragment.
+   #session-output owns the whole region and is state-aware:
+   - Running cycle: SSE streams from scratch into an append-only container. No
+     periodic refresh touches this region; when the stream closes, base.html's
+     htmx:sseClose handler reloads the region (data-reload-url) to flip to the
+     completed view and resume idle polling.
+   - Idle/completed: poll on body 'refresh' so a newly started cycle is picked
+     up, swapping the whole wrapper (outerHTML) — never morphing a live stream.
+     The Agent Log is hx-preserve'd under its cycle's id, so it keeps open state
+     and scroll within a cycle and is replaced when a new one lands; the poll
+     names that cycle (?have=) so an unchanged log comes back as an empty shell.
+     The region itself never scrolls: a box the swap replaces would jump back to
+     its top. On a phone the long texts clamp and link out instead. #}
+{% from "_shared/macros.html" import sse_stream_region, status_badge %}
+{% if latest_running_id %}
+{{ sse_stream_region("session-output", "/partials/sessions/" ~ session_id ~ "/output",
+                     "/sse/cycles/" ~ latest_running_id ~ "/output") }}
+{% else %}
+<div id="session-output"
+     {% if session_status != 'stopped' %}
+     hx-get="/partials/sessions/{{ session_id }}/output{% if latest_cycle_id %}?have={{ latest_cycle_id }}{% endif %}"
+     hx-trigger="refresh from:body"
+     hx-swap="outerHTML"
+     {% endif %}>
+{# Completed: structured summary, then watcher, then collapsible agent log #}
+{% if structured %}
+{% set summary_cycle_id = latest_cycle_id %}
+{% include "_shared/structured_summary.html" %}
+{% endif %}
+
+{% if latest_watcher %}
+{% set w = latest_watcher %}
+{% set w_duration = latest_watcher_duration %}
+<div class="sidebar-card">
+    <h4>Watcher</h4>
+    <div class="flex-between">
+        <span>{% include "_shared/watcher_status.html" %}</span>
+        <a href="/watchers/{{ w.id }}">details &rarr;</a>
+    </div>
+    <p class="clamp-lines" style="margin:0.5rem 0;">{{ w.prompt }}</p>
+    {% if latest_check %}
+    <div class="tool-detail" style="margin:0.5rem 0;">
+        <small class="dim">Latest check:</small>
+        <div class="clamp-lines">
+        {% if latest_check.error %}
+        <span class="{{ latest_check.status | status_class }}">{{ latest_check.result_text }} &mdash; {{ latest_check.error }}</span>
+        {% else %}
+        {{ latest_check.summary }}
+        {% endif %}
+        </div>
+    </div>
+    {% endif %}
+    <small class="dim">
+        {{- w.symbols | join(', ') }}
+        &bull; every {{ w.poll_seconds | duration }}
+        &bull; {{ latest_watcher_check_count }} check{{ 's' if latest_watcher_check_count != 1 else '' }}
+        {%- if latest_watcher_error_count %} <span class="negative">({{ latest_watcher_error_count }} failed)</span>{% endif -%}
+    </small>
+    {% if w.status == 'triggered' and w.trigger_details %}
+    <div class="watcher-trigger" style="margin-top:0.5rem;">
+        <p style="margin:0;">{{ w.trigger_details }}</p>
+    </div>
+    {% endif %}
+</div>
+{% endif %}
+
+{% if latest_dream %}
+{% set d = latest_dream %}
+<div class="sidebar-card">
+    <h4>Dream</h4>
+    <div class="flex-between">
+        <span>
+            {{ status_badge(d.status, 'dreaming' if d.status == 'running') }}
+            <span class="dim">&mdash; {{ latest_dream_duration }}</span>
+        </span>
+        <a href="/dreams/{{ d.id }}">details &rarr;</a>
+    </div>
+    {% if d.assessment %}
+    <p class="clamp-lines" style="margin:0.5rem 0;">{{ d.assessment }}</p>
+    {% endif %}
+    {% if latest_dream_learnings %}
+    <ul style="margin:0.5rem 0;padding-left:1.2rem;">
+        {% for lr in latest_dream_learnings[:3] %}
+        <li><small>{{ lr.insight[:120] }}{% if lr.insight|length > 120 %}&hellip;{% endif %}</small></li>
+        {% endfor %}
+    </ul>
+    {% endif %}
+    <small class="dim">
+        {{ latest_dream_learnings|length if latest_dream_learnings else 0 }} finding{{ 's' if (latest_dream_learnings|length if latest_dream_learnings else 0) != 1 else '' }}
+    </small>
+</div>
+{% endif %}
+
+{% if log_kept %}
+<details id="agent-log-{{ latest_cycle_id }}" class="sidebar-card" hx-preserve></details>
+{% elif session_status in ('running', 'sleeping') and not output_html %}
+<div class="agent-output dim">Starting agent&hellip;</div>
+{% else %}
+<details id="agent-log-{{ latest_cycle_id }}" class="sidebar-card" hx-preserve{% if not structured %} open{% endif %}>
+    <summary>Agent Log</summary>
+    <div class="agent-output">{{ output_html|safe }}</div>
+</details>
+{% endif %}
+</div>
+{% endif %}

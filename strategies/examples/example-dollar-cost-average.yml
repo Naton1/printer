@@ -1,0 +1,19 @@
+# Example: a scripted strategy. harness: scripted runs a Python class each cycle
+# instead of a model; `config` is checked against the class's config model when
+# the strategy loads. Scripts call the same tools as agents, through the same risk
+# checks.
+name: example-dollar-cost-average
+description: Example — scripted; buys a fixed dollar amount of one ETF every week
+markets: [stocks]
+harness: scripted
+script_class: printer.scripted.dollar_cost_average:DollarCostAverage
+capital_allocation: 5000
+overrides:
+  live:
+    capital_allocation: 1000
+risk:
+  max_order_value: 200
+config:
+  symbol: SPY
+  amount: 100
+  interval_days: 7

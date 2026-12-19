@@ -1,0 +1,44 @@
+{% from "_shared/macros.html" import status_badge %}
+{% set pg = runs_page_info.page %}
+{% set pp = runs_page_info.per_page %}
+<div class="paginated-table"
+     hx-get="/partials/ops/runs?per_page={{ pp }}&amp;page={{ pg }}"
+     hx-trigger="refresh from:body"
+     hx-swap="morph:outerHTML">
+    {% if runs %}
+    <div class="table-wrap">
+    <table class="ops-runs-table clickable">
+        <thead>
+            <tr>
+                <th>Status</th>
+                <th>Assessment</th>
+                <th>Duration</th>
+                <th>Started</th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for r in runs %}
+            <tr>
+                <td>{{ status_badge(r.status) }}</td>
+                <td>{{ r.assessment }}{% if r.assessment_truncated %}&hellip;{% endif %}{% if r.error %}<span class="{{ r.status | status_class }}">{{ r.error[:80] }}</span>{% endif %}</td>
+                <td>{{ r.duration }}</td>
+                <td><a class="row-link" href="/ops/{{ r.id }}">{{ r.started_at | format_dt }}</a></td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+    </div>
+    {% set hx_url = "/partials/ops/runs?per_page=" ~ pp %}
+    {% set page_info = runs_page_info %}
+    {% include "_shared/pagination.html" %}
+    {% else %}
+    <div class="empty-state">
+        <p>No ops runs yet</p>
+        {% if ops_monitor_enabled %}
+        <small>The first review will run after {{ interval_hours }} hours with active sessions</small>
+        {% else %}
+        <small>Scheduled reviews are off; Run Now starts one</small>
+        {% endif %}
+    </div>
+    {% endif %}
+</div>

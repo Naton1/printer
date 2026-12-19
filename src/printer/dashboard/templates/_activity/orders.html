@@ -1,0 +1,52 @@
+{# Activity orders table — all orders across strategies with pagination.
+   Outer div is the HTMX swap target (outerHTML pattern). #}
+{% from "_shared/macros.html" import card_time, or_blank, status_badge %}
+{% set pg = order_page_info.page %}
+{% set pp = order_page_info.per_page %}
+<div class="paginated-table"
+     hx-get="/partials/activity/orders?per_page={{ pp }}&amp;page={{ pg }}"
+     hx-trigger="refresh from:body"
+     hx-swap="morph:outerHTML">
+    {% if order_rows %}
+    <div class="table-wrap">
+    <table class="row-cards">
+        <thead>
+            <tr>
+                <th>Time</th>
+                <th>Strategy</th>
+                <th>Symbol</th>
+                <th>Side</th>
+                <th class="num">Qty</th>
+                <th>Type</th>
+                <th class="num">Fill</th>
+                <th class="num">Fee</th>
+                <th>Status</th>
+            </tr>
+        </thead>
+        <tbody>
+        {% for t in order_rows %}
+        <tr>
+            <td class="rc-meta">{{ card_time(t) }}</td>
+            <td class="rc-meta"><a href="/sessions/{{ t.session_id }}">{{ t.strategy }}</a></td>
+            <td class="rc-title">{{ t.symbol }}</td>
+            <td class="rc-title"><span class="{{ t.side_class }}">{{ t.side }}</span></td>
+            <td class="num rc-title">{{ t.qty }}</td>
+            <td class="rc-meta">{{ t.type }}</td>
+            <td class="num rc-meta" data-label="@">{{ or_blank(t.fill) }}</td>
+            <td class="num">{{ t.fee }}</td>
+            <td class="rc-value">{{ status_badge(t.status) }}</td>
+        </tr>
+        {% endfor %}
+        </tbody>
+    </table>
+    </div>
+    {% set hx_url = "/partials/activity/orders?per_page=" ~ pp %}
+    {% set page_info = order_page_info %}
+    {% include "_shared/pagination.html" %}
+    {% else %}
+    <div class="empty-state">
+        <p>No orders yet</p>
+        <small>Orders will appear as strategies submit them</small>
+    </div>
+    {% endif %}
+</div>

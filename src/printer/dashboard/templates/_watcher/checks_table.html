@@ -1,0 +1,37 @@
+{% from "_shared/macros.html" import status_badge %}
+{# Self-contained watcher checks table.
+   The outer div is the HTMX swap target for auto-refresh. #}
+{% set wid = watcher.id %}
+<div hx-get="/partials/watchers/{{ wid }}/checks"
+     hx-trigger="refresh from:body"
+     hx-swap="morph:outerHTML">
+    <div class="table-wrap">
+    <table class="clickable">
+        <thead>
+            <tr>
+                <th>#</th>
+                <th>Time</th>
+                <th>Duration</th>
+                <th>Result</th>
+                <th>Summary</th>
+            </tr>
+        </thead>
+        <tbody>
+        {% for c in watcher_checks %}
+        <tr>
+            <td><a class="row-link" href="/watcher-checks/{{ c.id }}">{{ c.check_number }}</a></td>
+            <td><small>{{ c.timestamp|format_dt }}</small></td>
+            <td>{{ c.duration_ms }}ms</td>
+            <td>{{ status_badge(c.status) }}</td>
+            <td><small>{{ c.detail[:120] }}{% if c.detail|length > 120 %}&hellip;{% endif %}</small></td>
+        </tr>
+        {% else %}
+        <tr><td colspan="5" class="empty-state">
+            <p>No checks yet</p>
+            <small>Checks will appear as the watcher monitors market conditions</small>
+        </td></tr>
+        {% endfor %}
+        </tbody>
+    </table>
+    </div>
+</div>

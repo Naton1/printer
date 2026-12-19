@@ -1,0 +1,35 @@
+{% from "_shared/macros.html" import status_badge %}
+<hgroup>
+    <h1>
+        Dream
+        <span class="dim">&mdash;</span>
+        {{ status_badge(dream.status, 'dreaming' if dream.status == 'running') }}
+        {% if dream_duration %}<span class="dim">&mdash; {{ dream_duration }}</span>{% endif %}
+    </h1>
+</hgroup>
+<div class="summary-bar">
+    {% if dream_after_cycle %}
+    <article data-tooltip="Dream ran after this cycle">
+        <strong>After Cycle</strong><br>
+        #{{ dream_after_cycle }}
+    </article>
+    {% endif %}
+    <article data-tooltip="Actionable findings">
+        <strong>Findings</strong><br>
+        {{ dream_learnings | length }}
+    </article>
+    <article data-tooltip="Dream execution time">
+        <strong>Duration</strong><br>
+        {{ dream_duration }}
+    </article>
+    <article data-tooltip="Whether findings were injected into the next cycle">
+        <strong>Delivered</strong><br>
+        {% if dream.delivered_at %}<span class="positive">Yes</span>{% elif dream.status == 'completed' %}<span class="dim">No</span>{% else %}<span class="dim">&mdash;</span>{% endif %}
+    </article>
+    {% if dream.budget_exhausted %}
+    <article data-tooltip="The review hit its research capacity ceiling — refused calls mean gathering was actually cut short">
+        <strong>Capacity</strong><br>
+        <span class="{{ 'negative' if dream.budget_refusals else 'dim' }}">Ceiling hit &middot; {{ dream.budget_refusals or 0 }} refused</span>
+    </article>
+    {% endif %}
+</div>

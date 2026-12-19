@@ -1,0 +1,28 @@
+## Session Context
+Cycle started: Tuesday, 2026-09-22 15:30 UTC | Cycle: 14 | Session duration: 3d 0h
+
+## Some Upcoming Catalysts
+Earnings:
+- MU Sep 23 (EPS est. 2.85)
+Economic:
+- GDP Growth Rate QoQ Final Sep 24 12:30 UTC (High impact)
+
+Time your next wake around any of these with wake_at, or set a watcher to react sooner.
+
+## Your Universe (snapshot — use tools for live data)
+(unavailable this cycle — fetch with tools if needed)
+
+## Account
+Equity: $10,138.00 | Buying Power: $6,550.00 | Invested (cost basis): $3,450.00 | P&L: $+138.00 (realized $+0.00) | Capital Allocation: $10,000.00
+
+## Portfolio State (snapshot — use tools for live data)
+**Positions:**
+- NVDA: 20 shares @ $172.50 (now $179.40) | P&L: $+138.00 (+4.00%) | held 6d 0h
+**Open Orders:**
+No open orders.
+
+## Session Order Journal
+No orders this session.
+
+## Your Notes
+No notes yet.

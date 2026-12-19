@@ -1,0 +1,4 @@
+{% set tc_entity_id = check.id %}
+{% set tc_url_prefix = "/partials/watcher-checks/" ~ tc_entity_id ~ "/tool-calls" %}
+{% set tc_empty_label = "the watcher uses" %}
+{% include "_shared/tool_calls_table.html" %}

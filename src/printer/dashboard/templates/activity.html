@@ -1,0 +1,36 @@
+{% extends "base.html" %}
+{% block title %}Activity &mdash; Printer Dashboard{% endblock %}
+{% block content %}
+
+<ul class="breadcrumb">
+    <li><a href="/">Sessions</a></li>
+    <li>Activity</li>
+</ul>
+
+<section>
+    <div class="section-header">
+        <h1>Activity</h1>
+        <span class="action-cell">
+            <a class="outline secondary btn-sm" role="button" href="/activity/fills.csv" title="Every session's fills, as CSV" download>Fills CSV</a>
+            <a class="outline secondary btn-sm" role="button" href="/activity/trades.csv" title="Every session's closed round trips, as CSV" download>Trades CSV</a>
+        </span>
+    </div>
+</section>
+
+<section class="tabs">
+    <input type="radio" name="activity-tabs" id="tab-orders" checked>
+    <input type="radio" name="activity-tabs" id="tab-fills">
+    <script>pickHashTab();</script>
+    <div class="tab-bar">
+        <label for="tab-orders" id="activity-orders-label">Orders ({{ order_page_info.total }})</label>
+        <label for="tab-fills" id="activity-fills-label">Fills ({{ fill_page_info.total }})</label>
+    </div>
+    <div class="tab-panel" id="panel-orders">
+        {% include "_activity/orders.html" %}
+    </div>
+    <div class="tab-panel" id="panel-fills">
+        {% include "_activity/fills.html" %}
+    </div>
+</section>
+
+{% endblock %}

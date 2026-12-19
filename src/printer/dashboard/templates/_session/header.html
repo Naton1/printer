@@ -1,0 +1,77 @@
+{% from "_shared/session_actions.html" import session_actions %}
+{% from "_shared/macros.html" import linked_text, status_badge, status_note %}
+<div class="session-header">
+    <div class="session-header-left">
+        <div class="session-title-row">
+            <h1>
+                {{ session.strategy_name }}
+                <small class="dim">({{ session.id[:12] }})</small>
+            </h1>
+            {% if account_data %}
+            <span class="hero-pnl">
+                <span class="hero-pnl-value {{ account_data.total_pnl.css_class }}">{{ account_data.total_pnl.value }}</span>
+                <span class="hero-pnl-return {{ account_data.total_pnl_pct.css_class }}">{{ account_data.total_pnl_pct.value }}</span>
+            </span>
+            {%- if account_data.open_realized_pnl %}
+            <small class="dim hero-pnl-note">incl. {{ account_data.open_realized_pnl.value }} realized on open positions</small>
+            {%- endif %}
+            {% else %}
+            <span class="hero-pnl">
+                <span class="hero-pnl-value {{ total_pnl.css_class }}">{{ total_pnl.value }}</span>
+                <span class="hero-pnl-return {{ return_pct.css_class }}">{{ return_pct.value }}</span>
+            </span>
+            {% endif %}
+        </div>
+        <div class="hero-pnl-meta">
+            <span>{{ status_badge(session.status) }}{{ status_note(session_note) }}</span>
+            {% for item in meta_items %}
+            <span class="dim">&middot;</span>
+            {{ linked_text(item) }}
+            {% endfor %}
+            <span class="dim">&bull;</span>
+            <span>{{ session.cycle_count }} cycle{{ 's' if session.cycle_count != 1 }}</span>
+            <span class="dim">&bull;</span>
+            <span>{{ order_total }} order{{ 's' if order_total != 1 }}</span>
+            <span class="dim">&bull;</span>
+            <small class="dim">{{ session.harness }}/{{ session.model }}</small>
+            <span class="dim">&bull;</span>
+            <small class="dim">started {{ session.started_at.strftime('%Y-%m-%d') }}</small>
+        </div>
+        {% if session_note and session_note.reason %}
+        <p class="failing-reason {{ session_note.css_class }}">Latest failure: {{ session_note.reason }}</p>
+        {% endif %}
+    </div>
+    <div class="session-header-controls">
+        <div class="session-header-actions">
+            {{ session_actions(session.id, session.strategy_name, session.status.value, positions, open_order_total,
+                                resume_confirm=resume_confirm) }}
+        </div>
+        {% if account_data %}
+        <div class="session-header-right">
+            <div class="acct-cell">
+                <div class="acct-cell-label" data-tooltip="Total account value (allocation + P&amp;L)">Equity</div>
+                {{ account_data.equity }}
+            </div>
+            <div class="acct-cell">
+                <div class="acct-cell-label" data-tooltip="Available capital for new positions">Buying Power</div>
+                {{ account_data.buying_power }}
+            </div>
+        </div>
+        {% endif %}
+    </div>
+</div>
+<div class="summary-bar">
+    <article data-tooltip="Percentage of completed round-trip orders that made money"><strong>Win Rate</strong><br>{{ win_rate_fmt }}</article>
+    <article data-tooltip="Dollars gained per dollar lost — above 1.0 is profitable"><strong>Profit Factor</strong><br>{{ profit_factor_fmt }}</article>
+    <article data-tooltip="Worst single completed round-trip"><strong>Largest Loss</strong><br>{{ largest_loss_fmt }}</article>
+    <article data-tooltip="Total fees on filled orders, with their share of gross realized P&amp;L"><strong>Fees</strong><br>{{ fees_fmt }}</article>
+    <article data-tooltip="Deepest peak-to-trough P&amp;L decline over the session's history"><strong>Max Drawdown</strong><br>{{ max_dd_fmt }}</article>
+    {% if alpha_data %}
+    <article data-tooltip="Strategy return minus a buy-and-hold of {{ alpha_data.benchmark_symbol }} ({{ alpha_data.benchmark_return_pct.value }}) since {{ alpha_data.window_start }}"><strong>Alpha vs {{ alpha_data.benchmark_symbol }}</strong><br><span class="{{ alpha_data.alpha_pct.css_class }}">{{ alpha_data.alpha_pct.value }}</span></article>
+    {% endif %}
+    {# Widest tiles last, so when the row runs out of room these two wrap together #}
+    <article data-tooltip="Average winning trip vs average losing trip (payoff ratio) — shows whether win rate is carried by a few outliers"><strong>Avg Win / Loss</strong><br>{{ avg_win_loss_fmt }}</article>
+    {% if cost_summary and cost_summary.runs_counted != "0" %}
+    <article data-tooltip="Total LLM cost across {{ cost_summary.runs_counted }} agent runs (cycles, dreams, watchers) for this session{% if cost_summary.billed %}; {{ cost_summary.billed }} of it billed API-key spend, the rest list-price estimates{% endif %}"><strong>LLM Cost</strong><br>{{ cost_summary.cost }}{% if cost_summary.billed %} <small>({{ cost_summary.billed }} billed)</small>{% endif %} <small class="dim">({{ cost_summary.tokens }} tokens)</small></article>
+    {% endif %}
+</div>

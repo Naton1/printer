@@ -1,0 +1,40 @@
+{% from "_shared/macros.html" import status_badge %}
+{# Self-contained dream screens table with pagination.
+   The outer div is the HTMX swap target — its hx-get carries the current page
+   so auto-refresh preserves pagination state (outerHTML swap pattern). #}
+{% set sid = session_id %}
+{% set pg = screen_page_info.page %}
+{% set pp = screen_page_info.per_page %}
+<div class="paginated-table"
+     hx-get="/partials/sessions/{{ sid }}/dream-screens?per_page={{ pp }}&amp;page={{ pg }}"
+     hx-trigger="refresh[tabVisible(this)] from:body, tab-shown"
+     hx-swap="morph:outerHTML">
+    {% if screen_rows %}
+    <h4>Screens ({{ screen_total }})</h4>
+    <div class="table-wrap">
+    <table class="clickable">
+        <thead>
+            <tr>
+                <th>Decision</th>
+                <th>Duration</th>
+                <th>Reason</th>
+                <th>Time</th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for s in screen_rows %}
+            <tr>
+                <td>{{ status_badge('approved' if s.approved else 'denied') }}</td>
+                <td>{{ "%.1f"|format(s.duration_ms / 1000) }}s</td>
+                <td><small>{{ s.reason[:120] }}{% if s.reason|length > 120 %}&hellip;{% endif %}</small></td>
+                <td><a class="row-link" href="/dream-screens/{{ s.id }}">{{ s.created_at | format_dt }}</a></td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+    </div>
+    {% set hx_url = "/partials/sessions/" ~ sid ~ "/dream-screens?per_page=" ~ pp %}
+    {% set page_info = screen_page_info %}
+    {% include "_shared/pagination.html" %}
+    {% endif %}
+</div>

@@ -1,0 +1,37 @@
+<label for="tab-messages" id="messages-tab-label" hx-swap-oob="true">Messages ({{ operator_message_total }})</label>
+{# Self-contained operator messages with pagination.
+   The outer div is the HTMX swap target — its hx-get carries the current page
+   so auto-refresh preserves pagination state (outerHTML swap pattern). #}
+{% set sid = session_id %}
+{% set pg = msg_page_info.page %}
+{% set pp = msg_page_info.per_page %}
+<div class="paginated-table"
+     hx-get="/partials/sessions/{{ sid }}/messages?per_page={{ pp }}&amp;page={{ pg }}"
+     hx-trigger="refresh[tabVisible(this)] from:body, tab-shown"
+     hx-swap="morph:outerHTML">
+    {% if operator_messages %}
+    <dl class="agent-notes">
+        {% for msg in operator_messages %}
+        <dt>{{ msg.created_at.strftime('%m/%d %H:%M') }}
+            {% if msg.source == 'system' %}
+            <small class="dim">system</small>
+            {% endif %}
+            {% if msg.acknowledged_cycle_id %}
+            <small class="dim">delivered</small>
+            {% else %}
+            <small class="positive">pending</small>
+            {% endif %}
+        </dt>
+        <dd>{{ msg.message }}</dd>
+        {% endfor %}
+    </dl>
+    {% set hx_url = "/partials/sessions/" ~ sid ~ "/messages?per_page=" ~ pp %}
+    {% set page_info = msg_page_info %}
+    {% include "_shared/pagination.html" %}
+    {% else %}
+    <div class="empty-state">
+        <p>No operator messages</p>
+        <small>Send messages from the sessions table to communicate with the agent</small>
+    </div>
+    {% endif %}
+</div>

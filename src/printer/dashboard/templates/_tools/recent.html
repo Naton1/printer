@@ -1,0 +1,76 @@
+{% from "_shared/macros.html" import status_badge %}
+{# Recent tool calls table — all calls across strategies with pagination.
+   Outer div is the HTMX swap target (outerHTML pattern). #}
+{% set pg = tc_page_info.page %}
+{% set pp = tc_page_info.per_page %}
+{% set tn = tool_name_filter %}
+{% set st = status_filter %}
+{% set filter_qs = "" %}
+{% if tn %}{% set filter_qs = filter_qs ~ "&tool_name=" ~ tn|urlencode %}{% endif %}
+{% if st %}{% set filter_qs = filter_qs ~ "&status=" ~ st|urlencode %}{% endif %}
+<div class="paginated-table"
+     hx-get="/partials/tools/recent?per_page={{ pp }}&amp;page={{ pg }}{{ filter_qs }}"
+     hx-trigger="refresh from:body"
+     hx-swap="morph:outerHTML">
+    {% if tc_rows %}
+    <div class="table-wrap">
+    <table>
+        <thead>
+            <tr>
+                <th>Time</th>
+                <th>Strategy</th>
+                <th>Tool</th>
+                <th class="num">Duration</th>
+                <th>Status</th>
+                <th>Preview</th>
+            </tr>
+        </thead>
+        <tbody>
+        {% for tc in tc_rows %}
+        <tr>
+            <td>{{ tc.time }}</td>
+            <td>{% if tc.session_id %}<a href="/sessions/{{ tc.session_id }}">{{ tc.strategy }}</a>{% else %}<span class="dim">{{ tc.strategy }}</span>{% endif %}</td>
+            <td><code>{{ tc.tool }}</code></td>
+            <td class="num">{{ tc.duration }}</td>
+            <td>{{ status_badge(tc.status) }}</td>
+            <td>
+                {% if tc.args_json or tc.result_text or tc.error %}
+                <details id="tc-{{ tc.id }}">
+                    <summary><small class="dim">{{ tc.preview }}</small></summary>
+                    {% if tc.args_json %}
+                    <div class="tool-detail">
+                        <strong>Args:</strong><br>
+                        <pre>{{ tc.args_json }}</pre>
+                    </div>
+                    {% endif %}
+                    {% if tc.result_text %}
+                    <div class="tool-detail">
+                        <strong>Result:</strong><br>
+                        <pre>{{ tc.result_text }}</pre>
+                    </div>
+                    {% elif tc.error %}
+                    <div class="tool-detail">
+                        <strong>Error:</strong><br>
+                        <pre class="negative">{{ tc.error }}</pre>
+                    </div>
+                    {% endif %}
+                </details>
+                {% else %}
+                <small class="dim">{{ tc.preview }}</small>
+                {% endif %}
+            </td>
+        </tr>
+        {% endfor %}
+        </tbody>
+    </table>
+    </div>
+    {% set hx_url = "/partials/tools/recent?per_page=" ~ pp ~ filter_qs %}
+    {% set page_info = tc_page_info %}
+    {% include "_shared/pagination.html" %}
+    {% else %}
+    <div class="empty-state">
+        <p>No tool calls yet</p>
+        <small>Tool calls will appear as agents use MCP tools</small>
+    </div>
+    {% endif %}
+</div>

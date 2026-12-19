@@ -1,0 +1,9 @@
+{# Every live session, under Active: refreshes itself. `stopped_total` says whether
+   an empty group can point at Stopped below. #}
+<div id="active-sessions"
+     hx-get="/partials/sessions-active"
+     hx-trigger="refresh from:body"
+     hx-swap="morph:outerHTML">
+    <h2 class="group-title">Active <span class="dim">{{ live_rows|length }}</span></h2>
+    {% with rows = live_rows, group = "active" %}{% include "_shared/session_group.html" %}{% endwith %}
+</div>

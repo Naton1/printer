@@ -1,0 +1,28 @@
+{
+  "additionalProperties": false,
+  "description": "Structured response from the advisor.",
+  "properties": {
+    "agree": {
+      "description": "Whether the caller's proposed decision is sound. When verifying a proposed `triggered=true`, prefer `false` unless evidence is clean, fresh, and unambiguous.",
+      "title": "Agree",
+      "type": "boolean"
+    },
+    "reason": {
+      "description": "Short justification \u2014 1-3 sentences citing specific evidence (prices, timestamps, headlines).",
+      "title": "Reason",
+      "type": "string"
+    },
+    "suggested_action": {
+      "default": "",
+      "description": "What the caller should do instead if you disagree. Empty when agreeing.",
+      "title": "Suggested Action",
+      "type": "string"
+    }
+  },
+  "required": [
+    "agree",
+    "reason"
+  ],
+  "title": "AdvisorVerdict",
+  "type": "object"
+}

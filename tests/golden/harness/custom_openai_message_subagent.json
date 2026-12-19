@@ -1,0 +1,26 @@
+{
+  "description": "Send a follow-up message to a subagent that already finished \u2014 it keeps full memory of its prior run and replies with a new report. Use it to drill into something a report mentioned, request detail it gathered but didn't include, or hand off the next step of the same investigation. A subagent you stopped with kill_task keeps its progress too \u2014 message its task_id to get what it found so far. Prefer this over briefing a fresh subagent whenever the question depends on context the earlier run already built. Conversations last until your run ends.",
+  "input_schema": {
+    "additionalProperties": false,
+    "properties": {
+      "conversation_id": {
+        "description": "The conversation_id from an earlier report's <subagent-conversation ...> footer (a completed or killed background task's task_id works too).",
+        "type": "string"
+      },
+      "message": {
+        "description": "Your follow-up. The subagent remembers everything from its prior run \u2014 state what you need next, don't re-brief.",
+        "type": "string"
+      },
+      "run_in_background": {
+        "default": false,
+        "description": "When false (default), blocks until the reply is ready. When true, returns a task_id immediately (poll with task_status); the conversation id stays the same for later follow-ups.",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "conversation_id",
+      "message"
+    ],
+    "type": "object"
+  }
+}

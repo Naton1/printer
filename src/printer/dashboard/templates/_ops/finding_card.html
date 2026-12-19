@@ -1,0 +1,18 @@
+{# Collapsed finding card: header, one-line summary that expands to the full text, outcome controls. #}
+{% from "_shared/macros.html" import outcome_form %}
+<article class="ops-finding-card{% if f.outcome %} triaged{% endif %}" id="f-{{ f.id }}">
+    {% set finding_header_meta %}<a class="finding-link" href="/ops/findings/{{ f.id }}">{{ f.id[:8] }}</a>
+        <span class="dim">{{ f.created_at | format_dt }}</span>{% endset %}
+    {% include "_ops/finding_header.html" %}
+    <details class="ops-finding-body">
+        <summary>{{ f.summary }}</summary>
+        <p>{{ f.finding }}</p>
+        {% if f.recommendation %}
+        <p><strong>Recommendation:</strong> {{ f.recommendation }}</p>
+        {% endif %}
+        {% if f.evidence %}
+        <pre class="agent-output">{{ f.evidence }}</pre>
+        {% endif %}
+    </details>
+    {{ outcome_form("/api/ops/findings/" ~ f.id ~ "/outcome", f, "note-" ~ f.id) }}
+</article>

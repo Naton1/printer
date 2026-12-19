@@ -1,0 +1,12 @@
+name: noop
+description: No-op strategy — exercises the orchestrator loop without an AI agent
+markets: [stocks]
+test: true
+harness: noop
+capital_allocation: 15000
+risk:
+  max_exposure: 15000
+strategy: |
+  No-op. This strategy uses the noop harness to exercise the orchestrator
+  loop (tracking, portfolio snapshots, sleep scheduling) without spawning
+  an agent or placing trades.

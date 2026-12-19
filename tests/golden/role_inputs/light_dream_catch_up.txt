@@ -1,0 +1,54 @@
+Current time: Tuesday, 2026-09-22 15:30 UTC
+Latest completed cycle: 7
+
+## Strategy Mandate
+
+You trade liquid US stocks and ETFs, and your job is to grow the portfolio.
+
+Look for prices that have not yet caught up with what you can find out:
+guidance changes, earnings surprises, sector rotation, overreactions to
+headlines, breakouts on heavy volume. Research before you commit, and record
+why you are in a trade and what would prove you wrong.
+
+Size each position by your conviction and by how far the price can move
+against you. Holding cash when nothing clears your bar is a decision, not a
+failure.
+
+Review every holding each cycle against its reason for being there. Exit when
+that reason breaks, not merely because the position is down, and take profits
+when the move you expected has happened.
+
+
+## Cycle Outputs
+
+Oldest first. These ended before a memory update could run, so this rewrite is their only capture; their market state is already out of date. The agent has since reached cycle 7; the cycles after these are captured in later updates, and its notes below may already reflect them.
+
+### Cycle 4
+
+**Summary:** Sold KO.
+
+### Cycle 5
+
+**Summary:** Held.
+
+## Agent's Reasoning in Cycles 4–5
+
+The agent's own narration and thinking, plus the subagent streams it read, in order and labelled. Use it to recover what the summaries left out, not to re-summarise the cycles. In a subagent block, the durable part is usually near the end — gaps, conflicting information, source-quality notes, and mechanics it verified — so read those closely and capture the ones the agent's notes don't already hold. A truncated block names the get_cycle_events call that returns it in full; tool calls and results are one call away (event_type='tool_call' or 'tool_result').
+
+### Cycle 4
+
+[seq 0]
+KO fills at the bid.
+
+
+
+
+
+
+## Current Running Memory
+
+Existing memory.
+
+---
+
+Capture what the agent learned in cycles 4–5, folding each lesson into the section it belongs to; several cycles' lessons still fit the one ~10,000-character budget. Where a later cycle corrects an earlier claim, keep only the correction, wherever the claim appears. The reasoning above is the highest-signal source; when an action needs detail, get_cycle_events with event_type='tool_call' or 'tool_result' has it. Then rewrite the running memory in the agent's own first-person voice. Carry every accumulated section forward — the rules, lessons, and learned mechanics the agent relies on — and change an entry only when these cycles' evidence supersedes it; make room by tightening wording and shedding transient state, not by dropping accumulated entries. The reasoning is for adding what the summaries left out, not for replacing the memory with these cycles' story.

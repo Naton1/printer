@@ -1,0 +1,25 @@
+## Session Context
+Cycle started: Tuesday, 2026-09-22 15:30 UTC | Cycle: 12 | Session duration: 2d 0h
+
+## Market Clock
+Now: Tuesday, 2026-09-22 15:30 UTC | Regular session: OPEN | Closes: 20:00 UTC
+
+## Account & Risk
+Equity: $10,031.80 | Buying Power: $6,889.00 | Invested (cost basis): $3,111.00 | P&L: $+31.80 (realized $+0.00) | Capital Allocation: $10,000.00
+
+Risk utilization:
+- Positions: 2 / 4 (50%)
+
+## Portfolio State (snapshot — use tools for live data)
+**WARNING:** You hold restricted symbol(s) ACME — these can never be traded, so you cannot exit these positions. Leave them for the operator to resolve; do not attempt to sell or hedge them.
+**Positions:**
+- ACME: 6 shares @ $231.00 (now $224.80) | P&L: $-37.20 (-2.68%) | held 6d 0h
+- NVDA: 10 shares @ $172.50 (now $179.40) | P&L: $+69.00 (+4.00%) | held 6d 0h
+**Open Orders:**
+No open orders.
+
+## Session Order Journal
+No orders this session.
+
+## Your Notes
+No notes yet.

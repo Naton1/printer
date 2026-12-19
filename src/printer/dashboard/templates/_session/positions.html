@@ -1,0 +1,65 @@
+<label for="tab-positions" id="positions-tab-label" hx-swap-oob="true">Positions ({{ position_rows|length }}/{{ position_rows|length + closed_position_rows|length }})</label>
+{% if position_rows %}
+<div class="table-wrap">
+<table class="row-cards">
+    <thead>
+        <tr>
+            <th>Symbol</th>
+            <th class="num">Qty</th>
+            <th>Direction</th>
+            <th class="num">Price</th>
+            <th class="num">Avg Entry</th>
+            <th class="num">Cost Basis</th>
+            <th class="num">Market Value</th>
+            <th class="num">Unrealized P&amp;L</th>
+            <th class="num">P&amp;L %</th>
+            <th>Held</th>
+        </tr>
+    </thead>
+    <tbody>
+        {% for p in position_rows %}
+        <tr>
+            <td class="rc-title">{{ p.symbol }}</td>
+            <td class="num rc-meta">{{ p.qty }}</td>
+            <td class="rc-meta"><span class="market-badge {{ p.direction_class }}">{{ p.direction }}</span></td>
+            <td class="num rc-meta" data-label="now">{{ p.current_price }}</td>
+            <td class="num rc-meta" data-label="avg">{{ p.avg_entry }}</td>
+            <td class="num">{{ p.cost_basis }}</td>
+            <td class="num">{{ p.market_value }}</td>
+            <td class="num rc-value"><span class="{{ p.pnl.css_class }}">{{ p.pnl.value }}</span></td>
+            <td class="num rc-meta-end"><span class="{{ p.pnl_pct.css_class }}">{{ p.pnl_pct.value }}</span></td>
+            <td class="rc-meta">{{ p.held }}</td>
+        </tr>
+        {% endfor %}
+    </tbody>
+</table>
+</div>
+{% else %}
+<div class="empty-state">
+    <p>No open positions</p>
+    <small>Positions will appear when the agent holds stock</small>
+</div>
+{% endif %}
+{% if closed_position_rows %}
+<h4 class="dim" style="margin-top:1.2em">Closed</h4>
+<div class="table-wrap">
+<table>
+    <thead>
+        <tr>
+            <th>Symbol</th>
+            <th class="num">Avg Entry</th>
+            <th class="num">Realized P&amp;L</th>
+        </tr>
+    </thead>
+    <tbody>
+        {% for p in closed_position_rows %}
+        <tr>
+            <td>{{ p.symbol }}</td>
+            <td class="num">{{ p.avg_entry }}</td>
+            <td class="num"><span class="{{ p.pnl.css_class }}">{{ p.pnl.value }}</span></td>
+        </tr>
+        {% endfor %}
+    </tbody>
+</table>
+</div>
+{% endif %}

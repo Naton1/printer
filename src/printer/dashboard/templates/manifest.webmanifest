@@ -1,0 +1,12 @@
+{
+    "name": "Printer",
+    "short_name": "Printer",
+    "start_url": "/",
+    "display": "standalone",
+    "background_color": "#0a0e14",
+    "theme_color": "#0a0e14",
+    "icons": [
+        {"src": "{{ static_url('img/apple-touch-icon.png') }}", "sizes": "180x180", "type": "image/png"},
+        {"src": "{{ static_url('img/favicon.png') }}", "sizes": "64x64", "type": "image/png"}
+    ]
+}

@@ -1,0 +1,30 @@
+{% from "_shared/macros.html" import status_badge %}
+<hgroup>
+    <h1>
+        Ops Run
+        <span class="dim">&mdash;</span>
+        {{ status_badge(run.status) }}
+        {% if run_duration %}<span class="dim">&mdash; {{ run_duration }}</span>{% endif %}
+    </h1>
+</hgroup>
+
+{% if run.assessment %}
+<div class="sidebar-card">
+    <h4>Assessment</h4>
+    <p>{{ run.assessment }}</p>
+</div>
+{% endif %}
+
+{% if run.error %}
+<div class="sidebar-card">
+    <h4>Error</h4>
+    <p class="{{ run.status | status_class }}">{{ run.error }}</p>
+</div>
+{% endif %}
+
+{% if findings %}
+<h3>Findings ({{ findings | length }})</h3>
+{% for f in findings %}
+{% include "_ops/finding_card.html" %}
+{% endfor %}
+{% endif %}

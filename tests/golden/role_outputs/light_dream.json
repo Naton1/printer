@@ -1,0 +1,15 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "memory": {
+      "description": "Updated running memory. Rewrite the full memory, carrying durable learnings forward. Stay under 10000 characters.",
+      "title": "Memory",
+      "type": "string"
+    }
+  },
+  "required": [
+    "memory"
+  ],
+  "title": "LightDreamResult",
+  "type": "object"
+}

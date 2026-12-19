@@ -1,0 +1,139 @@
+## Session Context
+Cycle started: Tuesday, 2026-09-22 15:30 UTC | Cycle: 57 | Session duration: 2w 2d
+
+## Messages & Notices
+You have unread messages from your operator (the human overseeing this session).
+Read carefully and adjust your behavior accordingly.
+
+### 5h 0m ago
+Keep the core book; no need to trim into strength.
+
+
+System notices — automatic platform updates about your account (not from your operator):
+
+### 9h 0m ago
+A stock split for AVGO was applied to your book overnight.
+
+## Previous Cycle Output (18h 0m ago)
+Summary: Added the second NVDA tranche on the pullback to the 20-day; held MSFT.
+Plan you set last cycle (a starting point): Check fills, review AVGO into Thursday, keep 30% cash for the tranche.
+Orders placed:
+  BUY 10 NVDA limit @$173.00 fill@$173.00 (filled)
+
+## Fills Since Last Cycle
+- NVDA: BUY 10 filled @ $173.00 (limit @ $173.00)
+
+## While You Were Away
+Slept 18h 0m (21:30-15:30 UTC)
+Market (SPY): +0.5% (H $663.00 / L $657.90)
+Positions:
+  NVDA: +1.9% (H $180.20 / L $175.60) vol 95.0M
+News:
+  NVDA: Nvidia unveils next-gen networking silicon
+Quick overview only - research further for full picture.
+
+## Market Clock
+Now: Tuesday, 2026-09-22 15:30 UTC | Regular session: OPEN | Closes: 20:00 UTC
+
+## Broad Market (snapshot — use tools for live data)
+Structural snapshot (2m ago) — directional context; confirm with live tools. vol = prior session vs 20d avg.
+SPY: $662.40 (today +0.5%, H $669.02 / L $649.22)
+  returns: 1w -1.8% · 1m +3.1% · 3m +12.0%
+  1d tech: RSI 48 · EMA9 +0.5% · EMA21 -0.2% · SMA50 -1.0% · SMA200 +8.7% · ATR $13.25 (2.0%) · vol 1.3x
+  1w tech: RSI 61 · 20w SMA +5.3% · 52w range: 17% below high, 43% above low
+  1h tech: RSI 55 · EMA21 +0.2%
+QQQ: $598.75 (today +1.1%, H $604.74 / L $586.83)
+Cross-asset: GLD $338.10 (-0.6%), UUP (USD) $27.05 (+0.2%)
+Movers: Top: SMCI +8.4% | Bottom: NKE -6.2%
+Most active: NVDA (210.0M)
+
+## Macro Backdrop (hints — not the full picture)
+Last prints — directional context only; pull tools/news for specifics.
+Policy: Fed funds 4.25% (held since Jul '26)
+Yields: 2Y 3.92% (as of Sep 21, 1w +4bps), 10Y 4.21% (as of Sep 21, 1w +6bps, 1m -9bps)
+Curve: 2s10s +29bps (as of Sep 21)
+Inflation: CPI 2.9% YoY (Aug, prior 3.0%)
+Jobs: Unemployment 4.3% (prior 4.2%) | Initial claims 228k (4w avg 231k, prior 233k)
+Credit: HY OAS 310bps (as of Sep 21)
+Commodities: WTI $71.20 (as of Sep 21)
+Vol: VIX 17.4 (as of Sep 21, 1w +1.5)
+Snapshot fetched 2026-09-22 14:30 UTC.
+
+Recent headlines (a sample — use tools to dig in):
+- 3h 0m: Fed officials signal patience on further cuts
+- 7h 0m: Oil slips as OPEC+ weighs output hike
+
+## Some Upcoming Catalysts
+Earnings:
+- MU Sep 23 (EPS est. 2.85)
+Economic:
+- GDP Growth Rate QoQ Final Sep 24 12:30 UTC (High impact)
+
+Time your next wake around any of these with wake_at, or set a watcher to react sooner.
+
+## Your Universe (snapshot — use tools for live data)
+AVGO: $331.80 (bid $331.78 / ask $331.82) | Day: O $328.48 H $335.12 L $325.20 +1.04% | Prev close: $328.40
+
+Per-symbol news (sample — search for more):
+- Broadcom lands new hyperscaler custom-chip order (4h 0m ago)
+
+## Cycle-Start Hook (your on_cycle_start.py)
+screen: 3 names within 2% of the 20-day (AVGO, AMD, MRVL)
+
+## Account & Risk
+Equity: $10,041.42 | Buying Power: $2,523.82 | Invested (cost basis): $7,434.00 | P&L: $+41.42 (realized $-42.18) | Capital Allocation: $10,000.00
+
+Risk utilization:
+- Total Exposure: $7,434 / $9,000 (83%)
+- Positions: 2 / 6 (33%)
+- Largest Position: $3,984 / $4,000 (100%)
+
+## Performance So Far (snapshot — use tools for live data)
+Round trips: 6 (4 wins, 2 losses) · Avg P&L/Trade: +$18.40
+Last 30 days: -$12.10 across 3 round trips
+
+## Portfolio State (snapshot — use tools for live data)
+**Positions:**
+- NVDA: 20 shares @ $172.50 (now $179.40) | P&L: $+138.00 (+4.00%) | held 6d 0h
+  invalidation (BUY 10, placed 2026-09-22, filled): "Daily close under the 50-day, or data-center guide cut"
+- MSFT: 8 shares @ $498.00 (now $491.20) | P&L: $-54.40 (-1.37%) | held 2w | sellable: 6 (held 8, pending sell 2)
+**Open Orders:**
+- BUY 5 AVGO (limit limit=$330.00, DAY) — new · 1h 0m ago · id o_open
+
+## Held Underlyings — Technical Structure
+Returns + daily indicators (RSI/MA distances/ATR/vol on daily bars, as of 2m ago; vol = prior session vs 20d avg); 1h: RSI/EMA21 on hourly bars. Directional context; confirm with live tools.
+MSFT: 1d +0.4% · 1w -1.8% · 1m +3.1% · RSI 48 · EMA21 -0.2% · SMA50 -1.0% · SMA200 +8.7% · ATR $9.82 (2.0%) · vol 1.3x · 1h: RSI 55 · EMA21 +0.2%
+NVDA: 1d +0.4% · 1w -1.8% · 1m +3.1% · RSI 48 · EMA21 -0.2% · SMA50 -1.0% · SMA200 +8.7% · ATR $3.59 (2.0%) · vol 1.3x · 1h: RSI 55 · EMA21 +0.2%
+
+## Session Order Journal
+- BUY 10 NVDA limit @$173.00 fill@$173.00 (filled) — 3h 0m ago
+- BUY 10 NVDA limit @$172.00 fill@$172.00 (filled) — 4d 0h ago
+- BUY 8 MSFT limit @$498.00 fill@$498.00 (filled) — 1w 6d ago
+
+## Background Reflection
+An automated review of your trading, current as of its completion date. It stays in view until the next review replaces it or its standing window ends. Consider these observations but use your own judgment, and weigh them against how much has happened since.
+
+Review (Sep 20): entries into strength lost money; stage core adds on pullbacks.
+
+## Running Memory
+A running memory of discoveries, market mechanics, and accumulated knowledge maintained across your cycles. You cannot edit or delete this — it persists independently of your notes.
+
+<running-memory>
+- Alpaca DAY limit orders expire at the close.
+- NVDA reacts to MU earnings.
+</running-memory>
+
+## Your Notes
+_(2 notes · 134 of 40,000 chars.)_
+
+### thesis (2d 0h ago)
+<note>
+Core AI book: NVDA, MSFT, AVGO. Add on pullbacks to the 20-day.
+</note>
+
+---
+
+### plan (20h 0m ago)
+<note>
+Build to 70% invested over four weekly tranches; next tranche Thursday.
+</note>

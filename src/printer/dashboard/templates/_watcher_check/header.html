@@ -1,0 +1,65 @@
+{% from "_shared/macros.html" import status_badge %}
+<hgroup>
+    <h1>
+        Check #{{ check.check_number }}
+        <span class="dim">&mdash;</span>
+        {{ status_badge(check.status) }}
+        <span class="dim">&mdash;</span>
+        <small class="dim">{{ check.duration_ms }}ms</small>
+    </h1>
+</hgroup>
+<div class="summary-bar">
+    <article data-tooltip="When this check started">
+        <strong>Started</strong><br>
+        <small>{{ check.timestamp|format_dt }}</small>
+    </article>
+    <article data-tooltip="How long this check took">
+        <strong>Duration</strong><br>{{ check.duration_ms }}ms
+    </article>
+    <article data-tooltip="Check result">
+        <strong>Result</strong><br>
+        <span class="{{ check.status | status_class }}">{{ check_result }}</span>
+    </article>
+    <article data-tooltip="Tool calls made during this check">
+        <strong>Tool Calls</strong><br>{{ tc_total }}
+    </article>
+</div>
+{% if check.summary %}
+<div class="sidebar-card">
+    <h4>Market Summary</h4>
+    <p>{{ check.summary }}</p>
+</div>
+{% endif %}
+{% if check.reason %}
+<div class="sidebar-card">
+    <h4>Reason</h4>
+    <p>{{ check.reason }}</p>
+</div>
+{% endif %}
+{% if check.error %}
+<div class="sidebar-card">
+    <h4>Error</h4>
+    <p class="{{ check.status | status_class }}">{{ check.error }}</p>
+</div>
+{% endif %}
+{% if advisor_run %}
+<div class="sidebar-card">
+    <h4>Advisor verdict</h4>
+    {% if advisor_run.agree is none %}
+    <p class="dim">Advisor ran but produced no verdict.</p>
+    {% else %}
+    <p>
+        <strong class="{{ 'positive' if advisor_run.agree else 'negative' }}">
+            {{ 'Agreed' if advisor_run.agree else 'Overrode' }}
+        </strong>
+        &mdash; {{ advisor_run.reason }}
+    </p>
+    {% if advisor_run.suggested_action %}
+    <p><small class="dim">Suggested: {{ advisor_run.suggested_action }}</small></p>
+    {% endif %}
+    {% endif %}
+    <p>
+        <small><a href="/runs/{{ advisor_run.id }}">View advisor run</a></small>
+    </p>
+</div>
+{% endif %}

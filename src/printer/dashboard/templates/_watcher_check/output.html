@@ -1,0 +1,8 @@
+{% if output_html %}
+<div class="agent-output">{{ output_html|safe }}</div>
+{% else %}
+<div class="empty-state">
+    <p>No output</p>
+    <small>No output was captured for this check</small>
+</div>
+{% endif %}

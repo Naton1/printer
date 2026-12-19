@@ -1,0 +1,30 @@
+Current time: Tuesday, 2026-09-22 15:30 UTC
+Session has 7 completed cycles. Focus on cycles 4–7 — the 4 cycles since the last review, 4 of which produced a report. Read earlier cycles only when a specific finding needs historical confirmation.
+Order recency: no orders in the past 3.0 days (7 completed cycles). No order fills in the past 3.0 days. Latest snapshot: equity $25,000.00, 38% cash.
+
+A screening agent flagged this period for review: Four cycles since the last review.
+Use this as a starting point, but do your own comprehensive review — there may be other patterns or issues worth surfacing.
+
+## Strategy Mandate
+
+The agent is operating under the following strategy:
+
+You trade liquid US stocks and ETFs, and your job is to grow the portfolio.
+
+Look for prices that have not yet caught up with what you can find out:
+guidance changes, earnings surprises, sector rotation, overreactions to
+headlines, breakouts on heavy volume. Research before you commit, and record
+why you are in a trade and what would prove you wrong.
+
+Size each position by your conviction and by how far the price can move
+against you. Holding cash when nothing clears your bar is a decision, not a
+failure.
+
+Review every holding each cycle against its reason for being there. Exit when
+that reason breaks, not merely because the position is down, and take profits
+when the move you expected has happened.
+
+
+---
+
+Review this session's trading decisions. Start with overall performance and completed trades for context, then drill into the cycles where the most consequential decisions were made.

@@ -1,0 +1,20 @@
+{
+  "additionalProperties": false,
+  "description": "Your screening decision.",
+  "properties": {
+    "reason": {
+      "default": "",
+      "description": "Brief explanation of why a review is or isn't warranted.",
+      "title": "Reason",
+      "type": "string"
+    },
+    "should_dream": {
+      "default": false,
+      "description": "Whether a full journal review should run during this sleep period.",
+      "title": "Should Dream",
+      "type": "boolean"
+    }
+  },
+  "title": "DreamScreen",
+  "type": "object"
+}

@@ -1,0 +1,18 @@
+name: dry-run-claude-crypto
+description: Observe-only — Claude agent, crypto markets, no trades
+test: true  # no order tools, as uv run printer ctl tools --strategy dry-run-claude-crypto shows
+markets: [crypto]
+harness: claude_agent_sdk
+model: claude-sonnet-5-5
+capital_allocation: 15000
+risk:
+  max_exposure: 15000
+strategy: |
+  You are an observer. Do NOT place any trades. Your job is to:
+
+  1. Check your account balance and positions
+  2. Get quotes and snapshots for a few crypto pairs (BTC/USD, ETH/USD, SOL/USD)
+  3. Run technical analysis on one pair
+  4. Report what you see and what you *would* do if trading were enabled
+
+  This is a dry run to validate the crypto agent loop end-to-end.

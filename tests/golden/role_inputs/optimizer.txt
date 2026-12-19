@@ -1,0 +1,6 @@
+## Watcher prompt
+Wake if NVDA trades below 106 or MSFT below 425.
+Symbols: NVDA, MSFT
+
+## Baseline
+NVDA 108.20, MSFT 428.90

@@ -1,0 +1,57 @@
+<label for="tab-dreams" id="dreams-tab-label" hx-swap-oob="true">Dreams ({{ dream_total }})</label>
+{% from "_shared/macros.html" import status_badge %}
+{# Self-contained deep dreams table with pagination.
+   The outer div is the HTMX swap target — its hx-get carries the current page
+   so auto-refresh preserves pagination state (outerHTML swap pattern). #}
+{% set sid = session_id %}
+{% set pg = dream_page_info.page %}
+{% set pp = dream_page_info.per_page %}
+<div class="paginated-table"
+     hx-get="/partials/sessions/{{ sid }}/dreams?per_page={{ pp }}&amp;page={{ pg }}"
+     hx-trigger="refresh[tabVisible(this)] from:body, tab-shown"
+     hx-swap="morph:outerHTML">
+    {% if dream_rows %}
+    <div class="table-wrap">
+    <table class="clickable">
+        <thead>
+            <tr>
+                <th>#</th>
+                <th>After Cycle</th>
+                <th>Status</th>
+                <th>Started</th>
+                <th>Duration</th>
+                <th>Findings</th>
+                <th>Delivered</th>
+                <th>Assessment</th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for d in dream_rows %}
+            <tr>
+                <td><a class="row-link" href="/dreams/{{ d.id }}">{{ d.number }}</a></td>
+                <td>{% if d.after_cycle %}#{{ d.after_cycle }}{% else %}&mdash;{% endif %}</td>
+                <td>{{ status_badge(d.status) }}</td>
+                <td>{{ d.started_at | format_dt }}</td>
+                <td>{{ d.duration }}</td>
+                <td>{{ d.learnings_count }}</td>
+                <td>{% if d.delivered %}<small class="positive">yes</small>{% elif d.status == 'completed' %}<small class="dim">no</small>{% else %}<small class="dim">&mdash;</small>{% endif %}</td>
+                <td><small>{{ d.assessment }}{% if d.assessment_truncated %}&hellip;{% endif %}</small></td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+    </div>
+    {% set hx_url = "/partials/sessions/" ~ sid ~ "/dreams?per_page=" ~ pp %}
+    {% set page_info = dream_page_info %}
+    {% include "_shared/pagination.html" %}
+    {% else %}
+    <div class="empty-state">
+        <p>No dreams yet</p>
+        {% if dreamer_enabled %}
+        <small>Journal reviews run automatically during agent sleep after 5+ cycles</small>
+        {% else %}
+        <small>Journal reviews are off</small>
+        {% endif %}
+    </div>
+    {% endif %}
+</div>

@@ -1,0 +1,8 @@
+{# Ops nav badge: how many things need the operator (the home attention line's red
+   items). Home renders it with that line, whose refresh carries it out of band;
+   elsewhere it loads after the page and refreshes with it. #}
+{% set count = attention.needs_you|length if attention is defined else needs_you|default(none) %}
+<span id="ops-badge" class="nav-badge" data-count="{{ count or 0 }}"
+      {%- if count %} title="{{ count }} need{{ 's' if count == 1 }} you"{% else %} hidden{% endif %}
+      {%- if attention is defined %}{% if oob is defined and oob %} hx-swap-oob="true"{% endif %}
+      {%- else %} hx-get="/partials/ops-badge" hx-trigger="{% if count is none %}load, {% endif %}refresh from:body" hx-swap="outerHTML"{% endif %}>{{ count or '' }}</span>

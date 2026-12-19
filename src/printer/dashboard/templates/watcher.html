@@ -1,0 +1,27 @@
+{% extends "base.html" %}
+{% block title %}Watcher &mdash; Printer Dashboard{% endblock %}
+{% block content %}
+
+<ul class="breadcrumb">
+    <li><a href="/">Sessions</a></li>
+    {% if session %}
+    <li><a href="/sessions/{{ session.id }}">{{ session.strategy_name }}</a></li>
+    {% endif %}
+    {% if cycle %}
+    <li><a href="/cycles/{{ cycle.id }}">Cycle{% if cycle_num %} #{{ cycle_num }}{% else %} {{ cycle.id[:12] }}{% endif %}</a></li>
+    {% endif %}
+    <li>Watcher</li>
+</ul>
+
+<section hx-get="/partials/watchers/{{ watcher.id }}/header"
+         hx-trigger="refresh from:body" hx-swap="morph:innerHTML">
+    {% include "_watcher/header.html" %}
+</section>
+
+{# Checks table (primary content, like cycles table on session page) #}
+<section>
+    <h3>Checks ({{ watcher_checks|length }})</h3>
+    {% include "_watcher/checks_table.html" %}
+</section>
+
+{% endblock %}

@@ -1,0 +1,42 @@
+<label for="tab-notes" id="notes-tab-label" hx-swap-oob="true">Notes ({{ notes|length }})</label>
+{% if notes or deleted_note_keys %}
+{% macro note_history_details(key, count, label) -%}
+<details class="note-history"
+         hx-get="/partials/sessions/{{ session_id }}/note-history?key={{ key | urlencode }}"
+         hx-trigger="toggle once" hx-target="find .note-history-body" hx-swap="innerHTML">
+    <summary><small class="dim">{{ count }} {{ label }}{{ 's' if count != 1 }}</small></summary>
+    <div class="note-history-body"><small class="dim">Loading…</small></div>
+</details>
+{%- endmacro %}
+{% if notes %}
+<p class="{{ 'warning' if notes_over_budget else 'dim' }}"><small>{{ notes | length }} note{{ 's' if notes | length != 1 }} &middot; {{ notes_total_chars }} of {{ notes_budget }} chars{% if notes_over_budget %} &mdash; over budget: saves that grow the total are refused until it's under{% endif %}</small></p>
+{% endif %}
+{# Each note folds to its key line: open on a laptop, closed on a phone (where
+   one note can run ten screens). Ids keep a folded note matched across the
+   refresh morph as notes reorder by update time. #}
+{% for note in notes %}
+<details class="agent-note" id="note-{{ note.key }}" open data-phone-closed>
+    <summary><span>{{ note.key }} <small class="dim">{{ note.updated_at.strftime('%m/%d %H:%M') }} &middot; {{ "{:,}".format(note.content | length) }} chars</small></span></summary>
+    <div class="agent-note-body">{{ note.content }}</div>
+    {% if history_counts.get(note.key) %}
+    {{ note_history_details(note.key, history_counts[note.key], 'prior version') }}
+    {% endif %}
+</details>
+{% endfor %}
+{% if deleted_note_keys %}
+<details class="deleted-notes" id="deleted-notes">
+    <summary>Deleted notes ({{ deleted_note_keys | length }})</summary>
+    <dl class="agent-notes">
+        {% for key in deleted_note_keys %}
+        <dt class="dim">{{ key }}</dt>
+        <dd class="note-history-dd">{{ note_history_details(key, history_counts[key], 'archived version') }}</dd>
+        {% endfor %}
+    </dl>
+</details>
+{% endif %}
+{% else %}
+<div class="empty-state">
+    <p>No agent notes</p>
+    <small>Notes appear as the agent records observations</small>
+</div>
+{% endif %}

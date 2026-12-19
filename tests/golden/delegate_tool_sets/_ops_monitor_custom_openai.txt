@@ -1,0 +1,7 @@
+## ops_monitor/general-purpose, ops_monitor/ops_investigator
+bash
+glob
+grep
+query_database
+read_file
+task_status

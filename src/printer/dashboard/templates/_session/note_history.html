@@ -1,0 +1,18 @@
+{% if entries %}
+<ul class="note-history-list">
+    {% for e in entries %}
+    <li>
+        <div class="note-history-meta">
+            <span class="market-badge reason-{{ e.reason }}">{{ e.reason }}</span>
+            <small class="dim">{{ e.updated_at | format_iso }} → {{ e.superseded_at | format_iso }}</small>
+        </div>
+        <div class="note-history-content">{{ e.content }}</div>
+    </li>
+    {% endfor %}
+</ul>
+{% if total > entries | length %}
+<small class="dim">Showing latest {{ entries | length }} of {{ total }}</small>
+{% endif %}
+{% else %}
+<small class="dim">No archived versions</small>
+{% endif %}

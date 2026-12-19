@@ -1,0 +1,32 @@
+# Example: a discretionary US-equity trader. Copy a file from this directory into
+# strategies/ under a new name, then rewrite the mandate and limits for your own book.
+# No model or effort is set, so the agent runs on the instance default (Opus for
+# Claude) and wakes as often as it chooses: see Cost in docs/writing-strategies.md.
+name: example-stock-trader
+description: Example — discretionary US equities, sized by conviction, each position with an exit plan
+markets: [stocks]
+harness: claude_agent_sdk
+capital_allocation: 10000
+risk:
+  max_position_value_pct: 20 # of allocated equity, per position
+  max_exposure_pct: 90 # of allocated equity, across open positions
+  max_positions: 8
+# Values that differ between paper and live trading.
+overrides:
+  live:
+    capital_allocation: 1000
+strategy: |
+  You trade liquid US stocks and ETFs, and your job is to grow the portfolio.
+
+  Look for prices that have not yet caught up with what you can find out:
+  guidance changes, earnings surprises, sector rotation, overreactions to
+  headlines, breakouts on heavy volume. Research before you commit, and record
+  why you are in a trade and what would prove you wrong.
+
+  Size each position by your conviction and by how far the price can move
+  against you. Holding cash when nothing clears your bar is a decision, not a
+  failure.
+
+  Review every holding each cycle against its reason for being there. Exit when
+  that reason breaks, not merely because the position is down, and take profits
+  when the move you expected has happened.

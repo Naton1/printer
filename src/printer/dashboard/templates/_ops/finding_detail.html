@@ -1,0 +1,15 @@
+{% from "_shared/macros.html" import outcome_form %}
+<article class="ops-finding-card ops-finding-detail">
+    {% set finding_header_meta %}<span class="dim">{{ f.created_at | format_dt }}</span>
+        <a class="finding-link" href="/ops/{{ f.ops_run_id }}">run {{ f.ops_run_id[:8] }} &rarr;</a>{% endset %}
+    {% include "_ops/finding_header.html" %}
+    <p>{{ f.finding }}</p>
+    {% if f.recommendation %}
+    <p><strong>Recommendation:</strong> {{ f.recommendation }}</p>
+    {% endif %}
+    {% if f.evidence %}
+    <p><strong>Evidence</strong></p>
+    <pre class="agent-output">{{ f.evidence }}</pre>
+    {% endif %}
+    {{ outcome_form("/api/ops/findings/" ~ f.id ~ "/outcome", f, "note-" ~ f.id) }}
+</article>

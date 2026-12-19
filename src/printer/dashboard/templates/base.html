@@ -1,0 +1,556 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>{% if mode != "paper" %}{{ mode|upper }} · {% endif %}{% block title %}Printer Dashboard{% endblock %}</title>
+    {% include "_shared/head_icons.html" %}
+    {# Vendored, so the controls work without a CDN: versions in static/vendor/NOTICE.md #}
+    <link rel="stylesheet" href="{{ static_url('vendor/pico.min.css') }}">
+    <link rel="stylesheet" href="{{ static_url('css/dashboard.css') }}">
+    {# defer preserves document order, so htmx executes before its extensions;
+       inline page scripts run earlier and must not call htmx.* at top level #}
+    <script src="{{ static_url('vendor/htmx.min.js') }}" defer></script>
+    <script src="{{ static_url('vendor/htmx-ext-sse.js') }}" defer></script>
+    <script src="{{ static_url('vendor/idiomorph-ext.min.js') }}" defer></script>
+    {# Chart pages only #}
+    {% block chart_scripts %}{% endblock %}
+    <script>
+        // The selected tab lives in the URL hash: check the radio it names.
+        // Tabbed pages call this right after their radios, before they paint.
+        function pickHashTab() {
+            var radio = location.hash && document.getElementById(location.hash.slice(1));
+            if (!radio || !radio.matches('.tabs input[type="radio"]')) return null;
+            radio.checked = true;
+            return radio;
+        }
+    </script>
+</head>
+<body hx-indicator="#global-indicator" hx-ext="morph">
+    <div id="global-indicator" class="htmx-indicator">
+        <div class="loading-bar"></div>
+    </div>
+    {% set nav_path = request.url.path %}
+    {# Pages whose breadcrumb starts at Sessions #}
+    {% set in_sessions = nav_path == '/' or nav_path.startswith(('/sessions/', '/cycles/', '/watchers/', '/watcher-checks/', '/dreams/', '/light-dreams/', '/dream-screens/')) %}
+    <header class="topbar{% if mode != "paper" %} topbar-{{ mode }}{% endif %}">
+    <nav class="container-fluid">
+        <ul class="nav-brand">
+            <li><a href="/" class="brand">{% include "_shared/brand_icon.html" %} Printer</a></li>
+            <li>{% include "_shared/mode_badge.html" %}</li>
+        </ul>
+        <small id="stale-note" class="stale-note warning" hidden></small>
+        <input type="checkbox" id="nav-toggle" class="nav-toggle" hidden>
+        {# Glyph supplied by CSS so it can flip to a close mark while open #}
+        <label class="nav-burger" for="nav-toggle" aria-label="Toggle navigation"></label>
+        <ul class="nav-links">
+            <li><a href="/" {% if in_sessions %}aria-current="page"{% endif %}>Sessions</a></li>
+            <li><a href="/portfolio" {% if nav_path.startswith('/portfolio') %}aria-current="page"{% endif %}>Portfolio</a></li>
+            <li><a href="/activity" {% if nav_path.startswith('/activity') %}aria-current="page"{% endif %}>Activity</a></li>
+            <li><a href="/tools" {% if nav_path.startswith('/tools') %}aria-current="page"{% endif %}>Tools</a></li>
+            <li><a href="/runs" {% if nav_path.startswith('/runs') %}aria-current="page"{% endif %}>Runs</a></li>
+            <li><a href="/ops" {% if nav_path.startswith('/ops') %}aria-current="page"{% endif %}>Ops{% include "_shared/ops_badge.html" %}</a></li>
+            <li><a href="/logs" {% if nav_path.startswith('/logs') %}aria-current="page"{% endif %}>Logs</a></li>
+        </ul>
+        <ul class="nav-actions">
+            <li><small class="dim" id="last-update"></small></li>
+            <li><button class="outline secondary refresh-btn" onclick="htmx.trigger(document.body,'refresh')">Refresh</button></li>
+            {% if has_password %}
+            <li>
+                <button class="outline secondary refresh-btn"
+                        hx-post="/logout" hx-swap="none">Logout</button>
+            </li>
+            {% endif %}
+        </ul>
+    </nav>
+    </header>
+    <main class="container-fluid {% block main_class %}{% endblock %}">
+        <div id="toast-area" popover="manual" aria-live="polite" role="status"></div>
+        {% block content %}{% endblock %}
+    </main>
+    <footer class="site-footer container-fluid">
+        <small>
+            Printer {{ about.version }} &middot; {% if about.build %}build <code>{{ about.build }}</code>{% else %}dev build{% endif %}
+            &middot; {{ "demo data, nothing trades" if mode == "demo" else mode ~ " trading" }} &middot; serving on {{ about.address }}
+            {%- for label, url in about.links %} &middot; <a href="{{ url }}" target="_blank" rel="noopener">{{ label }}</a>{% endfor %}
+        </small>
+    </footer>
+    <dialog id="confirm-dialog">
+        <article>
+            <h3 id="confirm-dialog-title">Are you sure?</h3>
+            <p id="confirm-dialog-msg"></p>
+            <footer>
+                <button type="button" class="outline secondary" id="confirm-dialog-cancel">Cancel</button>
+                <button type="button" id="confirm-dialog-ok">Confirm</button>
+            </footer>
+        </article>
+    </dialog>
+    <script>
+        // Lead the tab title with the Ops badge's needs-you count, and on the
+        // sessions page mirror "Today P&L" into it, flashing the value when it
+        // changes (useful for a backgrounded monitoring tab).
+        var _baseTitle = document.title;
+        var _modePrefix = '{{ mode|upper ~ " · " if mode != "paper" }}';
+        var _lastPnl = null;
+        function syncPnlTitle() {
+            var badge = document.getElementById('ops-badge');
+            var needsYou = badge ? Number(badge.dataset.count) : 0;
+            var el = document.getElementById('today-pnl-value');
+            var val = el ? el.textContent.trim() : null;
+            document.title = (needsYou ? '(' + needsYou + ') ' : '') +
+                (val === null ? _baseTitle : _modePrefix + val + ' · Printer');
+            if (val === null) return;
+            if (_lastPnl !== null && _lastPnl !== val) {
+                el.classList.remove('flash');
+                void el.offsetWidth;  // restart the animation
+                el.classList.add('flash');
+            }
+            _lastPnl = val;
+        }
+
+        // Freshness: each swap stamps "Updated"; a background request that never
+        // got a response (a phone waking before its network is back) marks the
+        // stamp stale instead of toasting, until the next swap lands. The phone
+        // keeps the stamp in its collapsed menu, so a short note mirrors it.
+        var _lastUpdate = new Date();
+        function setStale(stale) {
+            var stamp = document.getElementById('last-update');
+            var note = document.getElementById('stale-note');
+            var label = navigator.onLine === false ? 'Offline' : 'Not updating';
+            var time = _lastUpdate.toLocaleTimeString();
+            stamp.textContent = stale ? label + ' · updated ' + time : 'Updated ' + time;
+            stamp.classList.toggle('stale', stale);
+            // Unbreakable time: a note squeezed by the mode badge wraps after the dot.
+            note.textContent = label + ' · ' + _lastUpdate
+                .toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
+                .replace(/\s/g, '\u00a0');
+            note.hidden = !stale;
+        }
+        // Stamped on load too: a page with no lazy partials has no swap to wait for.
+        document.addEventListener('DOMContentLoaded', function() { setStale(false); });
+
+        // On each HTMX swap: refresh the "Updated" stamp and the tab-title P&L.
+        document.body.addEventListener('htmx:afterSwap', function() {
+            _lastUpdate = new Date();
+            setStale(false);
+            syncPnlTitle();
+        });
+        document.addEventListener('DOMContentLoaded', syncPnlTitle);
+
+        // On each SSE message: auto-scroll agent output and clear any stall marker.
+        document.body.addEventListener('htmx:sseMessage', function(evt) {
+            var target = evt.detail.elt;
+            if (target && target.classList.contains('agent-output')) {
+                target.classList.remove('stream-stalled');
+                if (target.dataset.autoscroll !== 'false') {
+                    target._isAutoScrolling = true;
+                    requestAnimationFrame(function() {
+                        target.scrollTop = target.scrollHeight;
+                        setTimeout(function() { target._isAutoScrolling = false; }, 50);
+                    });
+                }
+            }
+        });
+
+        // Pause auto-scroll when user scrolls up in agent output
+        function attachScrollPause(el) {
+            if (el.dataset.scrollBound) return;
+            el.dataset.scrollBound = 'true';
+            var ticking = false;
+            el.addEventListener('scroll', function() {
+                if (el._isAutoScrolling) return;
+                if (!ticking) {
+                    ticking = true;
+                    requestAnimationFrame(function() {
+                        var atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 30;
+                        el.dataset.autoscroll = atBottom ? 'true' : 'false';
+                        ticking = false;
+                    });
+                }
+            }, { passive: true });
+        }
+        document.querySelectorAll('.agent-output').forEach(attachScrollPause);
+        document.body.addEventListener('htmx:afterSwap', function() {
+            document.querySelectorAll('.agent-output').forEach(attachScrollPause);
+        });
+
+        // Preserve .agent-output scroll position across HTMX swaps.
+        // Two paths because the page uses both swap modes:
+        // - innerHTML (ops run detail): the swap target stays, .agent-output
+        //   inside is recreated — save/restore via evt.target.
+        // - outerHTML + hx-preserve (session detail): .agent-output is the
+        //   same DOM node afterwards, but the browser zeros scrollTop during
+        //   the brief detach. Save scrollTop on its own dataset and restore
+        //   from any .agent-output that still carries it after settle.
+        document.body.addEventListener('htmx:beforeSwap', function(evt) {
+            var el = evt.target.querySelector('.agent-output');
+            if (el) {
+                evt.target._savedScroll = el.scrollTop;
+                evt.target._savedAutoscroll = el.dataset.autoscroll;
+                el.dataset.savedScroll = String(el.scrollTop);
+            }
+        });
+        document.body.addEventListener('htmx:afterSettle', function(evt) {
+            if (evt.target._savedScroll !== undefined) {
+                var el = evt.target.querySelector('.agent-output');
+                if (el) {
+                    el.scrollTop = evt.target._savedScroll;
+                    if (evt.target._savedAutoscroll !== undefined) {
+                        el.dataset.autoscroll = evt.target._savedAutoscroll;
+                    }
+                }
+                delete evt.target._savedScroll;
+                delete evt.target._savedAutoscroll;
+            }
+            document.querySelectorAll('.agent-output[data-saved-scroll]').forEach(function(el) {
+                var top = parseInt(el.dataset.savedScroll, 10);
+                if (!isNaN(top)) el.scrollTop = top;
+                delete el.dataset.savedScroll;
+            });
+        });
+
+        // When an SSE stream closes: drop the streaming indicator, and if the
+        // region declares a reload URL (session/cycle/ops output), reload it so
+        // the view flips to the completed run and resumes idle polling. Each page
+        // has at most one such region. Look it up at document level (the closing
+        // element may already be detached) and guard against a double close.
+        document.body.addEventListener('htmx:sseClose', function(evt) {
+            var elt = evt.detail.elt;
+            var output = elt && elt.querySelector && elt.querySelector('.agent-output.streaming');
+            if (output) output.classList.remove('streaming');
+            var region = document.querySelector('[data-reload-url]');
+            if (region && !region.dataset.reloading) {
+                region.dataset.reloading = '1';
+                htmx.ajax('GET', region.getAttribute('data-reload-url'),
+                          {target: region, swap: 'outerHTML'});
+            }
+        });
+
+        // ── Toast overlay ────────────────────────────────────────────────
+        // #toast-area is a manual popover: the top layer stacks by insertion
+        // order, so re-showing it per toast keeps notifications above any
+        // dialog opened in the meantime.
+        var _toastArea = document.getElementById('toast-area');
+        function showToastArea() {
+            // Top-layer order is insertion order — re-show so the toast area
+            // always sits above any dialog opened since the last toast.
+            if (_toastArea.matches(':popover-open')) _toastArea.hidePopover();
+            _toastArea.showPopover();
+        }
+        function reapToastArea() {
+            _toastArea.querySelectorAll('script').forEach(function(s) { s.remove(); });
+            var toasts = _toastArea.querySelectorAll('.toast');
+            for (var i = 0; i < toasts.length - 4; i++) toasts[i].remove();
+            if (!_toastArea.querySelector('.toast') && _toastArea.matches(':popover-open')) {
+                _toastArea.hidePopover();
+            }
+        }
+        // Client-built toast — shared by pages (e.g. the log viewer's copy
+        // buttons) and by failures that never produce a server response.
+        window.showToast = function(msg, positive) {
+            showToastArea();
+            var div = document.createElement('div');
+            div.className = 'toast ' + (positive ? 'positive' : 'negative');
+            div.textContent = msg;
+            _toastArea.appendChild(div);
+            reapToastArea();
+        };
+        function clientToast(msg) { window.showToast(msg, false); }
+        // A toast a page set aside before reloading itself.
+        document.addEventListener('DOMContentLoaded', function() {
+            var carried = sessionStorage.getItem('printer-toast');
+            if (carried === null) return;
+            sessionStorage.removeItem('printer-toast');
+            window.showToast(carried, true);
+        });
+
+        // Remove toast elements after fade-out animation completes
+        _toastArea.addEventListener('animationend', function(evt) {
+            if (evt.target.classList.contains('toast')) {
+                evt.target.remove();
+                reapToastArea();
+            }
+        });
+
+        // Error responses targeting the toast area must still render: htmx
+        // skips swapping 4xx/5xx by default, which silently drops every
+        // negative toast. Swap real toasts through; wrap anything else (raw
+        // auth JSON, plaintext 500s) in a generic toast instead.
+        document.body.addEventListener('htmx:beforeSwap', function(evt) {
+            var target = evt.detail.target;
+            if (!target || target.id !== 'toast-area') return;
+            showToastArea();  // before insertion, so the live region is visible
+            var status = evt.detail.xhr ? evt.detail.xhr.status : 0;
+            if (status >= 400) {
+                if (!/^\s*<div class="toast/.test(evt.detail.serverResponse || '')) {
+                    evt.detail.serverResponse =
+                        '<div class="toast negative">Request failed (' + status + ')</div>';
+                }
+                // shouldSwap alone forces the render; leave isError untouched so
+                // detail.successful stays truthful for other listeners.
+                evt.detail.shouldSwap = true;
+            }
+        });
+        document.body.addEventListener('htmx:afterSwap', function(evt) {
+            if (evt.detail.target && evt.detail.target.id === 'toast-area') reapToastArea();
+        });
+        // Only requests the viewer started toast: their triggering event is a
+        // real click/submit, where refreshes and lazy loads are synthetic.
+        function userStarted(detail) {
+            var e = detail.requestConfig && detail.requestConfig.triggeringEvent;
+            return !!(e && e.isTrusted);
+        }
+        document.body.addEventListener('htmx:sendError', function(evt) {
+            if (userStarted(evt.detail)) clientToast('Network error — request not sent');
+            else setStale(true);
+        });
+        document.body.addEventListener('htmx:timeout', function(evt) {
+            if (userStarted(evt.detail)) clientToast('Request timed out');
+            else setStale(true);
+        });
+
+        // ── Styled confirm dialog ────────────────────────────────────────
+        // Intercepts hx-confirm instead of the browser-native confirm().
+        // htmx:confirm fires for EVERY request; only requests carrying a
+        // question are intercepted. issueRequest(true) skips re-confirming.
+        // The trigger names the action: data-confirm-title heads the dialog and
+        // data-confirm-ok labels its button.
+        (function() {
+            var dlg = document.getElementById('confirm-dialog');
+            var title = document.getElementById('confirm-dialog-title');
+            var msg = document.getElementById('confirm-dialog-msg');
+            var okBtn = document.getElementById('confirm-dialog-ok');
+            var cancelBtn = document.getElementById('confirm-dialog-cancel');
+            var pending = null;
+            var returnFocus = null;
+            // The dialog opens under the finger that tapped the trigger, so a
+            // quick second tap would land on Confirm.
+            var GHOST_TAP_MS = 400;
+            var openedAt = 0;
+
+            document.body.addEventListener('htmx:confirm', function(evt) {
+                if (!evt.detail.question) return;
+                evt.preventDefault();
+                pending = evt.detail;
+                // Kebab-menu triggers are display:none by close time, so native
+                // focus restoration would fall to <body>; aim for the row's link
+                // or the session header instead.
+                var row = evt.detail.elt.closest('tr');
+                returnFocus = row ? row.querySelector('.row-link')
+                                  : evt.detail.elt.closest('.session-header');
+                var named = evt.detail.elt.closest('[data-confirm-ok]');
+                title.textContent = named ? named.dataset.confirmTitle : 'Are you sure?';
+                okBtn.textContent = named ? named.dataset.confirmOk : 'Confirm';
+                msg.textContent = evt.detail.question;
+                dlg.showModal();
+                openedAt = performance.now();
+                cancelBtn.focus();
+            });
+            function restoreFocus() {
+                if (returnFocus && document.contains(returnFocus)) {
+                    // The header isn't focusable on its own; a row link already is
+                    if (returnFocus.tabIndex < 0) returnFocus.setAttribute('tabindex', '-1');
+                    returnFocus.focus();
+                }
+                returnFocus = null;
+            }
+            okBtn.addEventListener('click', function() {
+                if (performance.now() - openedAt < GHOST_TAP_MS) return;
+                var p = pending;
+                dlg.close();  // the close listener clears pending + restores focus
+                if (p) p.issueRequest(true);
+            });
+            cancelBtn.addEventListener('click', function() { dlg.close(); });
+            dlg.addEventListener('close', function() {
+                pending = null;
+                restoreFocus();
+            });
+            dlg.addEventListener('click', function(e) {
+                if (e.target === dlg) dlg.close();
+            });
+        })();
+
+        // ── Button busy states ───────────────────────────────────────────
+        // Pico renders a native spinner from aria-busy; disabled kills
+        // double-submits. Paired via the xhr so overlapping requests each
+        // clear only their own button.
+        var _busyButtons = new Set();
+        document.body.addEventListener('htmx:beforeRequest', function(evt) {
+            var el = evt.detail.elt;
+            var btn = null;
+            if (el.tagName === 'BUTTON') btn = el;
+            else if (el.tagName === 'FORM') btn = el.querySelector('button[type="submit"]');
+            if (btn) {
+                btn.setAttribute('aria-busy', 'true');
+                btn.disabled = true;
+                evt.detail.xhr._busyBtn = btn;
+                _busyButtons.add(btn);
+            }
+        });
+        document.body.addEventListener('htmx:afterRequest', function(evt) {
+            var btn = evt.detail.xhr && evt.detail.xhr._busyBtn;
+            if (btn) {
+                btn.removeAttribute('aria-busy');
+                btn.disabled = false;
+                _busyButtons.delete(btn);
+            }
+        });
+        // A concurrent refresh morphing the button's container would strip the
+        // busy attrs (attribute diff vs server HTML) — block that at the morph
+        // layer so the double-submit guard never lapses. Deferred: Idiomorph
+        // loads via a deferred script, after this inline block runs.
+        document.addEventListener('DOMContentLoaded', function() {
+            if (typeof Idiomorph === 'undefined') return;
+            Idiomorph.defaults.callbacks.beforeAttributeUpdated = function(attr, element) {
+                if ((attr === 'aria-busy' || attr === 'disabled') && _busyButtons.has(element)) {
+                    return false;
+                }
+                // A <details> the viewer opened, or a tab they picked, survives refreshes.
+                if (attr === 'open' && element.tagName === 'DETAILS') {
+                    return false;
+                }
+                if (attr === 'checked' && element.matches('.tabs input[type="radio"]')) {
+                    return false;
+                }
+            };
+        });
+        // A <details data-phone-closed> starts open on a laptop, closed on a phone,
+        // set once per node; the viewer's own toggles stick after that.
+        var _phone = window.matchMedia('(max-width: 600px)');
+        document.body.addEventListener('htmx:afterSwap', function(evt) {
+            evt.target.querySelectorAll('details[data-phone-closed]').forEach(function(d) {
+                if (d._arrived) return;
+                d._arrived = true;
+                d.open = !_phone.matches;
+            });
+        });
+
+        // Action overflow menus (kebab dropdown)
+        function closeAllMenus(except) {
+            document.querySelectorAll('.action-menu.open').forEach(function(m) {
+                if (m !== except) {
+                    m.classList.remove('open');
+                    m.querySelector('[aria-haspopup]').setAttribute('aria-expanded', 'false');
+                }
+            });
+        }
+        function toggleMenu(btn) {
+            var menu = btn.closest('.action-menu');
+            closeAllMenus(menu);
+            var open = menu.classList.toggle('open');
+            btn.setAttribute('aria-expanded', open);
+        }
+        document.addEventListener('click', function(e) {
+            if (e.target.closest('.action-menu-items')) {
+                closeAllMenus();
+            } else if (!e.target.closest('.action-menu')) {
+                closeAllMenus();
+            }
+        });
+        // Clickable rows: a click anywhere on the row (or its .rc-cont
+        // continuation) follows its .row-link, except on the row's own controls
+        // or at the end of a text selection.
+        function followRowLink(e) {
+            var row = e.target.closest('table.clickable tbody tr');
+            if (row && row.classList.contains('rc-cont')) row = row.previousElementSibling;
+            var link = row && row.querySelector('a.row-link');
+            if (!link || !window.getSelection().isCollapsed) return;
+            if (e.target.closest('a, button, input, select, textarea, label, summary, [popover], .row-controls')) return;
+            if (e.metaKey || e.ctrlKey || e.button === 1) window.open(link.href, '_blank', 'noopener');
+            else window.location.assign(link.href);
+        }
+        document.addEventListener('click', followRowLink);
+        document.addEventListener('auxclick', function(e) { if (e.button === 1) followRowLink(e); });
+        document.addEventListener('keydown', function(e) {
+            if (e.key === 'Escape') closeAllMenus();
+            // Global shortcuts — skip when typing in a field.
+            var tag = (e.target.tagName || '').toLowerCase();
+            if (tag === 'input' || tag === 'textarea' || e.target.isContentEditable) return;
+            if (e.metaKey || e.ctrlKey || e.altKey) return;
+            if (e.key === 'r') {
+                e.preventDefault();
+                htmx.trigger(document.body, 'refresh');
+            } else if (e.key === '/') {
+                var dlg = document.getElementById('strategy-dialog');
+                if (dlg) { e.preventDefault(); dlg.showModal(); }
+            }
+        });
+
+        // Hidden-tab gate: tab panels declare
+        // hx-trigger="refresh[tabVisible(this)] from:body, tab-shown" so they
+        // skip background refreshes and catch up the moment they're selected.
+        window.tabVisible = function(el) {
+            var panel = el.closest('.tab-panel');
+            return !panel || panel.offsetParent !== null;
+        };
+        function showTab(radio) {
+            var tabs = radio.closest('.tabs');
+            tabs.querySelectorAll('[hx-trigger*="tab-shown"]').forEach(function(el) {
+                if (window.tabVisible(el)) htmx.trigger(el, 'tab-shown');
+            });
+            // Bring a label cut off at the strip's edge fully into view.
+            var bar = tabs.querySelector('.tab-bar');
+            var label = bar && bar.querySelector('label[for="' + radio.id + '"]');
+            if (label) {
+                var b = bar.getBoundingClientRect(), l = label.getBoundingClientRect();
+                if (l.left < b.left || l.right > b.right) {
+                    bar.scrollLeft += l.left - b.left - (b.width - l.width) / 2;
+                }
+            }
+        }
+        document.body.addEventListener('change', function(e) {
+            if (!e.target.matches('.tabs input[type="radio"]')) return;
+            history.replaceState(history.state, '', '#' + e.target.id);
+            showTab(e.target);
+            // Tapped on a strip stuck over a long panel (phone): start the new
+            // panel at its top rather than mid-page.
+            var tabs = e.target.closest('.tabs');
+            if (tabs.getBoundingClientRect().top < 0) tabs.scrollIntoView();
+        });
+        // The focused radio is pinned out of sight and never scrolls into view, so
+        // bring its label in when a key moved focus there. A click, a tap or the
+        // window's return focuses it too, and leaves the page where it is.
+        var _keyMovedFocus = false;
+        document.addEventListener('keydown', function() { _keyMovedFocus = true; }, true);
+        document.addEventListener('pointerdown', function() { _keyMovedFocus = false; }, true);
+        window.addEventListener('blur', function() { _keyMovedFocus = false; });
+        document.body.addEventListener('focusin', function(e) {
+            var byKey = _keyMovedFocus;
+            _keyMovedFocus = false;
+            if (!byKey || !e.target.matches('.tabs input[type="radio"]')) return;
+            var label = document.querySelector('label[for="' + e.target.id + '"]');
+            if (label) label.scrollIntoView({ block: 'nearest' });
+        });
+        // Reload, Back or a shared link reopens the tab in the hash, loaded once
+        // htmx is up.
+        var _hashTab = pickHashTab();
+        if (_hashTab) {
+            document.body.addEventListener('htmx:load', function() { showTab(_hashTab); }, { once: true });
+        }
+
+        // Auto-refresh every 30 seconds (skip when tab is hidden)
+        function refreshIfVisible() {
+            if (!document.hidden) htmx.trigger(document.body, 'refresh');
+        }
+        setInterval(refreshIfVisible, 30000);
+
+        // Refresh immediately when returning to a backgrounded tab — the 30s
+        // interval is paused while hidden, so on return the view can be stale.
+        document.addEventListener('visibilitychange', refreshIfVisible);
+        // ...and again once the network is back, if a refresh fired too early
+        // (stale stamp, flagged chart caption), so it catches up without a tap.
+        window.addEventListener('online', function() {
+            if (!document.getElementById('stale-note').hidden) refreshIfVisible();
+        });
+
+        // Surface a stalled live stream. EventSource auto-reconnects on transient
+        // drops; htmx:sseError fires when a connection errors, so mark the region
+        // as reconnecting (the htmx:sseMessage handler clears it on recovery).
+        document.body.addEventListener('htmx:sseError', function(evt) {
+            var elt = evt.detail.elt;
+            var output = elt && elt.querySelector && elt.querySelector('.agent-output');
+            if (output) output.classList.add('stream-stalled');
+        });
+    </script>
+</body>
+</html>

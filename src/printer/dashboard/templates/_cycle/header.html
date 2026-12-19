@@ -1,0 +1,29 @@
+{% from "_shared/macros.html" import status_badge %}
+<p class="cycle-meta">
+    {%- if cycle.status != "completed" %}{{ status_badge(cycle.status) }} <span class="dim">&middot;</span> {% endif -%}
+    <span title="{{ started_title }}">{{ started_label }}</span>
+    <span class="dim">&middot;</span> {{ started_ago }}
+    <span class="dim">&middot;</span> {{ duration }}
+    <span class="dim">&middot;</span> <span title="{{ cycle.harness }}">{{ cycle.model }}</span>
+</p>
+{% if cycle.error %}
+<div class="alert-banner" role="alert">&#9888; Cycle {{ cycle.status | replace('_', ' ') }}: {{ cycle.error }}</div>
+{% endif %}
+<div class="summary-bar">
+    <article data-tooltip="Realized P&amp;L of round trips that closed during this cycle — from its start until the next cycle — net of fees">
+        <strong>P&amp;L</strong><br>
+        <span class="{{ pnl.css_class }}">{{ pnl.value }}</span>
+    </article>
+    <article data-tooltip="Orders placed during this cycle">
+        <strong>Orders</strong><br>{{ order_count }}
+    </article>
+    <article data-tooltip="How long this cycle ran">
+        <strong>Duration</strong><br>{{ duration }}
+    </article>
+    <article data-tooltip="LLM cost of this cycle's agent run: {{ 'billed API-key spend' if cost_billed else 'a list-price estimate' }}">
+        <strong>LLM Cost</strong><br>{{ cost }}{% if cost_billed %} <small>billed</small>{% endif %}
+    </article>
+    <article data-tooltip="Total account value at end of cycle">
+        <strong>Equity</strong><br>{{ equity }}
+    </article>
+</div>

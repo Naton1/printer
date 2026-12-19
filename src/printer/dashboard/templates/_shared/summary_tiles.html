@@ -1,0 +1,40 @@
+{# Home summary tiles — the full page and its refresh partial render the same markup. #}
+<article data-tooltip="Lifetime profit or loss of every session, stopped ones included, at live prices">
+    <strong>Total P&amp;L</strong><br>
+    <span class="{{ summary.total_pnl.css_class }}">{{ summary.total_pnl.value }}</span>
+    <small class="dim tile-scope">all sessions</small>
+    {%- if summary.stopped_total_pnl %}
+    <small class="dim tile-scope tile-more">incl. {{ summary.stopped_total_pnl.value }} in stopped sessions</small>
+    {%- endif %}
+</article>
+<article data-tooltip="The Active rows' Equity added up; the line under it adds the stopped sessions still holding positions">
+    <strong>Total Equity</strong><br>
+    {{ summary.total_equity }}
+    <small class="dim tile-scope">active sessions</small>
+    {%- if summary.stopped_equity %}
+    <small class="dim tile-scope tile-more">+{{ summary.stopped_equity }} in stopped sessions</small>
+    {%- endif %}
+</article>
+<article data-tooltip="Profit or loss across all sessions since today's market open (midnight ET), at live prices">
+    <strong>Today P&amp;L</strong><br>
+    <span id="today-pnl-value" class="{{ summary.today_pnl.css_class }}">{{ summary.today_pnl.value }}</span>
+    <small class="dim tile-scope">all sessions</small>
+    {%- if summary.stopped_today_pnl %}
+    <small class="dim tile-scope tile-more">incl. {{ summary.stopped_today_pnl.value }} in stopped sessions</small>
+    {%- endif %}
+</article>
+<a href="/activity" class="summary-link">
+<article>
+    <strong>Orders Today</strong><br>
+    {{ summary.today_orders }}
+</article>
+</a>
+<a href="/portfolio" class="summary-link">
+<article data-placement="left" data-tooltip="Every session's open positions, stopped ones included, and their exposure: market value, with one that has no quote at its cost basis">
+    <strong>Open Positions</strong><br>
+    {{ summary.open_positions }}{% if summary.total_exposure %} <small class="dim">({{ summary.total_exposure }}{% if summary.exposure_at_cost %}, <span title="{{ summary.exposure_at_cost }} with no quote, counted at cost basis rather than market value">{{ summary.exposure_at_cost }} at cost</span>{% endif %})</small>{% endif %}
+    {%- if summary.stopped_positions %}
+    <small class="dim tile-scope tile-more">incl. {{ summary.stopped_positions.count }}{% if summary.total_exposure %} ({{ summary.stopped_positions.exposure }}){% endif %} in stopped sessions</small>
+    {%- endif %}
+</article>
+</a>

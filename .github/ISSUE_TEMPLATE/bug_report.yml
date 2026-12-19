@@ -1,0 +1,40 @@
+name: Bug report
+description: Report a bug in Printer.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Never paste API keys, the contents of `.env` or `.env.prod`, or logs that show positions, orders or balances.
+
+        For security problems, use the private reporting route in `SECURITY.md` instead of opening an issue.
+  - type: textarea
+    attributes:
+      label: What happened?
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: What did you expect?
+  - type: textarea
+    attributes:
+      label: Steps to reproduce
+  - type: input
+    attributes:
+      label: Commit
+      description: "Paste the output of `git rev-parse HEAD`."
+    validations:
+      required: true
+  - type: dropdown
+    attributes:
+      label: How do you run Printer?
+      options:
+        - From source
+        - Docker
+  - type: input
+    attributes:
+      label: Harness
+  - type: textarea
+    attributes:
+      label: Relevant log lines
+      description: Remove secrets and positions first.
+      render: text

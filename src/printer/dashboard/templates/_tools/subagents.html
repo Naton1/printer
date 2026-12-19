@@ -1,0 +1,43 @@
+{# Subagent usage rollup — one row per (subagent, agent role). The same subagent
+   can be invoked by different roles (main agent, dreamer, ops monitor), so
+   "Used by" keeps those apart instead of attributing all of them to the
+   strategy's main agent. "Cycles Active In" is the honest invocation proxy:
+   distinct cycles where that role's subagent did anything. Raw "Tool Calls"
+   overcounts when one invocation makes multiple tool calls. Unused subagents
+   show "Never" and sort to the bottom.
+   Outer div is the HTMX swap target (outerHTML pattern). #}
+<div hx-get="/partials/tools/subagents"
+     hx-trigger="refresh from:body"
+     hx-swap="morph:outerHTML">
+<p class="dim"><small>Activity reflects the last {{ catalog_stats_window_days }} days. <em>Used by</em> is the agent role that invoked the subagent. <em>Cycles Active In</em> counts distinct cycles in which it did anything; precise invocation counts within a cycle aren't currently tracked.</small></p>
+<div class="table-wrap">
+<table class="striped subagents-table">
+    <thead>
+        <tr>
+            <th>Subagent</th>
+            <th>Used by</th>
+            <th>Description</th>
+            <th class="num">Cycles Active In</th>
+            <th class="num">Tool Calls</th>
+            <th>Strategies</th>
+            <th class="num">Errors</th>
+            <th>Last Active</th>
+        </tr>
+    </thead>
+    <tbody>
+        {% for row in subagent_rows %}
+        <tr>
+            <td><code>{{ row.name }}</code></td>
+            <td><small>{{ row.role }}</small></td>
+            <td title="{{ row.description }}"><small>{{ row.description }}</small></td>
+            <td class="num">{{ row.cycles_active }}</td>
+            <td class="num">{{ row.call_count }}</td>
+            <td><small>{{ row.strategies }}</small></td>
+            <td class="num"><span class="{{ row.error_class }}">{{ row.error_count }}</span></td>
+            <td><small class="dim">{{ row.last_used }}</small></td>
+        </tr>
+        {% endfor %}
+    </tbody>
+</table>
+</div>
+</div>

@@ -1,0 +1,145 @@
+{# Shared Jinja macros. Import with:
+   {% from "_shared/macros.html" import sse_stream_region %} #}
+
+{% macro sse_stream_region(container_id, reload_url, sse_url) -%}
+{# Live agent output: stream from scratch over SSE into an append-only
+   container. When the stream closes, base.html reloads the region via
+   data-reload-url to flip to the completed/static view. #}
+<div id="{{ container_id }}" data-reload-url="{{ reload_url }}">
+    <div hx-ext="sse" sse-connect="{{ sse_url }}?after=-1" sse-close="done" id="sse-output">
+        <div class="agent-output streaming" sse-swap="output" hx-swap="beforeend"></div>
+    </div>
+</div>
+{%- endmacro %}
+
+{% macro chart_range_bar(label) -%}
+{# Equity-chart window picker. The presets are rolling lookbacks; Custom opens a
+   top-layer popover (Popover API — free light-dismiss, Escape, and viewport
+   centering that stays unclipped on a phone) holding an ET date pair. charts.js
+   owns the state and finds the panel through data-pop; the panel is a sibling of
+   the flex bar so it isn't laid out as one of its items.
+   The panel id is fixed, not a parameter: the CSS anchor it pins to is named on
+   a class, so a second bar on one page would mis-position. A duplicate id fails
+   loudly instead. #}
+<div class="chart-range" role="group" aria-label="{{ label }}" data-pop="range-pop">
+    <button type="button" class="range-btn" data-range="1D">1D</button>
+    <button type="button" class="range-btn" data-range="1W">1W</button>
+    <button type="button" class="range-btn" data-range="1M">1M</button>
+    <button type="button" class="range-btn active" data-range="all">All</button>
+    <button type="button" class="range-btn range-btn-custom" data-range="custom"
+            popovertarget="range-pop">Custom &#9662;</button>
+</div>
+<div id="range-pop" popover class="range-pop">
+    <form class="range-pop-form">
+        <label class="range-pop-field">From
+            <input type="date" name="start" autocomplete="off">
+        </label>
+        <label class="range-pop-field">To
+            <input type="date" name="end" autocomplete="off">
+        </label>
+        <p class="range-pop-err" role="alert" hidden></p>
+        <div class="range-pop-actions">
+            <button type="button" class="outline btn-sm" data-act="clear">Clear</button>
+            <button type="submit" class="btn-sm">Apply</button>
+        </div>
+    </form>
+</div>
+{%- endmacro %}
+
+{% macro status_badge(status, label=none) -%}
+{# A status as a muted lowercase word behind a dot in its one color
+   (status_class in formatters.py); `label` overrides the word. -#}
+<span class="status-badge"><span class="{{ ('dot ' ~ status | status_class) | trim }}" aria-hidden="true"></span>{{ label or status | lower | replace('_', ' ') }}</span>
+{%- endmacro %}
+
+{% macro queue_toolbar(partial_url, per_page, show, open_count, label) -%}
+{# "N open" with an Open/All toggle that reloads the enclosing .paginated-table
+   from `partial_url` at page 1. #}
+<div class="queue-toolbar">
+    <span class="dim">{{ open_count }} open</span>
+    <div class="chart-range" role="group" aria-label="{{ label }}">
+        {% for value, text in (("open", "Open"), ("all", "All")) %}
+        <button type="button" class="range-btn{% if show == value %} active{% endif %}"
+                hx-get="{{ partial_url }}?per_page={{ per_page }}&amp;show={{ value }}&amp;page=1"
+                hx-target="closest .paginated-table" hx-swap="outerHTML">{{ text }}</button>
+        {% endfor %}
+    </div>
+</div>
+{%- endmacro %}
+
+{% macro outcome_form(action, row, note_id) -%}
+{# Operator outcome controls for a finding or feedback `row`, posting to `action`.
+   The note input's `note_id` must be unique on the page. #}
+<form class="outcome-form" hx-post="{{ action }}" hx-target="#toast-area" hx-swap="beforeend">
+    {% if row.outcome %}
+    {{ status_badge(row.outcome) }}
+    <span class="dim">{{ row.outcome_at | format_dt }}</span>
+    {% if row.outcome_note %}<span class="outcome-note">{{ row.outcome_note }}</span>{% endif %}
+    <button type="submit" name="outcome" value="open" class="outline secondary btn-sm">Reopen</button>
+    {% else %}
+    {# hx-preserve: the body-wide 30s refresh morphs this list and would wipe a half-typed note. #}
+    <input type="text" name="note" id="{{ note_id }}" placeholder="note (optional)"
+           aria-label="Outcome note (optional)"
+           autocomplete="off" hx-preserve>
+    <button type="submit" name="outcome" value="resolved" class="outline btn-sm">Resolve</button>
+    <button type="submit" name="outcome" value="dismissed" class="outline secondary btn-sm">Dismiss</button>
+    {% endif %}
+</form>
+{%- endmacro %}
+
+{% macro or_blank(value) -%}
+{# A formatted value, with the "—" no-value placeholder marked so a phone row
+   card hides its cell. #}
+{%- if value == "—" %}<span class="blank">—</span>{% else %}{{ value }}{% endif -%}
+{%- endmacro %}
+
+{% macro status_note(note) -%}
+{# A session's health note, trailing its status dot. #}
+{%- if note %} <span class="status-note {{ note.css_class }}" title="{{ note.title }}">· {{ note.text }}</span>{% endif -%}
+{%- endmacro %}
+
+{% macro linked_text(item) -%}
+{# A LinkedText: its text, linked when it has an href, detail on hover. #}
+{%- if item.href %}<a href="{{ item.href }}"{% if item.title %} title="{{ item.title }}"{% endif %}>{{ item.text }}</a>
+{%- else %}<span{% if item.title %} title="{{ item.title }}"{% endif %}>{{ item.text }}</span>{% endif -%}
+{%- endmacro %}
+
+{% macro card_time(row) -%}
+{# Full UTC time on the laptop; the short form on a phone row card. #}
+<span class="rc-hide">{{ row.time }}</span><span class="rc-only">{{ row.when }}</span>
+{%- endmacro %}
+
+{% macro order_reason(order) -%}
+{# ⓘ affordance on an order row: opens a top-layer popover with the agent's
+   entry thesis and pre-committed exit trigger (invalidation). Renders nothing
+   when the order carries neither. The popover id assumes an order renders at
+   most once per page — holds for the session-history and cycle tables today. #}
+{%- if order.thesis or order.invalidation %}
+<button type="button" class="reason-btn" popovertarget="reason-{{ order.order_id }}"
+        aria-label="Trade rationale">ⓘ</button>
+<div id="reason-{{ order.order_id }}" popover class="reason-pop">
+    {% if order.thesis %}
+    <div class="reason-row">
+        <div class="reason-label">Thesis</div>
+        <div class="prewrap">{{ order.thesis }}</div>
+    </div>
+    {% endif %}
+    {% if order.invalidation %}
+    <div class="reason-row">
+        <div class="reason-label">Invalidation</div>
+        <div class="prewrap">{{ order.invalidation }}</div>
+    </div>
+    {% endif %}
+</div>
+{% endif %}
+{%- endmacro %}
+
+{% macro start_form(card, label="Start") -%}
+{# Start a StartCard's strategy: disabled with the reason it can't start here, and in
+   live mode behind a confirm naming the real capital. #}
+<form hx-post="/api/strategies/start" hx-target="#toast-area" hx-swap="beforeend"
+      {%- if card.confirm %} hx-confirm="{{ card.confirm }}" data-confirm-title="Start {{ card.strategy.name }}?" data-confirm-ok="Start"{% endif %}>
+    <input type="hidden" name="strategy_name" value="{{ card.strategy.name }}">
+    <button type="submit" class="btn-sm"{% if card.blocked %} disabled title="{{ card.blocked }}"{% endif %}>{{ label }}</button>
+</form>
+{%- endmacro %}

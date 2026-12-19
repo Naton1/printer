@@ -1,0 +1,191 @@
+{% extends "base.html" %}
+{% block title %}{{ session.strategy_name }} &mdash; Printer Dashboard{% endblock %}
+{% block chart_scripts %}{% include "_shared/chart_scripts.html" %}{% endblock %}
+{% block content %}
+
+<ul class="breadcrumb">
+    <li><a href="/">Sessions</a></li>
+    <li>{{ session.strategy_name }}</li>
+    <li>{{ session.id[:12] }}</li>
+</ul>
+
+<section hx-get="/partials/sessions/{{ session.id }}/header" hx-trigger="refresh from:body" hx-swap="morph:innerHTML">
+    {% include "_session/header.html" %}
+</section>
+
+<section class="chart-card">
+    {% from "_shared/macros.html" import chart_range_bar %}
+    <div class="chart-container" data-url="/api/equity/{{ session.id }}"{% if alpha_data %} data-benchmark="{{ alpha_data.benchmark_symbol }}"{% endif %}></div>
+    <div class="flex-between chart-footer">
+        <small class="chart-asof dim"></small>
+        {{ chart_range_bar("P&L range") }}
+    </div>
+</section>
+
+<section>
+    <details class="pnl-cal-details" open>
+        <summary>Daily P&amp;L</summary>
+        {# Open by default but streamed in after first paint — the calendar's
+           today cell costs a live broker fetch, so it must not block page
+           render. One remembered closed waits for its first opening, and
+           collapsing pauses its periodic refresh (see pnl_calendar). #}
+        <div hx-get="/partials/sessions/{{ session.id }}/calendar"
+             hx-trigger="load[this.closest('details').open] once, toggle[this.closest('details').open] from:closest details once"
+             hx-swap="innerHTML">
+            <p>Loading&hellip;</p>
+        </div>
+    </details>
+    <script>
+        // Open or closed is remembered per device; the default stays open.
+        (function (cal) {
+            try { if (localStorage.getItem('printer.pnlCalendarOpen') === '0') cal.open = false; } catch (e) {}
+            cal.addEventListener('toggle', function () {
+                try { localStorage.setItem('printer.pnlCalendarOpen', cal.open ? '1' : '0'); } catch (e) {}
+            });
+        })(document.currentScript.previousElementSibling);
+    </script>
+</section>
+
+<section>
+    <h3>Agent Output</h3>
+    {% set session_status = session.status.value %}
+    {% include "_session/output.html" %}
+</section>
+
+{# CSS-only tabs: Cycles | Orders | Positions | Notes | Risk #}
+<section class="tabs">
+    <input type="radio" name="session-tabs" id="tab-cycles" checked>
+    <input type="radio" name="session-tabs" id="tab-orders">
+    <input type="radio" name="session-tabs" id="tab-fills">
+    {% if show_settlements %}<input type="radio" name="session-tabs" id="tab-settlements">{% endif %}
+    <input type="radio" name="session-tabs" id="tab-trades">
+    <input type="radio" name="session-tabs" id="tab-positions">
+    <input type="radio" name="session-tabs" id="tab-notes">
+    <input type="radio" name="session-tabs" id="tab-messages">
+    <input type="radio" name="session-tabs" id="tab-feedback">
+    <input type="radio" name="session-tabs" id="tab-dreams">
+    <input type="radio" name="session-tabs" id="tab-memory">
+    <input type="radio" name="session-tabs" id="tab-risk">
+    <script>pickHashTab();</script>
+    {# Labels carry server-rendered counts; the lazy partials oob-swap them fresh on load #}
+    <div class="tab-bar">
+        <label for="tab-cycles">Cycles ({{ cycle_page_info.total }})</label>
+        <label for="tab-orders" id="orders-tab-label">Orders ({{ open_order_total }}/{{ order_total }})</label>
+        <label for="tab-fills" id="fills-tab-label">Fills ({{ fill_total }})</label>
+        {% if show_settlements %}<label for="tab-settlements" id="settlements-tab-label">Settlements ({{ settlement_total }})</label>{% endif %}
+        <label for="tab-trades" id="trades-tab-label">Trades ({{ trade_total }})</label>
+        <label for="tab-positions" id="positions-tab-label">Positions ({{ positions }}/{{ positions + closed_position_total }})</label>
+        <label for="tab-notes" id="notes-tab-label">Notes ({{ notes_total }})</label>
+        <label for="tab-messages" id="messages-tab-label">Messages ({{ operator_message_total }})</label>
+        <label for="tab-feedback" id="feedback-tab-label">Feedback ({{ feedback_total }})</label>
+        <label for="tab-dreams" id="dreams-tab-label">Dreams ({{ dream_total }})</label>
+        <label for="tab-memory" id="memory-tab-label">Memory ({{ memory_history_total }})</label>
+        <label for="tab-risk">Risk</label>
+    </div>
+
+    <div class="tab-panel" id="panel-cycles">
+        {% include "_session/cycles_table.html" %}
+    </div>
+
+    {# Lazy tabs: a Loading stub prefetches its partial a second after load, so
+       the visible content and chart go first (or at once if its tab is opened
+       sooner). A paginated table replaces its stub and carries its own triggers
+       (preserving pagination state). Every tab refreshes only while visible and
+       catches up on tab-shown. #}
+    <div class="tab-panel" id="panel-orders">
+        <div hx-get="/partials/sessions/{{ session.id }}/orders"
+             hx-trigger="load delay:1s once, tab-shown once" hx-swap="outerHTML">
+            <p>Loading&hellip;</p>
+        </div>
+    </div>
+
+    <div class="tab-panel" id="panel-fills">
+        <div hx-get="/partials/sessions/{{ session.id }}/fills"
+             hx-trigger="load delay:1s once, tab-shown once" hx-swap="outerHTML">
+            <p>Loading&hellip;</p>
+        </div>
+    </div>
+
+    {% if show_settlements %}
+    <div class="tab-panel" id="panel-settlements">
+        <div hx-get="/partials/sessions/{{ session.id }}/settlements"
+             hx-trigger="load delay:1s once, tab-shown once" hx-swap="outerHTML">
+            <p>Loading&hellip;</p>
+        </div>
+    </div>
+    {% endif %}
+
+    <div class="tab-panel" id="panel-trades">
+        <p class="action-cell">
+            <a class="outline secondary btn-sm" role="button" href="/sessions/{{ session.id }}/fills.csv" title="This session's fills, as CSV" download>Fills CSV</a>
+            <a class="outline secondary btn-sm" role="button" href="/sessions/{{ session.id }}/trades.csv" title="This session's closed round trips, as CSV" download>Trades CSV</a>
+        </p>
+        <div hx-get="/partials/sessions/{{ session.id }}/trades"
+             hx-trigger="load delay:1s once, refresh[tabVisible(this)] from:body, tab-shown"
+             hx-swap="morph:innerHTML">
+            <p>Loading&hellip;</p>
+        </div>
+    </div>
+
+    <div class="tab-panel" id="panel-positions">
+        {# Hits the live broker — loads the moment the tab is first selected
+           (tab-shown), never eagerly; refresh only while the tab is visible #}
+        <div hx-get="/partials/sessions/{{ session.id }}/positions"
+             hx-trigger="refresh[tabVisible(this)] from:body, tab-shown" hx-swap="morph:innerHTML">
+            <p>Loading&hellip;</p>
+        </div>
+    </div>
+
+    <div class="tab-panel" id="panel-notes">
+        <div hx-get="/partials/sessions/{{ session.id }}/notes"
+             hx-trigger="load delay:1s once, refresh[tabVisible(this)] from:body, tab-shown"
+             hx-swap="morph:innerHTML">
+            <p>Loading&hellip;</p>
+        </div>
+    </div>
+
+    <div class="tab-panel" id="panel-messages">
+        <div hx-get="/partials/sessions/{{ session.id }}/messages"
+             hx-trigger="load delay:1s once, tab-shown once" hx-swap="outerHTML">
+            <p>Loading&hellip;</p>
+        </div>
+    </div>
+
+    <div class="tab-panel" id="panel-feedback">
+        <div hx-get="/partials/sessions/{{ session.id }}/feedback"
+             hx-trigger="load delay:1s once, tab-shown once" hx-swap="outerHTML">
+            <p>Loading&hellip;</p>
+        </div>
+    </div>
+
+    <div class="tab-panel" id="panel-dreams">
+        <div hx-get="/partials/sessions/{{ session.id }}/dreams"
+             hx-trigger="load delay:1s once, tab-shown once" hx-swap="outerHTML">
+            <p>Loading&hellip;</p>
+        </div>
+        <div hx-get="/partials/sessions/{{ session.id }}/dream-screens"
+             hx-trigger="load delay:1s once, tab-shown once" hx-swap="outerHTML">
+            <p>Loading&hellip;</p>
+        </div>
+    </div>
+
+    <div class="tab-panel" id="panel-memory">
+        <div hx-get="/partials/sessions/{{ session.id }}/memory"
+             hx-trigger="load delay:1s once, tab-shown once" hx-swap="outerHTML">
+            <p>Loading&hellip;</p>
+        </div>
+    </div>
+
+    <div class="tab-panel" id="panel-risk">
+        {# Hits the live broker — loads the moment the tab is first selected
+           (tab-shown), never eagerly; refresh only while the tab is visible #}
+        <div hx-get="/partials/sessions/{{ session.id }}/risk"
+             hx-trigger="refresh[tabVisible(this)] from:body, tab-shown" hx-swap="morph:innerHTML">
+            <p>Loading&hellip;</p>
+        </div>
+    </div>
+</section>
+
+{% include "_shared/msg_dialog.html" %}
+
+{% endblock %}

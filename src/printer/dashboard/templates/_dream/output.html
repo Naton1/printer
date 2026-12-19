@@ -1,0 +1,32 @@
+{# Polls only while the dream runs: swapping in a finished render drops the trigger. #}
+<section class="tabs" id="dream-output"
+         {% if dream.status == 'running' %}
+         hx-get="/partials/dreams/{{ dream.id }}/output"
+         hx-trigger="refresh from:body" hx-swap="morph:outerHTML"
+         {% endif %}>
+    <input type="radio" name="dream-tabs" id="dtab-output" checked>
+    <input type="radio" name="dream-tabs" id="dtab-tools">
+    <input type="radio" name="dream-tabs" id="dtab-prompt">
+    <script>pickHashTab();</script>
+    <div class="tab-bar">
+        <label for="dtab-output">Agent Log</label>
+        <label for="dtab-tools">Tool Calls ({{ tool_calls | length }})</label>
+        <label for="dtab-prompt">Prompt</label>
+    </div>
+
+    <div class="tab-panel" id="dpanel-output">
+        {% if dream_output_html %}
+        <div class="agent-output">{{ dream_output_html | safe }}</div>
+        {% else %}
+        <p class="dim">No output captured.</p>
+        {% endif %}
+    </div>
+
+    <div class="tab-panel" id="dpanel-tools">
+        {% include "_shared/simple_tool_calls.html" %}
+    </div>
+
+    <div class="tab-panel" id="dpanel-prompt">
+        <pre class="agent-output">{{ prompt_text }}</pre>
+    </div>
+</section>

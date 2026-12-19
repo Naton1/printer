@@ -1,0 +1,73 @@
+{% extends "base.html" %}
+{% block title %}Run {{ run_short }} &mdash; Printer Dashboard{% endblock %}
+{% block content %}
+
+<ul class="breadcrumb">
+    <li><a href="/runs">Runs</a></li>
+    {% if session %}
+    <li><a href="/sessions/{{ session.id }}">{{ session.strategy_name }}</a></li>
+    {% endif %}
+    {% if run.cycle_id and run.cycle_id != run_id %}
+    <li><a href="/cycles/{{ run.cycle_id }}">Cycle {{ run.cycle_id[:8] }}</a></li>
+    {% endif %}
+    <li>{{ type_label }} &middot; {{ run_short }}</li>
+</ul>
+
+<section hx-get="/partials/runs/{{ run_id }}/header"
+         hx-trigger="refresh from:body" hx-swap="morph:innerHTML">
+    {% include "_runs/detail_header.html" %}
+</section>
+
+<section class="tabs">
+    <input type="radio" name="run-tabs" id="tab-run-output" checked>
+    <input type="radio" name="run-tabs" id="tab-run-tool-calls">
+    <input type="radio" name="run-tabs" id="tab-run-exposed-tools">
+    <input type="radio" name="run-tabs" id="tab-run-prompt">
+    <script>pickHashTab();</script>
+    <div class="tab-bar">
+        <label for="tab-run-output">Agent Log</label>
+        <label for="tab-run-tool-calls">Tool Calls ({{ tc_page_info.total }})</label>
+        <label for="tab-run-exposed-tools">Tools Exposed ({{ exposed_tools|length if exposed_tools is not none else "—" }})</label>
+        <label for="tab-run-prompt">Prompt</label>
+    </div>
+
+    <div class="tab-panel" id="panel-run-output">
+        {% if streaming %}
+        <div hx-ext="sse"
+             sse-connect="/sse/runs/{{ run_id }}/output?after=-1"
+             sse-close="done"
+             id="sse-output" hx-preserve>
+            <div class="agent-output streaming" sse-swap="output" hx-swap="beforeend"></div>
+        </div>
+        {% else %}
+        <div class="agent-output">{{ output_html|safe if output_html else "No output" }}</div>
+        {% endif %}
+    </div>
+
+    <div class="tab-panel" id="panel-run-tool-calls">
+        {% set tc_entity_id = run_id %}
+        {% set tc_url_prefix = "/partials/runs/" ~ run_id ~ "/tool-calls" %}
+        {% set tc_empty_label = "the agent calls" %}
+        {% include "_shared/tool_calls_table.html" %}
+    </div>
+
+    <div class="tab-panel" id="panel-run-exposed-tools">
+        {% if exposed_tools is none %}
+        <p class="muted">Not captured for this run.</p>
+        {% elif exposed_tools|length == 0 %}
+        <p class="muted">No MCP tools exposed (pure-reasoning role).</p>
+        {% else %}
+        <ul>
+            {% for name in exposed_tools %}
+            <li><code>{{ name }}</code></li>
+            {% endfor %}
+        </ul>
+        {% endif %}
+    </div>
+
+    <div class="tab-panel" id="panel-run-prompt">
+        <pre class="agent-output">{{ prompt_text }}</pre>
+    </div>
+</section>
+
+{% endblock %}

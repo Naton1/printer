@@ -1,0 +1,55 @@
+{# Tool catalog table — available MCP tools with usage metrics.
+   Outer div is the HTMX swap target (outerHTML pattern). #}
+<div hx-get="/partials/tools/catalog"
+     hx-trigger="refresh from:body"
+     hx-swap="morph:outerHTML">
+<p class="dim"><small>Calls, errors, avg duration, and last-used reflect the last {{ catalog_stats_window_days }} days.</small></p>
+<div class="table-wrap">
+<table class="striped tools-table">
+    <thead>
+        <tr>
+            <th>Tool</th>
+            <th>Description</th>
+            <th>Parameters</th>
+            <th class="num">Calls</th>
+            <th class="num">Errors</th>
+            <th class="num">Refused</th>
+            <th class="num">Avg Duration</th>
+            <th>Last Used</th>
+        </tr>
+    </thead>
+    <tbody>
+        {% for tool in tools %}
+        <tr>
+            <td>
+                <code>{{ tool.name }}</code>
+                {% if tool.tags %}<div class="tool-tags">{% for tag in tool.tags %}<span class="market-badge market-{{ tag }}">{{ tag }}</span>{% endfor %}</div>{% endif %}
+            </td>
+            <td><small>{{ tool.description }}</small></td>
+            <td>
+                {% if tool.params %}
+                <small>
+                    {% for p in tool.params %}
+                    <code>{{ p.name }}{% if p.required %}*{% endif %}</code>
+                    <span class="dim">({{ p.type }}{% if p.default is not none %}, default: {{ p.default }}{% endif %})</span>{% if not loop.last %}<br>{% endif %}
+                    {% endfor %}
+                </small>
+                <details>
+                    <summary><small class="dim">JSON schema</small></summary>
+                    <pre><code>{{ tool.schema | tojson(indent=2) }}</code></pre>
+                </details>
+                {% else %}
+                <span class="dim">none</span>
+                {% endif %}
+            </td>
+            <td class="num">{{ tool.call_count }}</td>
+            <td class="num"><span class="{{ tool.error_class }}">{{ tool.error_count }}</span></td>
+            <td class="num"><span class="dim">{{ tool.refused_count }}</span></td>
+            <td class="num">{{ tool.avg_duration }}</td>
+            <td><small class="dim">{{ tool.last_used }}</small></td>
+        </tr>
+        {% endfor %}
+    </tbody>
+</table>
+</div>
+</div>

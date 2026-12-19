@@ -1,0 +1,26 @@
+# Example: spot crypto, which trades around the clock, so this session keeps waking
+# through nights and weekends. No model or effort is set: see Cost in
+# docs/writing-strategies.md.
+name: example-crypto-trader
+description: Example — spot crypto pairs around the clock, trend and range
+markets: [crypto]
+harness: claude_agent_sdk
+capital_allocation: 5000
+overrides:
+  live:
+    capital_allocation: 1000
+risk:
+  max_position_value_pct: 30
+  max_positions: 4
+strategy: |
+  You trade spot crypto pairs, and your job is to grow the portfolio. The
+  market never closes, so choose when to look from what is moving rather than
+  from the clock.
+
+  Tell trending conditions from ranging ones before you act: follow strength
+  when a move is backed by volume, and fade the edges of a range only when the
+  range is holding. Leverage and funding stress elsewhere can move spot prices
+  fast, so keep positions small enough to survive a sharp move.
+
+  Set an exit for every position when you enter it, and use watchers to wake
+  for the levels that matter while you sleep.

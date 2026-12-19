@@ -1,0 +1,49 @@
+{% extends "base.html" %}
+{% block title %}Check #{{ check.check_number }} &mdash; Printer Dashboard{% endblock %}
+{% block content %}
+
+<ul class="breadcrumb">
+    <li><a href="/">Sessions</a></li>
+    {% if session %}
+    <li><a href="/sessions/{{ session.id }}">{{ session.strategy_name }}</a></li>
+    {% endif %}
+    {% if cycle %}
+    <li><a href="/cycles/{{ cycle.id }}">Cycle{% if cycle_num %} #{{ cycle_num }}{% else %} {{ cycle.id[:12] }}{% endif %}</a></li>
+    {% endif %}
+    {% if watcher %}
+    <li><a href="/watchers/{{ watcher.id }}">Watcher</a></li>
+    {% endif %}
+    <li>Check #{{ check.check_number }}</li>
+</ul>
+
+<section hx-get="/partials/watcher-checks/{{ check.id }}/header"
+         hx-trigger="refresh from:body" hx-swap="morph:innerHTML">
+    {% include "_watcher_check/header.html" %}
+</section>
+
+{# CSS-only tabs: Agent Log | Tool Calls | Prompt #}
+<section class="tabs">
+    <input type="radio" name="check-tabs" id="tab-check-output" checked>
+    <input type="radio" name="check-tabs" id="tab-check-tool-calls">
+    <input type="radio" name="check-tabs" id="tab-check-prompt">
+    <script>pickHashTab();</script>
+    <div class="tab-bar">
+        <label for="tab-check-output">Agent Log</label>
+        <label for="tab-check-tool-calls">Tool Calls ({{ tc_total }})</label>
+        <label for="tab-check-prompt">Prompt</label>
+    </div>
+
+    <div class="tab-panel" id="panel-check-output">
+        {% include "_watcher_check/output.html" %}
+    </div>
+
+    <div class="tab-panel" id="panel-check-tool-calls">
+        {% include "_watcher_check/tool_calls.html" %}
+    </div>
+
+    <div class="tab-panel" id="panel-check-prompt">
+        <pre class="agent-output">{{ prompt_text }}</pre>
+    </div>
+</section>
+
+{% endblock %}

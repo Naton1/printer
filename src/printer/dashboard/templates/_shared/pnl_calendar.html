@@ -1,0 +1,59 @@
+{# Day-by-day P&L calendar. Context: `cal` from build_calendar_context().
+   Self-contained: month nav swaps this element in place, keeping the viewed month
+   and switcher selection. Only the current month joins the 30s body refresh —
+   past months are immutable — and only while visible: the trigger filter skips
+   refreshes inside a re-collapsed <details> (the today cell costs a broker
+   fetch); `!this.closest(...)` keeps the portfolio page's non-details usage working
+   (htmx reads a bare `null` as an event property, so no `=== null`). #}
+<div class="pnl-calendar"{% if cal.is_current_month %} hx-get="{{ cal.refresh_url }}"
+     hx-trigger="refresh[!this.closest('details') || this.closest('details').open] from:body"
+     hx-target="this" hx-swap="morph:outerHTML"{% endif %}>
+    {% if cal.switcher %}
+    <div class="pnl-cal-switcher chart-range" role="group" aria-label="Scope">
+        {% for opt in cal.switcher %}
+        <button type="button" class="range-btn{% if opt.active %} active{% endif %}"
+                hx-get="{{ opt.url }}" hx-target="closest .pnl-calendar" hx-swap="outerHTML">{{ opt.label }}</button>
+        {% endfor %}
+    </div>
+    {% endif %}
+    <div class="pnl-cal-header">
+        <div class="pnl-cal-nav chart-range" role="group" aria-label="Month">
+            {% if cal.prev_url %}
+            <button type="button" class="range-btn" hx-get="{{ cal.prev_url }}"
+                    hx-target="closest .pnl-calendar" hx-swap="outerHTML" aria-label="Previous month">&lsaquo;</button>
+            {% else %}
+            <button type="button" class="range-btn" disabled aria-label="Previous month">&lsaquo;</button>
+            {% endif %}
+            <strong class="pnl-cal-month">{{ cal.month_label }}</strong>
+            {% if cal.next_url %}
+            <button type="button" class="range-btn" hx-get="{{ cal.next_url }}"
+                    hx-target="closest .pnl-calendar" hx-swap="outerHTML" aria-label="Next month">&rsaquo;</button>
+            {% else %}
+            <button type="button" class="range-btn" disabled aria-label="Next month">&rsaquo;</button>
+            {% endif %}
+        </div>
+        {% if cal.month_total %}
+        <span class="pnl-cal-total {{ cal.month_total.css_class }}">{{ cal.month_total.value }}</span>
+        {% endif %}
+    </div>
+    <div class="pnl-cal-grid">
+        {% for d in ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"] %}<div class="cal-dow">{{ d }}</div>{% endfor %}
+        <div class="cal-dow cal-week-col">Wk</div>
+        {% for week in cal.weeks %}
+        {% for cell in week.days %}
+        <div class="cal-day{% if not cell.in_month %} cal-out{% endif %}{% if cell.is_today %} cal-today{% endif %}{% if cell.pnl %} {{ cell.pnl.css_class }}{% endif %}{% if cell.strong %} cal-strong{% endif %}"
+             {% if cell.intensity_pct %}style="--pnl-a: {{ cell.intensity_pct }}%"{% endif %}>
+            {% if cell.in_month %}
+            <span class="cal-date">{{ cell.day_num }}</span>
+            {% if cell.pnl %}
+            <span class="cal-pnl cal-pnl-full">{{ cell.pnl.value }}</span>
+            <span class="cal-pnl cal-pnl-compact">{{ cell.pnl_compact }}</span>
+            {% endif %}
+            {% endif %}
+        </div>
+        {% endfor %}
+        <div class="cal-week-total cal-week-col{% if week.total %} {{ week.total.css_class }}{% endif %}">{% if week.total %}{{ week.total.value }}{% endif %}</div>
+        {% endfor %}
+    </div>
+    {% if not cal.month_total %}<p class="pnl-cal-empty dim">No P&amp;L recorded this month.</p>{% endif %}
+</div>

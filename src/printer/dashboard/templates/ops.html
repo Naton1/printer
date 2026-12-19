@@ -1,0 +1,43 @@
+{% extends "base.html" %}
+{% block title %}Ops &mdash; Printer Dashboard{% endblock %}
+{% block content %}
+
+<hgroup>
+    <h1>Ops</h1>
+    <p>Accounts, findings, agent feedback and monitor runs across every session</p>
+</hgroup>
+
+{% include "_ops/accounts.html" %}
+
+<section id="findings">
+    <div class="section-header">
+        <hgroup>
+            <h3>Findings</h3>
+            <p>From the ops monitor{% if ops_monitor_enabled %}, every {{ (interval_hours * 3600) | int | duration }}{% endif %}
+                {%- if next_run_label %}
+                &middot; <span class="{% if next_run_degraded %}negative{% else %}dim{% endif %}">{{ next_run_label }}</span>
+                {%- endif %}
+            </p>
+        </hgroup>
+        <button class="outline btn-sm"
+                hx-post="/api/ops/trigger-run"
+                hx-target="#toast-area"
+                hx-swap="beforeend">Run Now</button>
+    </div>
+    {% include "_ops/findings.html" %}
+</section>
+
+<section id="feedback">
+    <hgroup>
+        <h3>Agent feedback</h3>
+        <p>Issues, missing capabilities and suggestions stay open until resolved or dismissed</p>
+    </hgroup>
+    {% include "_ops/feedback.html" %}
+</section>
+
+<section id="monitor-runs">
+    <h3>Monitor runs</h3>
+    {% include "_ops/runs.html" %}
+</section>
+
+{% endblock %}

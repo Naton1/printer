@@ -1,0 +1,69 @@
+{% extends "base.html" %}
+{% block title %}Dream Screen &mdash; Printer Dashboard{% endblock %}
+{% block content %}
+{% from "_shared/macros.html" import status_badge %}
+
+<ul class="breadcrumb">
+    <li><a href="/">Sessions</a></li>
+    {% if session %}
+    <li><a href="/sessions/{{ session.id }}">{{ session.strategy_name }}</a></li>
+    {% endif %}
+    <li>Dream Screen</li>
+</ul>
+
+<hgroup>
+    <h1>
+        Dream Screen
+        <span class="dim">&mdash;</span>
+        {{ status_badge('approved' if entry.approved else 'denied') }}
+        {% if duration %}<span class="dim">&mdash; {{ duration }}</span>{% endif %}
+    </h1>
+</hgroup>
+
+<div class="summary-bar">
+    <article data-tooltip="Screen decision">
+        <strong>Decision</strong><br>
+        {% if entry.approved %}Approved{% else %}Denied{% endif %}
+    </article>
+    <article data-tooltip="Screen execution time">
+        <strong>Duration</strong><br>
+        {{ duration }}
+    </article>
+</div>
+
+{% if entry.reason %}
+<section>
+    <h3>Reason</h3>
+    <p>{{ entry.reason }}</p>
+</section>
+{% endif %}
+
+<section class="tabs">
+    <input type="radio" name="ds-tabs" id="dstab-output" checked>
+    <input type="radio" name="ds-tabs" id="dstab-tools">
+    <input type="radio" name="ds-tabs" id="dstab-prompt">
+    <script>pickHashTab();</script>
+    <div class="tab-bar">
+        <label for="dstab-output">Agent Log</label>
+        <label for="dstab-tools">Tool Calls ({{ tool_calls | length }})</label>
+        <label for="dstab-prompt">Prompt</label>
+    </div>
+
+    <div class="tab-panel" id="dspanel-output">
+        {% if output_html %}
+        <div class="agent-output">{{ output_html | safe }}</div>
+        {% else %}
+        <p class="dim">No output captured.</p>
+        {% endif %}
+    </div>
+
+    <div class="tab-panel" id="dspanel-tools">
+        {% include "_shared/simple_tool_calls.html" %}
+    </div>
+
+    <div class="tab-panel" id="dspanel-prompt">
+        <pre class="agent-output">{{ prompt_text }}</pre>
+    </div>
+</section>
+
+{% endblock %}

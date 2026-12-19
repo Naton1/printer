@@ -1,0 +1,298 @@
+{% extends "base.html" %}
+{% block title %}Sessions &mdash; Printer Dashboard{% endblock %}
+{% block chart_scripts %}{% include "_shared/chart_scripts.html" %}{% endblock %}
+{% block content %}
+{% from "_shared/macros.html" import chart_range_bar, start_form %}
+
+{% include "_shared/attention.html" %}
+
+<section class="summary-bar"
+         hx-get="/partials/summary-bar" hx-trigger="refresh from:body" hx-swap="morph:innerHTML">
+    {% include "_shared/summary_tiles.html" %}
+</section>
+
+{% if mode != "demo" %}{# The demo starts nothing, and lists no strategy #}
+<dialog id="strategy-dialog">
+    <article>
+        <header>
+            <button aria-label="Close" rel="prev" onclick="document.getElementById('strategy-dialog').close()"></button>
+            <h3>Start a Strategy</h3>
+        </header>
+        <input type="search" id="strategy-search" class="strategy-search"
+               placeholder="Search strategies..." autocomplete="off">
+        <div class="strategy-filters">
+            {% set ns = namespace(stocks=0, prediction=0, crypto=0, total=0) %}
+            {% for card in start_cards if not card.strategy.test %}{% set s = card.strategy %}
+                {% set ns.total = ns.total + 1 %}
+                {% if 'stocks' in s.markets %}{% set ns.stocks = ns.stocks + 1 %}{% endif %}
+                {% if 'prediction' in s.markets %}{% set ns.prediction = ns.prediction + 1 %}{% endif %}
+                {% if 'crypto' in s.markets %}{% set ns.crypto = ns.crypto + 1 %}{% endif %}
+            {% endfor %}
+            <button class="filter-chip active" data-filter="all">
+                All <span class="chip-count">{{ ns.total }}</span>
+            </button>
+            <button class="filter-chip" data-filter="stocks">
+                Stocks <span class="chip-count">{{ ns.stocks }}</span>
+            </button>
+            <button class="filter-chip" data-filter="prediction">
+                Prediction <span class="chip-count">{{ ns.prediction }}</span>
+            </button>
+            <button class="filter-chip" data-filter="crypto">
+                Crypto <span class="chip-count">{{ ns.crypto }}</span>
+            </button>
+            <label class="test-toggle">
+                <input type="checkbox" id="show-test-strategies">
+                Show test
+            </label>
+        </div>
+        <div class="strategy-list">
+            {% for card in start_cards %}{% set s = card.strategy %}
+            <div class="strategy-card"
+                 data-name="{{ s.name|lower }}"
+                 data-desc="{{ (s.description or '')|lower }}"
+                 data-market="{{ s.markets|join(',') }}"
+                 data-test="{{ s.test|lower }}">
+                <div class="strategy-card-body">
+                    <strong>{{ s.name }}</strong>
+                    {% if s.description %}
+                    <p>{{ s.description }}</p>
+                    {% endif %}
+                    <p class="strategy-facts">{{ card.facts }}</p>
+                    {% for note in (card.blocked, card.warning, card.roles) if note %}
+                    <p class="strategy-warning">{{ note }}</p>
+                    {% endfor %}
+                    <small class="dim">
+                        {% for m in s.markets %}<span class="market-badge market-{{ m }}">{{ m }}</span> {% endfor %}
+                        {% if s.test %}<span class="market-badge test-badge">test</span>{% endif %}
+                        {{ s.harness }} &middot; {{ s.model }}
+                    </small>
+                </div>
+                <div class="strategy-card-actions">
+                    <button type="button" class="btn-sm outline secondary btn-view-strategy"
+                            onclick="viewStrategy('{{ s.name }}')">View</button>
+                    {{ start_form(card) }}
+                </div>
+            </div>
+            {% else %}
+            <p class="dim">No strategies found. Add YAML files to <code>strategies/</code>.</p>
+            {% endfor %}
+            <p class="strategy-empty dim" style="display:none">No matching strategies</p>
+        </div>
+        {% if skipped_strategies %}{% set n = skipped_strategies|length %}
+        <details class="strategy-skipped">
+            <summary>{{ n }} strategy file{{ "s" if n != 1 }} didn't load</summary>
+            <ul>
+                {% for s in skipped_strategies %}
+                <li><code>{{ s.file }}</code>: {{ s.reason }}</li>
+                {% endfor %}
+            </ul>
+        </details>
+        {% endif %}
+    </article>
+</dialog>
+
+<dialog id="strategy-view-dialog">
+    <article>
+        <header>
+            <button aria-label="Close" rel="prev" onclick="document.getElementById('strategy-view-dialog').close()"></button>
+            <h3 id="strategy-view-title"></h3>
+        </header>
+        <pre class="strategy-yaml"><code id="strategy-view-content"></code></pre>
+    </article>
+</dialog>
+{% endif %}
+
+{% include "_shared/msg_dialog.html" %}
+
+{% if mode != "demo" %}
+<script>
+(function() {
+    window.viewStrategy = function(name) {
+        fetch('/api/ctl/strategies/' + encodeURIComponent(name))
+            .then(function(r) {
+                if (!r.ok) throw new Error('Failed to load strategy');
+                return r.json();
+            })
+            .then(function(data) {
+                document.getElementById('strategy-view-title').textContent = data.name;
+                document.getElementById('strategy-view-content').textContent = data.content;
+                document.getElementById('strategy-view-dialog').showModal();
+            })
+            .catch(function() {
+                document.getElementById('strategy-view-title').textContent = name;
+                document.getElementById('strategy-view-content').textContent = 'Failed to load strategy.';
+                document.getElementById('strategy-view-dialog').showModal();
+            });
+    };
+    var dlg = document.getElementById('strategy-dialog');
+    var input = document.getElementById('strategy-search');
+    var hlIdx = -1;
+    var activeMarket = 'all';
+    var showTest = false;
+    var testCb = document.getElementById('show-test-strategies');
+
+    function visibleCards() {
+        return Array.from(dlg.querySelectorAll('.strategy-card:not(.hidden)'));
+    }
+
+    function setHighlight(idx) {
+        var cards = visibleCards();
+        cards.forEach(function(c) { c.classList.remove('highlighted'); });
+        hlIdx = idx;
+        if (idx >= 0 && idx < cards.length) {
+            cards[idx].classList.add('highlighted');
+            cards[idx].scrollIntoView({ block: 'nearest' });
+        }
+    }
+
+    function filterCards() {
+        var q = input.value.toLowerCase();
+        var cards = dlg.querySelectorAll('.strategy-card');
+        var anyVisible = false;
+        var counts = { all: 0 };
+        cards.forEach(function(c) {
+            var textMatch = !q || c.dataset.name.includes(q) || c.dataset.desc.includes(q);
+            var marketMatch = activeMarket === 'all' || c.dataset.market.split(',').indexOf(activeMarket) !== -1;
+            var testMatch = showTest || c.dataset.test !== 'true';
+            var match = textMatch && marketMatch && testMatch;
+            c.classList.toggle('hidden', !match);
+            if (match) anyVisible = true;
+            /* Count per-market (ignore market filter so chips show potential counts) */
+            if (textMatch && testMatch) {
+                counts.all++;
+                c.dataset.market.split(',').forEach(function(b) {
+                    counts[b] = (counts[b] || 0) + 1;
+                });
+            }
+        });
+        dlg.querySelectorAll('.filter-chip').forEach(function(chip) {
+            var f = chip.dataset.filter;
+            chip.querySelector('.chip-count').textContent = counts[f] || 0;
+        });
+        dlg.querySelector('.strategy-empty').style.display = anyVisible ? 'none' : '';
+        setHighlight(-1);
+    }
+
+    input.addEventListener('input', filterCards);
+
+    testCb.addEventListener('change', function() {
+        showTest = testCb.checked;
+        filterCards();
+    });
+
+    dlg.querySelectorAll('.filter-chip').forEach(function(chip) {
+        chip.addEventListener('click', function(e) {
+            e.stopPropagation();
+            dlg.querySelector('.filter-chip.active').classList.remove('active');
+            chip.classList.add('active');
+            activeMarket = chip.dataset.filter;
+            filterCards();
+            input.focus();
+        });
+    });
+
+    input.addEventListener('keydown', function(e) {
+        var cards = visibleCards();
+        if (e.key === 'ArrowDown') {
+            e.preventDefault();
+            setHighlight(Math.min(hlIdx + 1, cards.length - 1));
+        } else if (e.key === 'ArrowUp') {
+            e.preventDefault();
+            setHighlight(Math.max(hlIdx - 1, 0));
+        } else if (e.key === 'Enter') {
+            // Only a card the arrow keys picked: Enter alone must not start the first one.
+            e.preventDefault();
+            var target = hlIdx >= 0 && hlIdx < cards.length ? cards[hlIdx] : null;
+            var start = target && target.querySelector('form button[type="submit"]');
+            if (start && !start.disabled) start.form.requestSubmit();
+        }
+    });
+
+    dlg.addEventListener('click', function(e) {
+        if (e.target === dlg) dlg.close();
+    });
+
+    function resetFilters() {
+        input.value = '';
+        activeMarket = 'all';
+        showTest = false;
+        testCb.checked = false;
+        dlg.querySelectorAll('.filter-chip').forEach(function(c) { c.classList.remove('active'); });
+        dlg.querySelector('.filter-chip[data-filter="all"]').classList.add('active');
+        filterCards();
+    }
+
+    dlg.addEventListener('close', resetFilters);
+
+    /* Focus search input when dialog opens */
+    new MutationObserver(function() {
+        if (dlg.open) { resetFilters(); input.focus(); }
+    }).observe(dlg, { attributes: true, attributeFilter: ['open'] });
+})();
+</script>
+{% endif %}
+
+{% if mode != "demo" and (setup.missing or not has_sessions) %}{% include "_shared/setup_card.html" %}{% endif %}
+
+{% if has_sessions %}
+<div id="compare-bar" class="visible">
+    <section class="chart-card">
+        <div id="compare-chart" class="chart-container"></div>
+        <div class="flex-between chart-footer">
+            <div class="chart-captions">
+                <small class="chart-asof dim"></small>
+                <small class="dim compare-hint">Tick sessions in the table to compare them; untick them all for the portfolio.</small>
+            </div>
+            {{ chart_range_bar("Range") }}
+        </div>
+    </section>
+</div>
+{% else %}
+<script>
+    // The setup card and the missing chart are drawn for an instance with no
+    // sessions: once one starts, redraw the page around it, carrying its toast over.
+    document.body.addEventListener('htmx:afterRequest', function(e) {
+        if (e.detail.successful && e.detail.elt.matches('form[hx-post="/api/strategies/start"]')) {
+            var html = new DOMParser().parseFromString(e.detail.xhr.responseText, 'text/html');
+            var toast = html.querySelector('.toast');
+            if (toast) sessionStorage.setItem('printer-toast', toast.textContent);
+            location.reload();
+        }
+    });
+</script>
+{% endif %}
+
+<section id="sessions">
+    <div class="section-header">
+        <h1>Sessions</h1>
+        <div class="action-cell">
+            {% if mode != "demo" %}<button class="outline primary btn-sm" onclick="document.getElementById('strategy-dialog').showModal()">Start Strategy</button>{% endif %}
+            <div class="action-menu">
+                <button class="outline secondary btn-sm" aria-haspopup="true" aria-expanded="false"
+                        aria-label="More session actions" onclick="toggleMenu(this)">&#8942;</button>
+                <div class="action-menu-items" role="menu">
+                    <button role="menuitem" class="negative"
+                            hx-post="/api/sessions/stop-all"
+                            hx-target="#toast-area"
+                            hx-swap="beforeend"
+                            hx-confirm="Each running session finishes its current cycle and stays resumable."
+                            data-confirm-title="Stop all sessions?" data-confirm-ok="Stop All">Stop All</button>
+                    <button role="menuitem" class="negative"
+                            hx-post="/api/sessions/force-stop-all"
+                            hx-target="#toast-area"
+                            hx-swap="beforeend"
+                            hx-confirm="It interrupts every running cycle."
+                            data-confirm-title="Force stop all sessions?" data-confirm-ok="Force Stop All">Force Stop All</button>
+                </div>
+            </div>
+        </div>
+    </div>
+    {% include "_shared/sessions_active.html" %}
+    {# Hidden by CSS while it holds none; its table refreshes itself and the count. #}
+    <details id="stopped-sessions" class="section-fold group-fold">
+        <summary><h2 class="group-title">Stopped <span id="stopped-count" class="dim">{{ page_info.total }}</span></h2></summary>
+        {% include "_shared/sessions_table.html" %}
+    </details>
+</section>
+
+{% endblock %}

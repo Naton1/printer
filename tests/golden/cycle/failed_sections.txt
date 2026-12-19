@@ -1,0 +1,45 @@
+## Session Context
+Cycle started: Tuesday, 2026-09-22 15:30 UTC | Cycle: 58 | Session duration: 2w 2d
+
+## Previous Cycle Attempt
+Your last 2 attempts stopped before they produced a report; the latest started 14:40 UTC and ran out of time. Their orders and notes are in the state below; files they wrote are in your workspace.
+
+## While You Were Away
+(unavailable this cycle — fetch with tools if needed)
+
+## Broad Market (snapshot — use tools for live data)
+(unavailable this cycle — fetch with tools if needed)
+
+## Macro Backdrop (hints — not the full picture)
+(unavailable this cycle — fetch with tools if needed)
+
+## Some Upcoming Catalysts
+(unavailable this cycle — fetch with tools if needed)
+
+## Account
+Equity: $10,138.00 | Buying Power: $4,150.00 | Invested (cost basis): $5,850.00 | P&L: $+138.00 (realized $+0.00) | Capital Allocation: $10,000.00 | Equity and P&L value 1 position with no quote at cost
+
+## Portfolio State (snapshot — use tools for live data)
+**Positions:**
+- NVDA: 20 shares @ $172.50 (now $179.40) | P&L: $+138.00 (+4.00%) | held 6d 0h
+- AMD: 15 shares @ $160.00 (no quote) | held 6d 0h
+**Open Orders:**
+No open orders.
+
+## Session Order Journal
+No orders this session.
+
+## Your Notes
+_(2 notes · 134 of 40,000 chars.)_
+
+### thesis (2d 0h ago)
+<note>
+Core AI book: NVDA, MSFT, AVGO. Add on pullbacks to the 20-day.
+</note>
+
+---
+
+### plan (20h 0m ago)
+<note>
+Build to 70% invested over four weekly tranches; next tranche Thursday.
+</note>

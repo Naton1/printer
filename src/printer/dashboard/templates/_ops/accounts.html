@@ -1,0 +1,19 @@
+{% if providers %}
+<section id="accounts"
+         hx-get="/partials/ops/accounts"
+         hx-trigger="refresh from:body"
+         hx-swap="morph:outerHTML">
+{% for p in providers %}
+<h3>{{ p.title }}</h3>
+<ul class="account-rows">
+    {% for a in p.accounts %}
+    <li class="account-row">
+        <span class="account-label">{{ a.label }}</span>
+        <span class="account-state status-dot {{ a.state_class }}">{{ a.state_label }}</span>
+        <span class="account-detail">{{ a.detail }}{% if a.manage_url %} · <a href="{{ a.manage_url }}" target="_blank" rel="noopener">Manage usage</a>{% endif %}{% if a.state == "refused" and a.refusal_error %}<span class="account-error dim">{{ a.refusal_error }}</span>{% endif %}</span>
+    </li>
+    {% endfor %}
+</ul>
+{% endfor %}
+</section>
+{% endif %}

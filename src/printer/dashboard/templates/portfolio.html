@@ -1,0 +1,26 @@
+{% extends "base.html" %}
+{% block title %}Portfolio &mdash; Printer Dashboard{% endblock %}
+{% block content %}
+
+<ul class="breadcrumb">
+    <li><a href="/">Sessions</a></li>
+    <li>Portfolio</li>
+</ul>
+
+<section>
+    <div class="section-header">
+        <h1>Portfolio</h1>
+    </div>
+    {% include "_portfolio/summary.html" %}
+</section>
+
+<section>
+    <h3>Daily P&amp;L</h3>
+    {% include "_shared/pnl_calendar.html" %}
+</section>
+
+<section>
+    {% include "_portfolio/positions.html" %}
+</section>
+
+{% endblock %}

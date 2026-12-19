@@ -1,0 +1,19 @@
+{% from "_shared/macros.html" import queue_toolbar %}
+{% set hx_url = "/partials/ops/findings?per_page=" ~ findings_page_info.per_page ~ "&show=" ~ findings_show %}
+<div class="paginated-table"
+     hx-get="{{ hx_url }}&amp;page={{ findings_page_info.page }}"
+     hx-trigger="refresh from:body"
+     hx-swap="morph:outerHTML">
+    {{ queue_toolbar("/partials/ops/findings", findings_page_info.per_page, findings_show, open_count, "Finding filter") }}
+    {% if findings %}
+    {% for f in findings %}
+    {% include "_ops/finding_card.html" %}
+    {% endfor %}
+    {% set page_info = findings_page_info %}
+    {% include "_shared/pagination.html" %}
+    {% else %}
+    <div class="empty-state">
+        <p>{% if findings_show != 'all' %}No open findings{% else %}No findings yet{% endif %}</p>
+    </div>
+    {% endif %}
+</div>

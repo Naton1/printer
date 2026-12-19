@@ -1,0 +1,28 @@
+{# Simple tool calls table for sleep agent detail pages (dream, screen, light dream).
+   Expects: tool_calls (list of ToolCallRecord). #}
+{% if tool_calls %}
+<div class="table-wrap">
+<table>
+    <thead>
+        <tr>
+            <th>Tool</th>
+            <th>Args</th>
+            <th>Duration</th>
+            <th>Error</th>
+        </tr>
+    </thead>
+    <tbody>
+        {% for tc in tool_calls %}
+        <tr>
+            <td><code>{{ tc.tool_name }}</code></td>
+            <td><small>{{ tc.args_json[:200] }}{% if tc.args_json|length > 200 %}&hellip;{% endif %}</small></td>
+            <td>{{ "%.1f" | format(tc.duration_ms / 1000) }}s</td>
+            <td>{% if tc.error %}<span class="negative">{{ tc.error[:100] }}</span>{% else %}<span class="dim">&mdash;</span>{% endif %}</td>
+        </tr>
+        {% endfor %}
+    </tbody>
+</table>
+</div>
+{% else %}
+<p class="dim">No tool calls recorded.</p>
+{% endif %}

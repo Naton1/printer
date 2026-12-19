@@ -1,0 +1,114 @@
+{
+  "$defs": {
+    "OpsFinding": {
+      "additionalProperties": false,
+      "description": "Single finding from the ops analysis.",
+      "properties": {
+        "category": {
+          "enum": [
+            "agent_behavior",
+            "system_health",
+            "tool_usage",
+            "risk_pattern",
+            "trading_anomaly",
+            "configuration",
+            "missed_opportunity"
+          ],
+          "title": "Category",
+          "type": "string"
+        },
+        "evidence": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Supporting details \u2014 log excerpts, cycle IDs, SQL results, timestamps",
+          "title": "Evidence"
+        },
+        "finding": {
+          "description": "What was observed \u2014 specific and actionable",
+          "title": "Finding",
+          "type": "string"
+        },
+        "recommendation": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "What to do about it",
+          "title": "Recommendation"
+        },
+        "session_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Session Id"
+        },
+        "severity": {
+          "enum": [
+            "critical",
+            "warning"
+          ],
+          "title": "Severity",
+          "type": "string"
+        },
+        "strategy_name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Strategy Name"
+        }
+      },
+      "required": [
+        "severity",
+        "category",
+        "finding"
+      ],
+      "title": "OpsFinding",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "Structured output from the ops analysis agent.",
+  "properties": {
+    "assessment": {
+      "description": "Overall system health summary",
+      "title": "Assessment",
+      "type": "string"
+    },
+    "findings": {
+      "items": {
+        "$ref": "#/$defs/OpsFinding"
+      },
+      "title": "Findings",
+      "type": "array"
+    }
+  },
+  "required": [
+    "assessment"
+  ],
+  "title": "OpsReport",
+  "type": "object"
+}
