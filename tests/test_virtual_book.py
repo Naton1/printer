@@ -1107,7 +1107,8 @@ class TestReconcilePendingOrders:
         self, vbook: VirtualBook, tracking_store: TrackingStore
     ) -> None:
         """A notional buy's synthetic qty can sit below its true fill: the order
-        stays working while the broker says so, and its last fill still books."""
+        stays working while the broker says so, its last fill still books, and once
+        filled its qty is what filled."""
         await vbook.record_order(
             "ord-n",
             "ptr-test-n",
@@ -1132,7 +1133,7 @@ class TestReconcilePendingOrders:
         pos = await vbook.get_position("sess-1", "AAPL")
         assert pos is not None and pos.qty == Decimal("10.01")
         row = await tracking_store.get_session_order("ord-n")
-        assert row is not None and row.status == "filled"
+        assert row is not None and (row.status, row.qty) == ("filled", Decimal("10.01"))
 
     async def test_kalshi_partial_fill_keeps_resting_and_full_fill_never_reads_filled(
         self, vbook: VirtualBook, tracking_store: TrackingStore
@@ -1165,6 +1166,31 @@ class TestReconcilePendingOrders:
             "SELECT DISTINCT status FROM order_versions WHERE order_id = 'k1'"
         )
         assert [r[0] for r in await cursor.fetchall()] == ["resting"]
+
+    @pytest.mark.parametrize(("symbol", "working"), [("AAPL", "new"), ("KX-A:yes", "resting")])
+    async def test_partly_filled_then_canceled_keeps_its_qty(
+        self, vbook: VirtualBook, tracking_store: TrackingStore, symbol: str, working: str
+    ) -> None:
+        """Only an order the broker reports filled takes its filled quantity as its qty."""
+        await vbook.record_order(
+            "o1",
+            "ptr-test-o",
+            "sess-1",
+            "strat1",
+            symbol,
+            OrderSide.BUY,
+            Decimal("10"),
+            order_type="limit",
+            limit_price=Decimal("0.40"),
+            status=working,
+        )
+        for status in (working, "canceled"):
+            report = _reconcilable(status, Decimal("4"), Decimal("0.40"))
+            await vbook.reconcile_pending_orders(AsyncMock(return_value=report))
+
+        row = await tracking_store.get_session_order("o1")
+        assert row is not None
+        assert (row.qty, row.filled_qty, row.status) == (Decimal("10"), Decimal("4"), "canceled")
 
 
 async def _replace(
