@@ -2,7 +2,7 @@
 
 Printer runs LLM agents that trade stocks, options, and crypto through Alpaca and prediction markets through Kalshi. A strategy is a trading mandate written in plain language. It runs as a long-lived session in which an agent researches markets, places orders through risk-checked tools, and decides when to wake up next.
 
-The name is a joke, not a promise. Printer runs strategies. It isn't a strategy itself. It resumes sessions after crashes and restarts, enforces risk limits in code instead of relying on the model, and keeps a separate book for each session on a shared broker account. The agent can set a watcher on a cheaper model to poll while the agent sleeps. Printer records every cycle, agent tool call, and order.
+The name is a joke, not a promise. Printer runs strategies. It isn't a strategy itself. It enforces risk limits in code instead of relying on the model and keeps a separate book for each session on a shared broker account. The agent can set a watcher on a cheaper model to poll while the agent sleeps. Printer records every cycle, agent tool call, and order.
 
 ![22 seconds of the demo dashboard. Three sessions sleep between cycles. In one of the stock trader's cycles, the agent checks economic data, then its portfolio. It asks to buy 5 HD. The risk manager refuses because the order exceeds the session's position limit. The agent buys 4. It reports and chooses when to wake next. While it sleeps, the session page shows its watcher and its long-term memory.](docs/images/printer-demo.gif)
 

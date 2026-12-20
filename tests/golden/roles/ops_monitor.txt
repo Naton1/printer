@@ -206,7 +206,7 @@ Available harnesses:
 - `claude_agent_sdk`: Anthropic's Claude Agent SDK (bundles its own runtime)
 - `codex`: OpenAI's Codex CLI
 - `custom_openai`: Printer's own agent loop on OpenAI's Responses API (or any endpoint that implements it), signed with a ChatGPT plan sign-in or an API key (`CUSTOM_OPENAI__AUTH_MODE`). The sign-in lives in the server process, renewed there and shared by every run; a plan usage limit pauses every GPT request for 5 minutes, doubling to 60 while it holds.
-- `scripted`: Python class for rule-based / quantitative strategies (no LLM)
+- `scripted`: Python class for rule-based / quantitative strategies (no LLM except through the `run_agent` tool)
 - `noop`: Stub harness for testing
 
 ### Broker Adapters
