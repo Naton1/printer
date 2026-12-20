@@ -40,6 +40,7 @@ from printer.demo.story import (
     Memory,
     OpsRun,
     Order,
+    Refusal,
     Review,
     Screen,
     SessionStory,
@@ -51,6 +52,7 @@ from printer.demo.story import (
 from printer.harnesses.claude_common import estimate_claude_cost
 from printer.harnesses.models import CycleReport
 from printer.harnesses.openai_common import estimate_openai_cost
+from printer.mcp.tools.market.execution import RISK_REJECTION_AUDIT_TOOL
 from printer.support.logging import console_renderer
 from printer.support.model_config import resolve_role
 from printer.support.types import AgentHarnessType, AgentRole, MarketType, TradingMode
@@ -444,7 +446,7 @@ class _Seeder:
         await store.append_event(cid, seq=0, event_type="thinking", content=c.thinking)
         span = timedelta(seconds=(c.minutes * 60 - 50) / (len(c.calls) + 1))
         seq = await self._calls(
-            cid, cid, AgentRole.AGENT, c.calls, c.at + timedelta(seconds=20), span
+            cid, cid, AgentRole.AGENT, c.calls, c.at + timedelta(seconds=20), span, session
         )
         for k, order in enumerate(c.orders):
             await self._order(session, cid, c.at + FILL_DELAY + timedelta(seconds=20 * k), order)
@@ -653,15 +655,21 @@ class _Seeder:
         calls: Sequence[Call],
         start: datetime,
         spacing: timedelta,
+        session: _Session | None = None,
     ) -> int:
-        """Each call's request and result in the run's log, and its row among the tool
-        calls, *spacing* apart from *start*; a call with no result never returned.
-        Returns the log's next sequence number."""
+        """Each call's request and result (or refusal) in the run's log, then what the
+        agent wrote next, and its row among the tool calls, *spacing* apart from
+        *start*; a call with neither never returned. Returns the log's next sequence
+        number."""
         seq = 1
         for k, call in enumerate(calls):
-            self.clock.at(start + spacing * k)
+            at = start + spacing * k
+            self.clock.at(at)
             call_id, args = _tool_id(), json.dumps(call.args)
-            for event_type, content in (("tool_call", args), ("tool_result", call.result)):
+            error = call.refused.message if call.refused else None
+            outcome = ("tool_error", error) if error else ("tool_result", call.result)
+            events = (("tool_call", args), outcome, ("text", call.then))
+            for event_type, content in events:
                 if not content:
                     break
                 await self.store.append_event(
@@ -670,23 +678,72 @@ class _Seeder:
                     event_type=event_type,
                     content=content,
                     role=role,
-                    tool_name=call.tool,
-                    tool_call_id=call_id,
+                    tool_name=None if event_type == "text" else call.tool,
+                    tool_call_id=None if event_type == "text" else call_id,
                 )
                 seq += 1
-            if not call.result or call.tool in NATIVE_TOOLS:
+            if not (call.result or error) or call.tool in NATIVE_TOOLS:
                 continue
+            run = "" if role is AgentRole.AGENT else run_id
+            if call.refused is not None:
+                await self._risk_rejection(session, cid, role, run, at, call.refused)
             await self.store.log_tool_call(
                 cid,
                 call.tool,
                 args,
-                300 + 900 * (k % 3) + 3 * len(call.result),
-                result_text=call.result,
+                45 if error else 300 + 900 * (k % 3) + 3 * len(call.result),
+                error=error,
+                result_text=call.result or None,
                 role=role,
-                run_id="" if role is AgentRole.AGENT else run_id,
+                run_id=run,
                 subagent_name=call.subagent,
             )
         return seq
+
+    async def _risk_rejection(
+        self,
+        session: _Session | None,
+        cid: str | None,
+        role: AgentRole,
+        run_id: str,
+        at: datetime,
+        refusal: Refusal,
+    ) -> None:
+        """What the order tool leaves for an order the risk check refused: its
+        warnings in the log and its audit row among the tool calls."""
+        request, verdict = refusal.request, refusal.verdict
+        self.note(
+            at,
+            "risk_check_failed",
+            "risk_manager",
+            level="warning",
+            session=session,
+            symbol=request.symbol,
+            reason=verdict.reason,
+        )
+        self.note(
+            at,
+            "order_rejected",
+            "order",
+            session=session,
+            symbol=request.symbol,
+            reason=verdict.reason,
+            kind=verdict.rejection_kind,
+            qty=str(request.qty),
+            side=request.side.value,
+        )
+        payload: dict[str, object] = {"order": request.model_dump(mode="json")}
+        if verdict.rejection_kind is not None:
+            payload["rejection_kind"] = verdict.rejection_kind
+        await self.store.log_tool_call(
+            cid,
+            RISK_REJECTION_AUDIT_TOOL,
+            json.dumps(payload, default=str),
+            0,
+            error=verdict.reason,
+            role=role,
+            run_id=run_id,
+        )
 
     async def _run(
         self,

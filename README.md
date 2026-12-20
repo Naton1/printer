@@ -2,17 +2,24 @@
 
 Printer runs LLM agents that trade. A strategy is a trading mandate written in plain language. It runs as a long-lived session in which an agent researches markets, places orders through risk-checked tools and decides when to wake up next.
 
-Printer trades stocks, options and crypto through Alpaca and prediction markets through Kalshi. It keeps each session's positions separate on a shared broker account and records its agents' cycles, tool calls and orders for a web dashboard.
+![22 seconds of the demo dashboard. Three sessions sleep between cycles. In one of the stock trader's cycles, the agent checks economic data, then its portfolio. It asks to buy 5 HD. The risk manager refuses because the order exceeds the session's position limit. The agent buys 4. It reports and chooses when to wake next. While it sleeps, the session page shows its watcher and its long-term memory.](docs/images/printer-demo.gif)
 
-![The dashboard's home page: three example sessions sleeping between cycles, each within about 1% of where it started, and the demo's combined P&L over three weeks](docs/images/demo-home.png)
+The recording is the demo. After installing, `uv run printer demo` starts the same dashboard and prints its address, with no broker keys or model login. It runs on made-up sessions, not a real account, and nothing in it can trade.
 
-![A session page: the example stock trader's P&L against SPY, its trade statistics and the agent's latest report](docs/images/demo-session.png)
+While a session sleeps, a watcher can wake it early, and background agents maintain its memory and review its trades. Printer keeps each session's positions in its own book on a shared broker account. It reconciles the books against the broker and records every cycle, agent tool call and order for a web dashboard. It trades stocks, options and crypto through Alpaca and prediction markets through Kalshi.
 
-Both screenshots come from the demo, which runs on made-up sessions rather than a real account. After installing, `uv run printer demo` starts the same dashboard and prints its address. It needs no broker keys or model login, and nothing in it can trade.
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/printer-loop-dark.svg">
+    <img src="docs/images/printer-loop-light.svg" width="640" alt="How Printer works. Your strategy is a mandate in plain language and a set of risk limits. The mandate goes into the agent's prompt. The limits go to the risk manager, which enforces them in code. Each cycle, the agent wakes with context, researches and decides. It sends its orders to the risk manager, which checks every order before it reaches the broker. Orders that pass go to the broker for stocks, options, crypto and prediction markets. The agent says how long to sleep. It sleeps until the time it chose, then wakes. While it sleeps, a watcher can wake it early, and dream agents keep its memory and review its cycles.">
+  </picture>
+</p>
+
+I built Printer to find out how well LLM agents can trade on their own. I've run sessions on my own money for months without approving individual trades. It's the system I run myself, shared as is. It isn't a product, and nothing paid is attached to it.
 
 **Disclaimer:** Printer can trade real money when configured for live trading. It is provided as is, without warranty of any kind, and nothing it does is financial advice. Use it at your own risk. Read [SECURITY.md](SECURITY.md) before trading live.
 
-**Status:** I use Printer daily on my own deployment. AI coding agents wrote most of its code under my direction (see [How this was built](#how-this-was-built)). There are no versioned releases yet, and configuration and internals change often.
+**Status:** There are no versioned releases yet, and configuration and internals change often. AI coding agents wrote most of Printer's code under my direction (see [How this was built](#how-this-was-built)).
 
 [Quickstart](#quickstart) · [Documentation](#documentation) · [How this was built](#how-this-was-built)
 

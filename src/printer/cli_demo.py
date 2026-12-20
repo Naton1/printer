@@ -40,8 +40,9 @@ def demo(
     from printer.mcp.serve import bind_loopback
 
     files = DemoFiles(directory.expanduser())
-    # Seeding logs each row it writes; the demo's own Logs page shows the story's log.
-    logging.getLogger().setLevel(logging.WARNING)
+    # Seeding logs each row it writes and each risk verdict of the story's orders as
+    # live; the demo's own Logs page shows the story's log.
+    logging.getLogger().setLevel(logging.ERROR)
     try:
         seeded = asyncio.run(
             files.prepare(
@@ -64,6 +65,7 @@ def demo(
         console.print(
             f"Reusing the demo data seeded {when:%Y-%m-%d %H:%M} UTC; --reset seeds it afresh."
         )
+    logging.getLogger().setLevel(logging.WARNING)
     try:
         sock = bind_loopback(port)
     except OSError as exc:

@@ -12,16 +12,29 @@ import random
 import uuid
 from bisect import bisect_right
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, time, timedelta
 from decimal import ROUND_CEILING, ROUND_HALF_UP, Decimal
 from typing import Literal
 
 from printer.brokers.alpaca.fees import estimate_usd_fee
+from printer.config import effective_risk_limits
+from printer.core.cycle import cycle_risk_limits
+from printer.core.risk import RejectionKind, RiskCheckResult, RiskManager
+from printer.core.strategy import load_strategy
+from printer.core.virtual_book import session_order_prefix
 from printer.dashboard.formatters import fmt_decimal
-from printer.support.types import MarketType
+from printer.demo.settings import DemoSettings
+from printer.support.types import MarketType, TradingMode
 from printer.support.utils import pluralize
-from printer.trading.models import OrderSide
+from printer.trading.models import (
+    OrderRequest,
+    OrderSide,
+    OrderType,
+    Position,
+    TimeInForce,
+    build_strategy_account,
+)
 from printer.trading.prediction import MarketResult
 from printer.trading.sessions import ET
 
@@ -44,13 +57,30 @@ BUY, SELL = OrderSide.BUY, OrderSide.SELL
 
 
 @dataclass(frozen=True)
+class Refusal:
+    """An order the risk manager refused: the request the order tool built and the
+    check's verdict."""
+
+    request: OrderRequest
+    verdict: RiskCheckResult
+
+    @property
+    def message(self) -> str:
+        """What the agent got back, in the order tool's words."""
+        return f"Risk check failed: {self.verdict.reason}"
+
+
+@dataclass(frozen=True)
 class Call:
-    """One tool call: its arguments and a short result."""
+    """One tool call: its arguments and a short result, or the refusal it got in
+    place of one; then what the agent wrote before its next step, if anything."""
 
     tool: str
     args: Mapping[str, object]
     result: str
     subagent: str = ""
+    refused: Refusal | None = None
+    then: str = ""
 
 
 @dataclass(frozen=True)
@@ -402,9 +432,12 @@ class _Book:
         self.realized = _ZERO
         # Each holding's thesis and exit, as its entry wrote them.
         self.reasons: dict[str, str] = {}
+        # Limit orders placed without a fill, canceled or not.
+        self.resting: list[Order] = []
 
     def apply(self, order: Order) -> None:
         if order.fill is None:
+            self.resting.append(order)
             return
         self.realized -= order.fee
         qty, avg = self.held.get(order.symbol, (_ZERO, _ZERO))
@@ -442,6 +475,53 @@ class _Book:
     def equity(self, t: datetime) -> Decimal:
         unrealized = sum((q * (self.paths[s].at(t) - a) for s, (q, a) in self.held.items()), _ZERO)
         return self.allocation + self.realized + unrealized
+
+    def positions(self) -> list[Position]:
+        """The holdings as the virtual book lists them, unpriced."""
+        return [
+            Position(
+                symbol=sym,
+                qty=qty,
+                side=BUY,
+                avg_entry_price=avg,
+                cost_basis=qty * avg,
+                realized_pnl=_ZERO,
+            )
+            for sym, (qty, avg) in self.held.items()
+        ]
+
+    def reserved(self, t: datetime) -> dict[str, Decimal]:
+        """What the buys still resting at *t* commit, by symbol, at their limits."""
+        out: dict[str, Decimal] = {}
+        for o in self.resting:
+            if (
+                o.side is BUY
+                and o.limit is not None
+                and (o.canceled_at is None or o.canceled_at > t)
+            ):
+                out[o.symbol] = out.get(o.symbol, _ZERO) + o.qty * o.limit
+        return out
+
+    def risk(self, strategy: str) -> RiskManager:
+        """The risk manager a cycle of *strategy* starts on this book with: its
+        strategy file's limits over the defaults, percentages resolved on the
+        allocation plus realized P&L."""
+        settings = DemoSettings()
+        spec = load_strategy(strategy, trading_mode=TradingMode.PAPER)
+        account = build_strategy_account(
+            strategy, self.positions(), self.realized, spec.capital_allocation
+        )
+        limits, _ = cycle_risk_limits(effective_risk_limits(settings, spec), spec, account)
+        return RiskManager(settings.risk.merge(limits), settings.portfolio_risk)
+
+    def check(self, risk: RiskManager, t: datetime, request: OrderRequest) -> RiskCheckResult:
+        """*risk*'s verdict on *request*, placed on this book at *t*."""
+        return risk.check_order(
+            request,
+            virtual_positions=self.positions(),
+            pending_buy_notional=self.reserved(t),
+            realized_pnl=self.realized,
+        )
 
     def invested(self, t: datetime, *new: Order) -> str:
         """The share of equity in positions at *t*, once *new* orders fill."""
@@ -504,6 +584,20 @@ def _stock_order(order: Order) -> Call:
         args["order_type"] = "market"
     result = f"filled {order.qty} @ {order.fill}" if order.fill else "accepted, resting"
     return Call("place_stock_order", args, result)
+
+
+def _stock_request(order: Order, session_id: str, label: str) -> OrderRequest:
+    """The request the stock order tool builds from ``_stock_order(order)``'s
+    arguments, with a client order id of the session's that is the same on every run."""
+    return OrderRequest(
+        symbol=order.symbol,
+        qty=order.qty,
+        side=order.side,
+        order_type=OrderType(order.order_type),
+        time_in_force=TimeInForce.GTC if order.limit is not None else TimeInForce.DAY,
+        limit_price=order.limit,
+        client_order_id=f"{session_order_prefix(session_id)}{_order_id(label)[-12:]}",
+    )
 
 
 # ── example-stock-trader: sleeping, up a little ──────────────────────────────
@@ -1041,29 +1135,66 @@ def _stock_trader(now: datetime, sid: str) -> SessionStory:
 
     @beat(s_hd)
     def _hd(t: datetime) -> Cycle:
+        # Sized at the top of the range, the first order is over the per-position
+        # limit; the smaller one fits.
+        limit = Decimal("402.00")
+        tried = Order("HD", BUY, Decimal(5), None, limit=limit)
         order = Order(
             "HD",
             BUY,
             Decimal(4),
-            Decimal("402.00"),
-            limit=Decimal("402.00"),
+            limit,
+            limit=limit,
             thesis="Housing starts beat; the stock hadn't moved.",
             invalidation="A close under 389.",
         )
+        risk = book.risk("example-stock-trader")
+        refusal = Refusal(
+            request := _stock_request(tried, sid, "hd-tried"),
+            book.check(risk, t, request),
+        )
+        cap = risk.limits.max_position_value
+        if (
+            cap is None
+            or refusal.verdict.rejection_kind is not RejectionKind.MAX_POSITION_VALUE
+            or not book.check(risk, t, _stock_request(order, sid, "hd")).passed
+        ):
+            raise ValueError("HD's two orders no longer fall either side of its position limit")
+        base, equity = book.allocation + book.realized, book.equity(t)
+        tried_value, value = tried.qty * limit, order.qty * limit
+        share = f"{cap / base:.0%} of the allocation plus realized P&L"
         return Cycle(
             t,
-            "Housing starts beat; bought 4 HD with a limit at $402.00, filled (16% of "
-            "equity), out under $389. The MSFT limit at $405 is still resting with MSFT "
+            f"Bought {order.qty} HD with a limit at ${limit}, filled ({value / equity:.0%} of "
+            f"equity), after the risk manager refused {tried.qty}: ${tried_value:,.2f} is over "
+            f"the ${cap:,.2f} per-position limit, {share}. Housing starts beat and the stock "
+            "hadn't moved; out under $389. The MSFT limit at $405 is still resting with MSFT "
             f"at ${px['MSFT'](t)}. Three positions, {book.invested(t, order)} invested.",
-            "Hold; the MSFT limit stays.",
-            "Starts lead remodeling spend by a couple of quarters. A limit at the "
-            "morning's low, per the new rule.",
+            f"Hold; the MSFT limit stays. Size new entries under the per-position limit "
+            f"(${cap:,.2f} now), not at the top of the range.",
+            "Starts lead remodeling spend by a couple of quarters, and HD hasn't moved on "
+            f"the beat. Top of the sizing range, about {tried_value / equity:.0%} of equity: "
+            f"{tried.qty} shares, as a limit at the morning's low per the new rule.",
             (
                 Call("get_economic_calendar", _days(t, 1), "housing starts 1.42M vs 1.36M"),
+                Call(
+                    "get_portfolio",
+                    {},
+                    f"equity {equity:,.2f}, {pluralize(len(book.held), 'position')}",
+                ),
+                replace(
+                    _stock_order(tried),
+                    result="",
+                    refused=refusal,
+                    then=f"Refused: the per-position limit is ${cap:,.2f}, {share} "
+                    f"(${base:,.2f}), and {tried.qty} shares is ${tried_value - cap:,.2f} over "
+                    f"it. {order.qty} shares is ${value:,.2f} and fits; placing that at the "
+                    "same limit.",
+                ),
                 _stock_order(order),
             ),
             wake_after(t),
-            _tokens(rng, 2),
+            _tokens(rng, 4),
             orders=(order,),
         )
 

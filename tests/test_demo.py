@@ -2,6 +2,7 @@
 
 import asyncio
 import hashlib
+import html
 import json
 import os
 import re
@@ -10,35 +11,44 @@ import sqlite3
 import subprocess
 import sys
 from collections import defaultdict
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
-from typing import Any
-from unittest.mock import AsyncMock
+from typing import Any, cast
+from unittest.mock import AsyncMock, MagicMock
 
 import jsonschema  # type: ignore[import-untyped]
 import pytest
+from fastmcp.exceptions import ToolError
 from typer.testing import CliRunner
 
 from printer.brokers import BROKERS
+from printer.brokers.alpaca.broker import AlpacaBroker
 from printer.cli import app
+from printer.config import RiskLimits
 from printer.core.strategy import load_strategy
 from printer.core.virtual_book import VirtualBook
 from printer.dashboard.deps import dashboard_state
 from printer.dashboard.routes.api import NO_TOOL_SERVER
 from printer.dashboard.routes.exports import FILL_COLUMNS, TRADE_COLUMNS
+from printer.demo.seed import seed
 from printer.demo.server import READ_ONLY, DemoFiles, DemoRefusedError, create_demo_app
-from printer.demo.story import NATIVE_TOOLS, Story, build_story
+from printer.demo.settings import DemoSettings
+from printer.demo.story import NATIVE_TOOLS, Call, Cycle, SessionStory, Story, build_story
 from printer.mcp.run_context import RunContextRegistry
 from printer.mcp.server import create_unified_mcp
-from printer.mcp.state import UnifiedResources
+from printer.mcp.state import StockServerState, UnifiedResources
+from printer.mcp.tools.market.execution import RISK_REJECTION_AUDIT_TOOL
+from printer.mcp.tools.market.trading import place_stock_order
 from printer.support.paths import PRINTER_DIR, PROJECT_ROOT
 from printer.support.types import MarketType, TradingMode
-from printer.support.utils import AGGREGATE_SESSION_ID
+from printer.support.utils import AGGREGATE_SESSION_ID, ZERO
 from printer.tracking.store import TrackingStore
+from printer.trading.models import Order, OrderRequest, OrderSide, OrderStatus
 from printer.trading.sessions import ET
 from tests.conftest import SeededDemo, dashboard_client, demo_app, read_rows
-from tests.helpers import make_settings, money, summary_tiles
+from tests.helpers import make_base_state_kwargs, make_ctx, make_settings, money, summary_tiles
 
 
 def _last_snapshots(db: Path) -> dict[str, sqlite3.Row]:
@@ -472,9 +482,11 @@ class TestToolCalls:
         the story can't drift from the product."""
         schemas = await _tool_schemas()
         db = seeded_demo.files.db
+        # The order tool's own record of a refused order is no call (TestRefusal).
         calls = {
             (row["tool_name"], row["args_json"])
             for row in read_rows(db, "SELECT tool_name, args_json FROM tool_calls")
+            if row["tool_name"] != RISK_REJECTION_AUDIT_TOOL
         } | {
             (row["tool_name"], row["content"])
             for row in read_rows(
@@ -538,6 +550,149 @@ class TestToolCalls:
         }
         assert len(calls) > 400
         assert unknown == set()
+
+
+def _refusal(story: Story) -> tuple[SessionStory, Cycle, Call, Call]:
+    """The stock session, its cycle with a refused order, that call and the order
+    call after it."""
+    (session,) = (s for s in story.sessions if s.strategy == "example-stock-trader")
+    (cycle,) = (c for c in session.cycles if any(call.refused for call in c.calls))
+    k = next(i for i, call in enumerate(cycle.calls) if call.refused)
+    return session, cycle, cycle.calls[k], cycle.calls[k + 1]
+
+
+def _until(session: SessionStory, t: datetime) -> SessionStory:
+    """*session*'s story before *t*: what had happened when a cycle started then."""
+    return replace(
+        session,
+        cycles=[c for c in session.cycles if c.at < t],
+        messages=[m for m in session.messages if m[0] < t],
+        memories=[m for m in session.memories if m.at < t],
+        screens=[s for s in session.screens if s.at < t],
+        review=session.review if session.review and session.review.at < t else None,
+        settlements=[s for s in session.settlements if s.at < t],
+    )
+
+
+def _audit(db: Path) -> tuple[OrderRequest, str, str, int]:
+    """The order tool's record of the one order refused in *db*: its request without
+    the client order id, the rejection's kind, the reason and the duration."""
+    (row,) = read_rows(
+        db,
+        "SELECT args_json, error, duration_ms FROM tool_calls "
+        f"WHERE tool_name = '{RISK_REJECTION_AUDIT_TOOL}'",
+    )
+    args = json.loads(row["args_json"])
+    order = OrderRequest.model_validate(args["order"])
+    assert order.client_order_id and order.client_order_id.startswith("ptr-")
+    return (
+        order.model_copy(update={"client_order_id": None}),
+        args["rejection_kind"],
+        row["error"],
+        row["duration_ms"],
+    )
+
+
+def _broker_answer(request: OrderRequest) -> Order:
+    """The broker's answer to an order: accepted, nothing filled yet."""
+    return Order(
+        id="accepted-1",
+        symbol=request.symbol,
+        qty=request.qty or ZERO,
+        filled_qty=ZERO,
+        side=request.side,
+        order_type=request.order_type,
+        time_in_force=request.time_in_force,
+        status=OrderStatus.ACCEPTED,
+        limit_price=request.limit_price,
+    )
+
+
+class TestRefusal:
+    async def test_the_order_tool_refuses_the_first_order_as_shown_and_sends_the_second(
+        self, seeded_demo: SeededDemo, tmp_path: Path
+    ) -> None:
+        """The stock order tool, run on the session's book as it stood when the cycle
+        started and under the limits the cycle recorded, refuses the first order in
+        the words the demo shows and writes the record the demo holds, then sends
+        the smaller one to the broker."""
+        session, cycle, refused, placed = _refusal(build_story(seeded_demo.now))
+        db = seeded_demo.files.db
+        (shown,) = read_rows(
+            db,
+            "SELECT t.cycle_id, t.error, c.config_snapshot FROM tool_calls t "
+            "JOIN cycles_full c ON c.id = t.cycle_id "
+            "WHERE t.tool_name = 'place_stock_order' AND t.error IS NOT NULL",
+        )
+        (logged,) = read_rows(
+            db,
+            "SELECT content FROM cycle_events "
+            f"WHERE run_id = '{shown['cycle_id']}' AND event_type = 'tool_error'",
+        )
+        limits = RiskLimits.model_validate(json.loads(shown["config_snapshot"])["risk_limits"])
+        broker = MagicMock()
+        broker.error_types = ()
+        broker.format_error = str
+        broker.estimate_fee = lambda **_kw: ZERO
+        broker.classify_market = AlpacaBroker.classify_market
+        broker.submit_order = AsyncMock(side_effect=_broker_answer)
+
+        then = tmp_path / "then.db"
+        async with await TrackingStore.create(then) as store:
+            await seed(store, Story(cycle.at, [_until(session, cycle.at)], []))
+            base = await make_base_state_kwargs(
+                store,
+                limits,
+                session_id=session.id,
+                settings_factory=DemoSettings,
+                capital_allocation=session.allocation,
+            )
+            state = StockServerState(
+                **base, broker=broker, market_data=AsyncMock(), market=MarketType.STOCKS
+            )
+            with pytest.raises(ToolError) as refusal:
+                await place_stock_order(**cast(dict[str, Any], refused.args), ctx=make_ctx(state))
+            await place_stock_order(**cast(dict[str, Any], placed.args), ctx=make_ctx(state))
+
+        assert str(refusal.value) == shown["error"] == logged["content"]
+        assert _audit(then) == _audit(db)
+        (sent,) = [call.args[0] for call in broker.submit_order.await_args_list]
+        assert (sent.symbol, sent.side, sent.qty) == ("HD", OrderSide.BUY, placed.args["qty"])
+
+    async def test_the_newest_cycle_with_an_order_shows_the_refusal_and_the_fill(
+        self, seeded_demo: SeededDemo
+    ) -> None:
+        """The stock session's latest cycle that traded: its agent log and tool calls
+        carry the refusal, and its orders hold only the one the broker took."""
+        db = seeded_demo.files.db
+        (stock,) = read_rows(
+            db, "SELECT id FROM sessions WHERE strategy_name = 'example-stock-trader'"
+        )
+        (newest,) = read_rows(
+            db,
+            f"SELECT cycle_id FROM orders WHERE session_id = '{stock['id']}' "
+            "ORDER BY created_at DESC LIMIT 1",
+        )
+        (refused,) = read_rows(
+            db,
+            "SELECT cycle_id, error FROM tool_calls "
+            "WHERE tool_name = 'place_stock_order' AND error IS NOT NULL",
+        )
+        cid = newest["cycle_id"]
+        orders = read_rows(
+            db, f"SELECT symbol, side, qty, status FROM orders WHERE cycle_id = '{cid}'"
+        )
+        async with demo_app(seeded_demo.files) as app, dashboard_client(app, loopback=True) as c:
+            page = (await c.get(f"/cycles/{cid}")).text
+
+        message = html.escape(refused["error"])
+        log_errors = re.findall(r'<div class="out-error">.*?</div>', page, re.S)
+        assert refused["cycle_id"] == cid
+        assert [tuple(o) for o in orders] == [("HD", "buy", "4", "filled")]
+        assert "Orders (1)" in page
+        assert len(log_errors) == 1 and message in log_errors[0]
+        assert f'<pre class="negative">{message}</pre>' in page
+        assert "filled 4 @ 402.00" in page
 
 
 @pytest.mark.usefixtures("cli_stubs")
@@ -730,7 +885,7 @@ class TestServer:
                 seeded_demo.files.db,
                 "SELECT DISTINCT tool_name FROM tool_calls WHERE role = 'agent'",
             )
-        }
+        } - {RISK_REJECTION_AUDIT_TOOL}
         async with (
             demo_app(seeded_demo.files) as app,
             dashboard_client(app, browser=True, loopback=True) as client,
