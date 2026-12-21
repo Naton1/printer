@@ -8,11 +8,12 @@ The name is a joke, not a promise. Printer runs strategies. It isn't a strategy 
 
 The demo recorded above runs on made-up sessions, and nothing in it can trade. You can [click through a snapshot](https://naton1.github.io/printer/) in your browser or run the same dashboard with `uv run printer demo` after [installing](#quickstart) (no broker keys or model sign-in).
 
-I built Printer to find out how well LLM agents can trade on their own. I've run sessions on my own money for months without approving individual trades. It's the system I run myself, shared as is. It isn't a product, and nothing paid is attached to it.
+I built Printer as a research project to find out how well LLM agents can trade on their own. I've run sessions on my own money for months without approving individual trades. It's the system I run myself. It isn't a product, and nothing paid is attached to it.
 
-**Disclaimer:** Printer trades on paper unless you switch it to live trading. A live agent can lose everything you allocate to it (or more, depending on the positions it opens). It is provided as is, without warranty of any kind, and nothing it does is financial advice. Read [SECURITY.md](SECURITY.md) before trading live.
+> [!WARNING]
+> Printer trades on paper unless you switch it to live trading. A live agent can lose everything you allocate to it (or more, depending on the positions it opens). It is provided as is, without warranty of any kind, and nothing it does is financial advice. Read [SECURITY.md](SECURITY.md) before trading live.
 
-**Status:** There are no versioned releases yet, and configuration and internals change often. AI coding agents wrote most of Printer's code under my direction (see [How this was built](#how-this-was-built)).
+**Status:** Printer is experimental, and configuration and internals change often. AI coding agents wrote most of Printer's code under my direction (see [How this was built](#how-this-was-built)).
 
 [Quickstart](#quickstart) · [Common questions](#common-questions) · [Documentation](#documentation)
 
