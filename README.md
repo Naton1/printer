@@ -6,7 +6,7 @@ The name is a joke, not a promise. Printer runs strategies. It isn't a strategy 
 
 ![22 seconds of the demo dashboard. Three sessions sleep between cycles. In one of the stock trader's cycles, the agent checks economic data, then its portfolio. It asks to buy 5 HD. The risk manager refuses because the order exceeds the session's position limit. The agent buys 4. It reports and chooses when to wake next. While it sleeps, the session page shows its watcher and its long-term memory.](docs/images/printer-demo.gif)
 
-The recording is the demo. After [installing](#quickstart), `uv run printer demo` starts the same dashboard and prints its address, with no broker keys or model sign-in. It runs on made-up sessions, and nothing in it can trade.
+The recording is the demo. After [installing](#quickstart), `uv run printer demo` starts the same dashboard and prints its address, with no broker keys or model sign-in. It runs on made-up sessions, and nothing in it can trade. You can also click through a [static snapshot of the dashboard](https://naton1.github.io/printer/) in your browser without installing anything.
 
 I built Printer to find out how well LLM agents can trade on their own. I've run sessions on my own money for months without approving individual trades. It's the system I run myself, shared as is. It isn't a product, and nothing paid is attached to it.
 
