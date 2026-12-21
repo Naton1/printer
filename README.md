@@ -10,7 +10,7 @@ The demo recorded above runs on made-up sessions, and nothing in it can trade. Y
 
 I built Printer to find out how well LLM agents can trade on their own. I've run sessions on my own money for months without approving individual trades. It's the system I run myself, shared as is. It isn't a product, and nothing paid is attached to it.
 
-**Disclaimer:** Printer can trade real money when configured for live trading. It is provided as is, without warranty of any kind, and nothing it does is financial advice. Use it at your own risk. Read [SECURITY.md](SECURITY.md) before trading live.
+**Disclaimer:** Printer trades on paper unless you switch it to live trading. A live agent can lose everything you allocate to it (or more, depending on the positions it opens). It is provided as is, without warranty of any kind, and nothing it does is financial advice. Read [SECURITY.md](SECURITY.md) before trading live.
 
 **Status:** There are no versioned releases yet, and configuration and internals change often. AI coding agents wrote most of Printer's code under my direction (see [How this was built](#how-this-was-built)).
 
