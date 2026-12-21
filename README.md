@@ -171,6 +171,7 @@ The most commonly used commands:
 | `uv run printer ctl start <strategy>` | Start a strategy |
 | `uv run printer ctl stop <target>` | Stop a session |
 | `uv run printer ctl stop-all` | Stop every session (`--force` kills cycles in flight) |
+| `uv run printer ctl drain` | Wait for the cycles in flight to finish before a restart |
 | `uv run printer ctl resume <target>` | Resume a stopped session, with its history and positions |
 | `uv run printer ctl liquidate <target>` | Cancel a stopped session's open orders and send an order to close each position |
 | `uv run printer ctl wake <target>` | Wake a sleeping session |
