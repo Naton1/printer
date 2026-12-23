@@ -3012,6 +3012,48 @@ class TestCryptoBuyFeeAdjustment:
         assert pos2.avg_entry_price == expected_avg
         assert pos2.realized_pnl == Decimal("0")
 
+    async def test_crypto_buys_book_what_alpaca_holds_and_close_flat(
+        self, vbook: VirtualBook, crypto_broker: CryptoBroker, tracking_store: TrackingStore
+    ) -> None:
+        """Alpaca credits each buy's net cut to its 9 decimal places: after these
+        three ETH buys it held 0.023717352. The book holds the same, so there is no
+        drift, and a close of the book's quantity leaves it flat."""
+        fills = [("0.007686838", "1528.295"), ("0.007123457", "1529.61"), ("0.008966501", "1531.3")]
+        for i, (qty, price) in enumerate(fills):
+            await vbook.record_order(
+                f"buy-{i}",
+                f"ptr-test-cut{i}",
+                "sess-1",
+                "strat1",
+                "ETH/USD",
+                OrderSide.BUY,
+                Decimal(qty),
+            )
+            await vbook.record_fill(f"buy-{i}", Decimal(qty), Decimal(price), broker=crypto_broker)
+
+        pos = await vbook.get_position("sess-1", "ETH/USD")
+        assert pos is not None
+        assert pos.qty == Decimal("0.023717352")
+        held = BrokerPosition(
+            symbol="ETH/USD",
+            qty=Decimal("0.023717352"),
+            side=OrderSide.BUY,
+            market_value=Decimal("36.67"),
+            cost_basis=Decimal("36.28"),
+            unrealized_pnl=Decimal("0.39"),
+            current_price=Decimal("1546.158"),
+            avg_entry_price=Decimal("1529.822189863"),
+        )
+        assert await vbook.reconcile([held]) == []
+
+        await vbook.record_order(
+            "close", "ptr-test-cutc", "sess-1", "strat1", "ETH/USD", OrderSide.SELL, pos.qty
+        )
+        await vbook.record_fill("close", pos.qty, Decimal("1534.861"), fee=Decimal("0.09"))
+        qty_after, _ = await closed_position_row(tracking_store, "sess-1", "ETH/USD")
+        assert qty_after == 0
+        assert await vbook.reconcile([]) == []
+
     async def test_equity_buy_unaffected(self, vbook: VirtualBook) -> None:
         """Equity buy (AAPL) still records gross qty unchanged by crypto fee logic."""
         await vbook.record_order(
