@@ -273,6 +273,7 @@ async def _fetch_live_state(
         # returned it — the book is the one source both now share.
         vbook = store.virtual_book
         open_orders = await vbook.get_session_orders(session_id, open_only=True)
+        open_order_classes = await store.get_group_classes(open_orders)
         market_clock = await _fetch_market_clock(sb, market_types)
 
         # Sections that failed to fetch — recorded so the prompt can mark them
@@ -335,6 +336,7 @@ async def _fetch_live_state(
         account=virtual_account,
         positions=virtual_positions,
         open_orders=open_orders,
+        open_order_classes=open_order_classes,
         notes=records.notes,
         previous_orders=records.previous_orders,
         session_orders=records.session_orders,

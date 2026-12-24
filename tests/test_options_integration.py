@@ -1916,7 +1916,7 @@ class TestPromptUnitConsistency:
             filled_avg_price=Decimal("130.00"),  # stored 1.30 x 100
             created_at=datetime.now(UTC),
         )
-        out = _format_open_orders([order])
+        out = _format_open_orders([order], {})
         # Per-share display on every price field — not the stored x100 notional.
         assert "$1.50" in out
         assert "$1.20" in out

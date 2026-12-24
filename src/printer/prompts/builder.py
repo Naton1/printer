@@ -659,8 +659,9 @@ def _open_order_price_info(o: OrderLog) -> str:
     return info
 
 
-def _format_open_orders(orders: list[OrderLog]) -> str:
-    """Format the session's open orders into a compact prompt section.
+def _format_open_orders(orders: list[OrderLog], classes: Mapping[str, str]) -> str:
+    """Format the session's open orders into a compact prompt section, each
+    tagged with its group's class from ``classes`` unless simple.
 
     Sourced from the reconciled local book, not the broker's ``status="open"``
     filter — that filter drops bracket/OCO legs at Alpaca status ``held``,
@@ -688,7 +689,8 @@ def _format_open_orders(orders: list[OrderLog]) -> str:
         tif = f", {o.time_in_force.upper()}" if o.time_in_force else ""
         if o.extended_hours:
             tif += ", ext-hours"
-        class_info = f" [{o.order_class}]" if o.order_class != "simple" else ""
+        order_class = classes.get(o.order_id, o.order_class)
+        class_info = f" [{order_class}]" if order_class != "simple" else ""
         partial = fill_progress(o, with_avg=True)
         age = f" · {format_age(o.created_at, now)}"
         lines.append(
@@ -1686,6 +1688,8 @@ class LiveCycleState:
     market_clock: MarketClock | None = None
     positions: list[Position] = dataclass_field(default_factory=list)
     open_orders: list[OrderLog] | None = None
+    # Group class by open order ID (an exit leg's is its parent's).
+    open_order_classes: Mapping[str, str] = dataclass_field(default_factory=dict)
     notes: list[AgentNote] = dataclass_field(default_factory=list)
     previous_orders: list[OrderLog] | None = None
     previous_report_at: datetime | None = None
@@ -1772,7 +1776,7 @@ def _portfolio_state(live: LiveCycleState, risk: BookRisk) -> str:
         live.option_greeks,
         _invalidation_by_symbol(live.session_orders or []),
     )
-    open_orders_text = _format_open_orders(live.open_orders or [])
+    open_orders_text = _format_open_orders(live.open_orders or [], live.open_order_classes)
     portfolio_lines = [
         f"**Positions:**\n{positions_text}",
         f"**Open Orders:**\n{open_orders_text}",

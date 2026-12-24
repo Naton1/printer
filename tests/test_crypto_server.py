@@ -1,12 +1,15 @@
 """Tests for the crypto MCP server tool handlers."""
 
 import json
+from collections.abc import Callable
 from datetime import UTC, datetime
 from decimal import Decimal
+from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
-from fastmcp.exceptions import ToolError
+from fastmcp.exceptions import ToolError, ValidationError
+from fastmcp.tools import Tool
 from pydantic_core import to_json
 
 from printer.brokers.alpaca.crypto_market_data import CryptoMarketDataClient
@@ -255,6 +258,23 @@ class TestPlaceOrder:
         with pytest.raises(ToolError, match="reserved by your unfilled buy orders"):
             await place_crypto_order(symbol="BTC/USD", notional=600.0, side="buy", ctx=ctx)
         assert state.broker.submit_order.call_count == 1
+
+
+@pytest.mark.parametrize(
+    ("tool", "args"),
+    [
+        (place_crypto_order, {"symbol": "BTC/USD", "qty": 0.5, "side": "buy"}),
+        (replace_crypto_order, {"order_id": "ord-crypto-123"}),
+    ],
+)
+async def test_time_in_force_is_gtc_or_ioc(tool: Callable[..., Any], args: dict[str, Any]) -> None:
+    """The broker refuses fok for crypto: the schema leaves it out and validation refuses it."""
+    registered = Tool.from_function(tool)
+    assert '"enum": ["gtc", "ioc"]' in json.dumps(
+        registered.parameters["properties"]["time_in_force"]
+    )
+    with pytest.raises(ValidationError, match="Input should be 'gtc' or 'ioc'"):
+        await registered.run({**args, "time_in_force": "fok"})
 
 
 class TestClosePosition:

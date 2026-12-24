@@ -3165,7 +3165,7 @@ class TypedTools:
         notional: float | None = None,
         side: Literal["buy", "sell"],
         order_type: Literal["market", "limit", "stop_limit"] = "market",
-        time_in_force: Literal["gtc", "ioc", "fok"] = "gtc",
+        time_in_force: Literal["gtc", "ioc"] = "gtc",
         limit_price: float | None = None,
         stop_price: float | None = None,
         thesis: str | None = None,
@@ -3182,7 +3182,7 @@ class TypedTools:
             notional: Dollar amount to buy instead of qty (e.g. 500 buys exactly $500 of the pair). Market buys only (>0)
             side: Trade direction (one of: 'buy', 'sell')
             order_type: Order type (one of: 'market', 'limit', 'stop_limit')
-            time_in_force: Time in force (one of: 'gtc', 'ioc', 'fok')
+            time_in_force: Time in force (one of: 'gtc', 'ioc')
             limit_price: Required for limit and stop_limit orders (>0)
             stop_price: Required for stop_limit orders (>0)
             thesis: Why this trade, why now — reviewed later against the outcome. 500 chars max; longer is cut
@@ -3219,7 +3219,7 @@ class TypedTools:
         notional: float | None = None,
         side: Literal["buy", "sell"],
         order_type: Literal["market", "limit", "stop_limit"] = "market",
-        time_in_force: Literal["gtc", "ioc", "fok"] = "gtc",
+        time_in_force: Literal["gtc", "ioc"] = "gtc",
         limit_price: float | None = None,
         stop_price: float | None = None,
         thesis: str | None = None,
@@ -3706,7 +3706,7 @@ class TypedTools:
         qty: float | None = None,
         limit_price: float | None = None,
         stop_price: float | None = None,
-        time_in_force: Literal["gtc", "ioc", "fok"] | None = None,
+        time_in_force: Literal["gtc", "ioc"] | None = None,
     ) -> Order:
         """Replace (modify) an existing open crypto order.
 
@@ -3719,7 +3719,7 @@ class TypedTools:
             qty: New quantity (overrides existing) (>0)
             limit_price: New limit price (>0)
             stop_price: New stop price (>0)
-            time_in_force: New time in force (one of: 'gtc', 'ioc', 'fok')
+            time_in_force: New time in force (one of: 'gtc', 'ioc')
         """
         args: dict[str, Any] = {"order_id": order_id}
         if qty is not None:
@@ -3743,7 +3743,7 @@ class TypedTools:
         qty: float | None = None,
         limit_price: float | None = None,
         stop_price: float | None = None,
-        time_in_force: Literal["gtc", "ioc", "fok"] | None = None,
+        time_in_force: Literal["gtc", "ioc"] | None = None,
     ) -> Order | None:
         """Try-variant of replace_crypto_order: returns None on ScriptToolError after emitting a `<name>(<args>) failed: <reason>` text block."""
         try:

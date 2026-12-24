@@ -7099,7 +7099,7 @@ class TestLiveStateOpenOrders:
                 **kw,
             )
 
-        await _record("parent-1", "filled")
+        await _record("parent-1", "filled", order_class="bracket")
         await _record(
             "stop-1",
             "held",
@@ -7133,6 +7133,8 @@ class TestLiveStateOpenOrders:
         assert "stop-1" in ids, "armed held stop must render from the book"
         assert "limit-1" in ids
         assert "parent-1" not in ids, "terminal orders must stay out of Open Orders"
+        # The stop's filled entry is read for its class.
+        assert live.open_order_classes == {"stop-1": "bracket", "limit-1": "simple"}
 
 
 class TestLiveStateSleepWindow:

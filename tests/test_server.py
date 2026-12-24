@@ -5114,12 +5114,15 @@ class TestUnrecordedOrderAlerts:
         return failing
 
     @staticmethod
-    def _one_alert(state: StockServerState, order_id: str) -> None:
+    def _one_alert(state: StockServerState, order_id: str) -> str:
+        """The body of the one alert sent, for *order_id*."""
         [alert] = state.alert_manager.send_nowait.call_args_list  # type: ignore[attr-defined]
         assert alert.args[0] is AlertEvent.ORDER_UNRECORDED
         assert alert.kwargs["severity"] == "critical"
         assert alert.kwargs["cooldown_scope"] == order_id
-        assert order_id in alert.args[2]
+        body: str = alert.args[2]
+        assert order_id in body
+        return body
 
     async def test_unrecorded_order_alerts(
         self, tracking_store: TrackingStore, monkeypatch: pytest.MonkeyPatch
@@ -5133,7 +5136,11 @@ class TestUnrecordedOrderAlerts:
 
         assert order.id == "ord-1"
         assert record.await_count == 2
-        self._one_alert(state, "ord-1")
+        assert self._one_alert(state, "ord-1").endswith(
+            "An order reserves nothing until a full reconcile that covers its session adopts "
+            "it, and then only what its limit or stop price commits. Exit legs are never "
+            "adopted: a fill on one shows as drift."
+        )
 
     async def test_unrecorded_bracket_legs_alert(
         self, tracking_store: TrackingStore, monkeypatch: pytest.MonkeyPatch

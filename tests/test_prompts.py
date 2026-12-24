@@ -1392,7 +1392,7 @@ class TestBuildCyclePrompt:
         assert "sellable:" not in ctx
 
     def test_open_orders_with_legs_in_context(self) -> None:
-        """Bracket legs (including held stops) nest under their parent."""
+        """Bracket legs (including held stops) nest under their parent, untagged."""
         parent = self._make_open_order(
             order_id="o1",
             qty=Decimal("10"),
@@ -1419,23 +1419,30 @@ class TestBuildCyclePrompt:
             stop_price=Decimal("140"),
             parent_order_id="o1",
         )
+        plain = self._make_open_order(order_id="o4", symbol="MSFT")
         ctx = cycle_prompt(
             live=LiveCycleState(
                 market_clock=None,
                 account=self._make_account(),
-                open_orders=[parent, tp_leg, stop_leg],
+                open_orders=[parent, tp_leg, stop_leg, plain],
+                open_order_classes={
+                    "o1": "bracket",
+                    "o2": "bracket",
+                    "o3": "bracket",
+                    "o4": "simple",
+                },
             )
         )
-        assert "BUY 10 AAPL" in ctx
-        assert "limit=$150.00" in ctx
-        assert "[bracket]" in ctx
-        assert "limit=$170.00" in ctx  # take profit leg
-        assert "stop=$140.00" in ctx  # armed stop leg, status held
-        assert "held" in ctx
-        assert "\u2514" in ctx  # leg indicator
+        assert "- BUY 10 AAPL (limit limit=$150.00, DAY) [bracket] — accepted" in ctx
+        assert "\n  \u2514 SELL 10 (limit limit=$170.00) — held\n" in ctx  # take profit leg
+        assert "\n  \u2514 SELL 10 (stop stop=$140.00) — held\n" in ctx  # armed stop leg
+        assert "- BUY 100 MSFT (limit limit=$190.50, GTC) — new" in ctx
+        assert ctx.count("[bracket]") == 1
 
-    def test_held_leg_of_filled_parent_stands_alone(self) -> None:
-        """A live stop whose bracket parent already filled renders as a root."""
+    @pytest.mark.parametrize("group", ["bracket", "oto", "oco"])
+    def test_held_leg_of_filled_parent_stands_alone(self, group: str) -> None:
+        """A live stop whose parent already filled renders as a root, tagged with its
+        group's class."""
         stop_leg = self._make_open_order(
             order_id="leg-1",
             qty=Decimal("10"),
@@ -1448,12 +1455,13 @@ class TestBuildCyclePrompt:
         )
         ctx = cycle_prompt(
             live=LiveCycleState(
-                market_clock=None, account=self._make_account(), open_orders=[stop_leg]
+                market_clock=None,
+                account=self._make_account(),
+                open_orders=[stop_leg],
+                open_order_classes={"leg-1": group},
             )
         )
-        assert "SELL 10 AAPL" in ctx
-        assert "stop=$94.90" in ctx
-        assert "held" in ctx
+        assert f"- SELL 10 AAPL (stop stop=$94.90, GTC) [{group}] — held" in ctx
 
     def _make_open_order(self, **overrides: object) -> OrderLog:
         fields: dict[str, object] = {

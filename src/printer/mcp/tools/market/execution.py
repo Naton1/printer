@@ -479,7 +479,8 @@ def _alert_unrecorded(state: BaseServerState, order_id: str, what: str, error: s
         "Order accepted but not recorded",
         f"Strategy: {strategy}\nThe broker accepted {what} {order_id}, but saving failed: "
         f"{error}\nAn order reserves nothing until a full reconcile that covers its session "
-        "adopts it, and a bracket's exit legs are never adopted: a fill on one shows as drift.",
+        "adopts it, and then only what its limit or stop price commits. Exit legs are never "
+        "adopted: a fill on one shows as drift.",
         severity="critical",
         session_id=state.session_id,
         strategy=strategy,

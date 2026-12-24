@@ -1933,8 +1933,7 @@
           "description": "Time in force",
           "enum": [
             "gtc",
-            "ioc",
-            "fok"
+            "ioc"
           ],
           "type": "string"
         }
@@ -2505,8 +2504,7 @@
             {
               "enum": [
                 "gtc",
-                "ioc",
-                "fok"
+                "ioc"
               ],
               "type": "string"
             },

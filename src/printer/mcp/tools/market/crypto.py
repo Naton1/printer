@@ -85,7 +85,7 @@ async def place_crypto_order(
         Field(description="Order type"),
     ] = "market",
     time_in_force: Annotated[
-        Literal["gtc", "ioc", "fok"],
+        Literal["gtc", "ioc"],
         Field(description="Time in force"),
     ] = "gtc",
     limit_price: Annotated[
@@ -251,7 +251,7 @@ async def replace_crypto_order(
     limit_price: Annotated[float | None, Field(description="New limit price", gt=0)] = None,
     stop_price: Annotated[float | None, Field(description="New stop price", gt=0)] = None,
     time_in_force: Annotated[
-        Literal["gtc", "ioc", "fok"] | None,
+        Literal["gtc", "ioc"] | None,
         Field(description="New time in force"),
     ] = None,
     ctx: Context | None = None,
