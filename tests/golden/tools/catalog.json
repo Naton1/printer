@@ -3299,6 +3299,20 @@
                       "title": "Prompt",
                       "type": "string"
                     },
+                    "script": {
+                      "default": "",
+                      "description": "Workspace Python file run every script_seconds while you sleep. A stdout line starting `WAKE:` wakes you with that run's output.",
+                      "title": "Script",
+                      "type": "string"
+                    },
+                    "script_seconds": {
+                      "default": 300,
+                      "description": "Seconds between script runs.",
+                      "maximum": 21600,
+                      "minimum": 30,
+                      "title": "Script Seconds",
+                      "type": "integer"
+                    },
                     "symbols": {
                       "description": "Tickers for the watcher to focus on when fetching quotes/news. Leave empty for news/macro watches not tied to specific tickers.",
                       "items": {
