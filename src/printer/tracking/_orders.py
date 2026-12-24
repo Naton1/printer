@@ -408,6 +408,14 @@ class OrdersMixin(OrderVersionsMixin):
         row = await cursor.fetchone()
         return row["session_id"] if row else None
 
+    async def get_spread_legs(self, session_id: str, spread_group_id: str) -> list[OrderLog]:
+        """A session's leg rows of the spread order ``spread_group_id``, oldest first."""
+        cursor = await self._conn.execute(
+            "SELECT * FROM orders WHERE session_id = ? AND spread_group_id = ? ORDER BY created_at",
+            (session_id, spread_group_id),
+        )
+        return [row_to_order(r) for r in await cursor.fetchall()]
+
     async def get_pending_session_orders(self, session_id: str | None = None) -> list[OrderLog]:
         """Get orders with non-terminal statuses for reconciliation."""
         ph, statuses = _in_clause(TERMINAL_ORDER_STATUSES)

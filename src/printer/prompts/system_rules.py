@@ -82,8 +82,9 @@ def _format_risk_limits(
         lines.append(f"- Option DTE: at least {pluralize(min_dte, 'day')}")
     if risk.allow_short:
         lines.append(
-            "- Short selling enabled (stocks): selling beyond your held qty opens a short "
-            "(whole shares only)"
+            "- Short selling enabled (stocks): a sell with no shares held opens a short "
+            "(whole shares only). To flip long to short or short to long, close first, then "
+            "open the other side in a second order"
         )
     elif stocks_market:
         lines.append(

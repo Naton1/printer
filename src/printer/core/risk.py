@@ -59,22 +59,19 @@ def _unfilled_buys_note(amount: Decimal, orders: str = "buy orders") -> str:
 
 
 def _reserved_note(pending: _Reservations) -> str:
-    """Rejection-reason suffix naming what unfilled orders reserve and what frees
-    it: buys and short sales can be canceled, a spread only fills or expires
-    (day-only, and the agent can't cancel one)."""
+    """Rejection-reason suffix naming what unfilled orders reserve, spreads at their
+    max loss, so the agent knows cancelling stale orders frees the room."""
     buys, spreads = pending.total - pending.spreads, pending.spreads
     orders = "buy and short-sale orders" if pending.short_sales else "buy orders"
     if spreads <= ZERO:
         return _unfilled_buys_note(buys, orders)
-    spread_part = (
-        "for the max loss of your working spread orders until they fill or expire at the close"
+    spread_part = "for the max loss of your working spread orders"
+    reserved = (
+        f"${buys:.2f} reserved by your unfilled {orders} and ${spreads:.2f} {spread_part}"
+        if buys > ZERO
+        else f"${spreads:.2f} reserved {spread_part}"
     )
-    if buys <= ZERO:
-        return f" (includes ${spreads:.2f} reserved {spread_part})"
-    return (
-        f" (includes ${buys:.2f} reserved by your unfilled {orders} — cancel any you "
-        f"no longer want, to free room — and ${spreads:.2f} {spread_part})"
-    )
+    return f" (includes {reserved} — cancel any you no longer want, to free room)"
 
 
 def _new_symbols_note(pending: _Reservations) -> str:
@@ -473,7 +470,8 @@ class RiskManager:
         Args:
             order: The order to validate.
             virtual_positions: Strategy's current virtual positions.
-            quote: The market's per-share quote, None when there is none.
+            quote: The per-share side of the market's quote the order crosses
+                (the ask for a buy, the bid for a sell), None when there is none.
                 The order is valued at ``check_price`` of it; an order that
                 needs a quote and has none fails the value-based checks closed.
             pending_sell_qty: Total unfilled sell qty already pending for this

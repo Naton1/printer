@@ -1944,7 +1944,7 @@ class TestWorkingSpreadReservesMaxLoss:
         assert str(refused.value) == (
             "Risk check failed: Total exposure $5205.00 would exceed max_exposure $5200.00 "
             "(includes $200.00 reserved for the max loss of your working spread orders "
-            "until they fill or expire at the close)"
+            "— cancel any you no longer want, to free room)"
         )
 
     async def test_account_symbol_cap_leaves_options_out(
@@ -2295,7 +2295,7 @@ class TestWorkingSpreadRefusalReason:
         assert str(refused.value) == (
             "Risk check failed: Total exposure $1200.00 would exceed max_exposure $1000.00 "
             "(includes $600.00 reserved for the max loss of your working spread orders "
-            "until they fill or expire at the close)"
+            "— cancel any you no longer want, to free room)"
         )
 
     async def test_buys_and_spreads_named_apart(self, tracking_store: TrackingStore) -> None:
@@ -2308,9 +2308,8 @@ class TestWorkingSpreadRefusalReason:
             await _limit_order(stock, "AAPL", "buy", 3, 100.0)
         assert str(refused.value) == (
             "Risk check failed: Total exposure $1100.00 would exceed max_exposure $1000.00 "
-            "(includes $200.00 reserved by your unfilled buy orders — cancel any you no "
-            "longer want, to free room — and $600.00 for the max loss of your working "
-            "spread orders until they fill or expire at the close)"
+            "(includes $200.00 reserved by your unfilled buy orders and $600.00 for the max "
+            "loss of your working spread orders — cancel any you no longer want, to free room)"
         )
 
     async def test_a_replace_names_the_spread_part(self, tracking_store: TrackingStore) -> None:
@@ -2326,7 +2325,7 @@ class TestWorkingSpreadRefusalReason:
         assert str(refused.value) == (
             "Risk check failed: Total exposure $1100.00 would exceed max_exposure $1000.00 "
             "(includes $600.00 reserved for the max loss of your working spread orders "
-            "until they fill or expire at the close)"
+            "— cancel any you no longer want, to free room)"
         )
 
     async def test_buys_alone_read_as_before(self, tracking_store: TrackingStore) -> None:

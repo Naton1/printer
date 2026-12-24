@@ -810,9 +810,9 @@ class TestPremiumNotionalRiskCheck:
             )
 
         await buy()
-        # 2 contracts x $1.50 mid x 100 = $300.
+        # 2 contracts x $1.51 ask x 100 = $302.
         assert await tracking_store.get_pending_buy_notional_by_symbol("sess-opt") == {
-            occ: Decimal("300.00")
+            occ: Decimal("302.00")
         }
         with pytest.raises(ToolError, match="reserved by your unfilled buy orders"):
             await buy()

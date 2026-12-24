@@ -527,16 +527,10 @@ class TestAlpacaClientCancelOrder:
         await client.cancel_order("order-1")
         client._http.request.assert_awaited_once()
 
-    async def test_cancel_422_is_treated_as_noop(self) -> None:
-        # A benign double-cancel race (order already canceling) returns 422 —
-        # the adapter swallows it; the caller re-reads the real status.
+    @pytest.mark.parametrize("status", [422, 500])
+    async def test_cancel_error_propagates(self, status: int) -> None:
         client = _make_client()
-        client._request = AsyncMock(side_effect=AlpacaAPIError(422, "order pending cancel"))
-        await client.cancel_order("ord-1")  # must not raise
-
-    async def test_cancel_non_422_error_propagates(self) -> None:
-        client = _make_client()
-        client._request = AsyncMock(side_effect=AlpacaAPIError(500, "server error"))
+        client._request = AsyncMock(side_effect=AlpacaAPIError(status, "refused"))
         with pytest.raises(AlpacaAPIError):
             await client.cancel_order("ord-1")
 
