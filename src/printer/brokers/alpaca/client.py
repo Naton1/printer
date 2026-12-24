@@ -561,7 +561,8 @@ class AlpacaClient(AsyncHttpClient):
         if stop_price is not None:
             body["stop_price"] = str(stop_price)
         if trail_percent is not None:
-            body["trail_percent"] = str(trail_percent)
+            # The replace body's trailing field is `trail`, in the order's own trail unit.
+            body["trail"] = str(trail_percent)
         if time_in_force is not None:
             body["time_in_force"] = time_in_force.value
         if client_order_id is not None:
