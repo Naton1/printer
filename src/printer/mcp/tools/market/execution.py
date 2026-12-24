@@ -291,16 +291,15 @@ async def _read_back_cancel(
     return replace(outcome, refusal=refusal)
 
 
-async def _settle_replaced(state: BaseServerState, replaced_id: str) -> None:
-    """Settle the order a replacement replaced, if reconciliation hasn't yet, so the
-    replacement's own fills book now; a failed read leaves that to reconciliation."""
-    replaced = await state.tracker.get_session_order(replaced_id)
-    if replaced is None or replaced.replacement_fill_checked:
-        return
+async def _settle_replaced(state: BaseServerState, replaced: OrderLog) -> None:
+    """Settle an order a replacement replaced, so the replacement's own fills book
+    now; a failed read leaves that to reconciliation."""
     try:
-        broker_order = await state.get_broker_order(replaced_id)
+        broker_order = await state.get_broker_order(replaced.order_id)
     except Exception as e:
-        logger.warning("replaced_order_read_failed", order_id=replaced_id, error=error_text(e))
+        logger.warning(
+            "replaced_order_read_failed", order_id=replaced.order_id, error=error_text(e)
+        )
         return
     filled_qty, filled_avg, fee = _reported_fill(state, broker_order, replaced)
     await state.virtual_book.settle_replaced_order(
@@ -316,8 +315,8 @@ async def _settle_replaced(state: BaseServerState, replaced_id: str) -> None:
 async def record_broker_readback(state: BaseServerState, order: OrderLog) -> CancelOutcome:
     """Read an order back from the broker, book any fill, and record its status. A
     replacement's replaced order is settled first, so its own fills book at once."""
-    if order.replaces_order_id is not None:
-        await _settle_replaced(state, order.replaces_order_id)
+    if (replaced := await state.virtual_book.unsettled_replaced_order(order)) is not None:
+        await _settle_replaced(state, replaced)
     broker_order = await state.get_broker_order(order.order_id)
     filled_qty, filled_avg, fee = _reported_fill(state, broker_order, order)
     status = broker_order.status.value

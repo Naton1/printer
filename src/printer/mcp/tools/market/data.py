@@ -126,7 +126,7 @@ async def get_asset_impl(
         return await state.broker.get_asset(sym)
     except state.broker_errors as e:
         if state.broker.error_status_code(e) == 404:
-            raise ToolError(f"Asset not found: {symbol}") from e
+            raise ToolError(f"Asset not found: {sym}") from e
         raise
 
 

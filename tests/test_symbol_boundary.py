@@ -1,5 +1,5 @@
-"""A market tool's symbol argument is trimmed, upper-cased and matched to the tool's
-market before anything below the tool sees it."""
+"""A market tool's symbol argument is trimmed, rid of format characters, upper-cased
+and matched to the tool's market before anything below the tool sees it."""
 
 from __future__ import annotations
 
@@ -25,7 +25,9 @@ from printer.mcp.tools.market.options import (
 )
 from printer.mcp.tools.market.trading import (
     STOCK_TOOLS,
+    close_stock_position,
     get_stock_quote,
+    get_stock_quotes,
     place_stock_order,
     replace_stock_order,
 )
@@ -33,7 +35,7 @@ from printer.support.types import MarketType
 from printer.support.utils import ZERO
 from printer.tracking.store import TrackingStore
 from printer.trading.models import Order, OrderRequest, OrderSide, OrderStatus, TimeInForce
-from tests.helpers import make_base_state_kwargs, make_ctx
+from tests.helpers import make_base_state_kwargs, make_ctx, seed_position
 
 _SID = "boundary-session"
 _OCC = "SPY270115C00600000"
@@ -134,6 +136,8 @@ async def _states(
     [
         (MarketType.STOCKS, " aapl ", "AAPL"),
         (MarketType.STOCKS, "brk-b", "BRK.B"),
+        (MarketType.STOCKS, "IN\u200bTC", "INTC"),
+        (MarketType.STOCKS, "T\ufeffLT", "TLT"),
         (MarketType.CRYPTO, "btc/usd", "BTC/USD"),
         (MarketType.OPTIONS, _OCC.lower(), _OCC),
     ],
@@ -170,6 +174,45 @@ async def test_stock_order_refuses_what_the_broker_reads_as_a_pair(symbol: str) 
         f"Not a stock ticker: {symbol!r}. Use the ticker like AAPL or BRK.B."
     )
     assert state.broker.mock_calls == []
+
+
+@pytest.mark.parametrize("symbol", ["C E G", "F\tC", "A\nA", "T\nX", "A\x00A"])
+async def test_a_ticker_split_by_a_space_or_control_character_is_refused(symbol: str) -> None:
+    """Only format characters are dropped: letters split by whitespace or another
+    control character stay split, so they aren't fused into another ticker."""
+    state = _unreached_state()
+    with pytest.raises(ToolError) as refused:
+        await place_stock_order(symbol=symbol, qty=1, side="buy", ctx=make_ctx(state))
+    assert str(refused.value) == (
+        f"Not a stock ticker: {symbol!r}. Use the ticker like AAPL or BRK.B."
+    )
+    assert state.broker.mock_calls == []
+
+
+async def test_a_close_split_by_a_tab_leaves_the_fused_ticker_alone(
+    tracking_store: TrackingStore,
+) -> None:
+    stock, _, _ = await _states(tracking_store)
+    await seed_position(tracking_store, _SID, "FC", "10", "40", "0")
+    with pytest.raises(ToolError):
+        await close_stock_position(symbol="F\tC", ctx=make_ctx(stock))
+    stock.broker.submit_order.assert_not_awaited()
+
+
+async def test_a_data_tool_keeps_a_newline_inside_a_symbol(tracking_store: TrackingStore) -> None:
+    stock, _, _ = await _states(tracking_store)
+    stock.market_data.get_latest_quotes = AsyncMock(return_value=[])
+    await get_stock_quotes(symbols="AAPL\nMSFT", ctx=make_ctx(stock))
+    stock.market_data.get_latest_quotes.assert_awaited_once_with(["AAPL\nMSFT"])
+
+
+async def test_a_data_tool_drops_an_invisible_character_inside_a_listed_ticker(
+    tracking_store: TrackingStore,
+) -> None:
+    stock, _, _ = await _states(tracking_store)
+    stock.market_data.get_latest_quotes = AsyncMock(return_value=[])
+    await get_stock_quotes(symbols="AAPL,IN\u200bTC", ctx=make_ctx(stock))
+    stock.market_data.get_latest_quotes.assert_awaited_once_with(["AAPL", "INTC"])
 
 
 async def test_stock_data_tool_takes_a_long_symbol() -> None:

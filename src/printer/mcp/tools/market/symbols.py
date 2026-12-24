@@ -8,6 +8,7 @@ function-scoped import to break the cycle.
 from __future__ import annotations
 
 import re
+import unicodedata
 
 from fastmcp.exceptions import ToolError
 
@@ -17,14 +18,18 @@ from printer.support.utils import pluralize
 
 # Exchanges issue root symbols of one to five letters; a class or issue suffix follows a dot.
 _STOCK_TICKER = re.compile(r"[A-Z]{1,5}(\.[A-Z0-9.]+)?")
+# A model can emit a format character (a zero-width space, a byte-order mark) inside a
+# ticker, unseen. Control characters, whitespace among them, stay and are refused.
+_FORMAT = "Cf"
 
 
 def canonical_symbol(symbol: str, market: MarketType) -> str:
-    """*symbol* as everything below a *market* tool sees it: trimmed, upper case, a
-    stock's share class after a dot. Raises ``ToolError`` for another market's symbol,
-    which would be risk-checked, priced and booked as this one's.
+    """*symbol* as everything below a *market* tool sees it: trimmed, without format
+    characters, upper case, a stock's share class after a dot. Raises ``ToolError`` for
+    another market's symbol, which would be risk-checked, priced and booked as this one's.
     """
-    sym = symbol.strip().upper()
+    sym = "".join(c for c in symbol if unicodedata.category(c) != _FORMAT)
+    sym = sym.strip().upper()
     if market == MarketType.STOCKS:
         sym = sym.replace("-", ".")  # screeners print BRK-B, the broker lists BRK.B
     actual = classify_symbol(sym)

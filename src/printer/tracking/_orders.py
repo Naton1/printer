@@ -409,6 +409,14 @@ class OrdersMixin(OrderVersionsMixin):
         row = await cursor.fetchone()
         return row_to_order(row) if row else None
 
+    async def get_order_classes(self, order_ids: Iterable[str]) -> dict[str, str]:
+        """``order_class`` by order ID, for those of ``order_ids`` on record."""
+        ph, ids = _in_clause(order_ids)
+        cursor = await self._conn.execute(
+            f"SELECT order_id, order_class FROM orders WHERE order_id IN ({ph})", ids
+        )
+        return {r["order_id"]: r["order_class"] for r in await cursor.fetchall()}
+
     async def get_linked_orders(self, order_id: str) -> list[OrderLog]:
         """Orders sharing a bracket/OCO group with ``order_id``, excluding it.
 

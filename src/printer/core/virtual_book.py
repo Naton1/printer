@@ -770,7 +770,7 @@ class VirtualBook:
         """
         if filled_qty <= row.filled_qty:
             return False, False
-        if filled_avg_price is None or await self._replaced_order_unsettled(row):
+        if filled_avg_price is None or await self.unsettled_replaced_order(row) is not None:
             return False, True
         try:
             await self.record_fill(
@@ -781,14 +781,14 @@ class VirtualBook:
             return False, True
         return True, False
 
-    async def _replaced_order_unsettled(self, row: OrderLog) -> bool:
-        """Whether ``row`` replaced an order whose final fills aren't settled: its
+    async def unsettled_replaced_order(self, row: OrderLog) -> OrderLog | None:
+        """The order ``row`` replaced, while its final fills aren't settled: ``row``'s
         cumulative totals carry that order's fills, which only its final state
-        tells apart from its own."""
+        tells apart from its own. None once settled, or when ``row`` replaced none."""
         if row.replaces_order_id is None:
-            return False
+            return None
         replaced = await self._store.get_session_order(row.replaces_order_id)
-        return replaced is not None and replaced.replacement_fill_checked == 0
+        return replaced if replaced is not None and replaced.replacement_fill_checked == 0 else None
 
     async def record_order_status(
         self, order_id: str, status: str, *, if_status: str | None = None
@@ -898,7 +898,7 @@ class VirtualBook:
         totals. The new order opens at them without booking them, so its fills
         book only past them; ``original``'s own row books its fills. The answer
         can miss a fill landing with it, so the new order books nothing until
-        ``verify_replaced_order_fills`` reopens it at ``original``'s final totals.
+        ``settle_replaced_order`` reopens it at ``original``'s final totals.
         """
         # Mark as replaced AND flag for fill verification in one update —
         # reconciliation will check if the broker partially filled this order
@@ -1512,19 +1512,9 @@ class VirtualBook:
         *,
         broker: Broker | None = None,
     ) -> int:
-        """Settle replaced orders that haven't been checked, oldest first.
-
-        When an order is replaced, partial fills may exist at the broker
-        that weren't recorded before the old order was marked terminal.
-        This fetches the broker's state and records any missed fills. Once the
-        broker reports the order final, it takes the broker's status, and its
-        replacement opens at its final fill totals, which the replacement's
-        cumulative totals carry: until then the replacement books nothing. An
-        order stays unchecked while its fetch fails (unless the broker no longer
-        has it), the broker hasn't finished it (``pending_replace``), or it has a
-        fill that can't be booked yet (no price, or a failed write), so a later
-        pass settles it.
-        """
+        """Settle each replaced order not yet checked, oldest first, from its broker
+        report (``settle_replaced_order``). One whose fetch fails stays unchecked
+        for a later pass, unless the broker no longer has it."""
         unchecked = await self._store.get_unchecked_replaced_orders(session_ids)
         if not unchecked:
             return 0

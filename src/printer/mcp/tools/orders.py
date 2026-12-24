@@ -114,7 +114,7 @@ async def get_orders(
         session_id, open_only=open_only, cycle_id=resolved_cycle_id, symbols=symbols
     )
 
-    orders = [OrderSummary.from_order(o) for o in rows]
+    orders = await _order_summaries(state, rows)
     orders, _ = take_within_budget(orders, PAGE_BUDGET_CHARS)
     return OrdersPage(
         orders=orders,
@@ -153,7 +153,20 @@ async def get_order(
     """
     state: BaseServerState = get_state(ctx)
     order = await require_session_order(state, order_id)
-    return OrderSummary.from_order(order)
+    return (await _order_summaries(state, [order]))[0]
+
+
+async def _order_summaries(state: BaseServerState, rows: list[OrderLog]) -> list[OrderSummary]:
+    """``rows`` as the agent sees them: an exit leg, whose row is stored ``simple``,
+    shows its parent's class (bracket, oco or oto), as the broker classes it."""
+    classes = {o.order_id: o.order_class for o in rows}
+    parents = {o.parent_order_id for o in rows if o.parent_order_id} - classes.keys()
+    if parents:
+        classes |= await state.tracker.get_order_classes(parents)
+    return [
+        OrderSummary.from_order(o, classes.get(o.parent_order_id) if o.parent_order_id else None)
+        for o in rows
+    ]
 
 
 @tool_spec(LOCAL_READ, tags=CORE_TAG)

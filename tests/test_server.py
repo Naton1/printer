@@ -2346,6 +2346,88 @@ class TestGetOrder:
             await get_order(order_id="ord-1", ctx=ctx)
 
 
+class TestExitLegClass:
+    """An exit leg's row is stored simple; the agent sees its group's class, as the
+    broker gives it."""
+
+    async def _bracket(self, state: StockServerState) -> Order:
+        _accept_unfilled(state)
+        return await place_stock_order(
+            symbol="XYZ",
+            qty=10.0,
+            side="buy",
+            order_type="limit",
+            limit_price=100.0,
+            order_class="bracket",
+            take_profit_limit_price=110.0,
+            stop_loss_stop_price=90.0,
+            ctx=make_ctx(state),
+        )
+
+    async def test_bracket_exits_show_bracket(self, tracking_store: TrackingStore) -> None:
+        state = await _make_stock_state(tracking_store)
+        entry = await self._bracket(state)
+        ctx = make_ctx(state)
+
+        listed = {o.order_id: o.order_class for o in (await get_orders(ctx=ctx)).orders}
+        assert listed == {entry.id: "bracket", "leg-tp-1": "bracket", "leg-sl-1": "bracket"}
+
+        # Filled, the entry leaves the open list: its class is read for its exits.
+        await tracking_store.update_session_order(entry.id, status="filled")
+        open_orders = (await get_orders(open_only=True, ctx=ctx)).orders
+        assert {o.order_id: o.order_class for o in open_orders} == {
+            "leg-tp-1": "bracket",
+            "leg-sl-1": "bracket",
+        }
+        assert (await get_order(order_id="leg-sl-1", ctx=ctx)).order_class == "bracket"
+        stored = await tracking_store.get_session_order("leg-sl-1")
+        assert stored is not None and stored.order_class == "simple"
+
+    async def test_repriced_exit_keeps_its_group_class(self, tracking_store: TrackingStore) -> None:
+        state = await _make_stock_state(tracking_store)
+        await self._bracket(state)
+        state.broker.replace_order.return_value = _sample_order(
+            order_id="sl-2", symbol="XYZ", order_type=OrderType.STOP
+        ).model_copy(update={"side": OrderSide.SELL, "stop_price": Decimal("95")})
+
+        await replace_stock_order(order_id="leg-sl-1", stop_price=95.0, ctx=make_ctx(state))
+        assert (await get_order(order_id="sl-2", ctx=make_ctx(state))).order_class == "bracket"
+
+    @pytest.mark.parametrize("group", ["oco", "oto"])
+    async def test_other_leg_shows_its_group(
+        self, tracking_store: TrackingStore, group: str
+    ) -> None:
+        state = await _make_stock_state(tracking_store)
+        for oid, parent, order_class in (("first", None, group), ("exit", "first", "simple")):
+            await state.virtual_book.record_order(
+                oid,
+                f"c-{oid}",
+                state.session_id,
+                "test-strategy",
+                "XYZ",
+                OrderSide.SELL,
+                Decimal("10"),
+                parent_order_id=parent,
+                order_class=order_class,
+            )
+        await state.virtual_book.record_order(
+            "plain",
+            "c-plain",
+            state.session_id,
+            "test-strategy",
+            "ABC",
+            OrderSide.BUY,
+            Decimal("1"),
+        )
+
+        listed = (await get_orders(ctx=make_ctx(state))).orders
+        assert {o.order_id: o.order_class for o in listed} == {
+            "first": group,
+            "exit": group,
+            "plain": "simple",
+        }
+
+
 class TestOrderIdPrefix:
     """Order IDs resolve from an abbreviation the way short git hashes do."""
 
@@ -5902,6 +5984,34 @@ class TestReplaceBracketLeg:
     $263.50.
     """
 
+    # The broker's answers to a re-price of the entry to $251 and of the
+    # take-profit to $263.50.
+    _NEW_ENTRY = Order(
+        id="ord-parent-2",
+        symbol="IBM",
+        qty=Decimal("5"),
+        filled_qty=ZERO,
+        side=OrderSide.BUY,
+        order_type=OrderType.LIMIT,
+        time_in_force=TimeInForce.DAY,
+        status=OrderStatus.NEW,
+        limit_price=Decimal("251"),
+        order_class=OrderClass.BRACKET,
+        replaces="ord-parent",
+    )
+    _NEW_TP = Order(
+        id="leg-tp-2",
+        symbol="IBM",
+        qty=Decimal("5"),
+        filled_qty=ZERO,
+        side=OrderSide.SELL,
+        order_type=OrderType.LIMIT,
+        time_in_force=TimeInForce.DAY,
+        status=OrderStatus.NEW,
+        limit_price=Decimal("263.50"),
+        replaces="leg-tp",
+    )
+
     @staticmethod
     async def _setup_bracket(
         tracking_store: TrackingStore,
@@ -5973,18 +6083,7 @@ class TestReplaceBracketLeg:
     @staticmethod
     async def _amend_tp(state: StockServerState) -> Order:
         """Amend the take-profit to $263.50: the broker answers leg-tp-2."""
-        state.broker.replace_order.return_value = Order(
-            id="leg-tp-2",
-            symbol="IBM",
-            qty=Decimal("5"),
-            filled_qty=Decimal("0"),
-            side=OrderSide.SELL,
-            order_type=OrderType.LIMIT,
-            time_in_force=TimeInForce.DAY,
-            status=OrderStatus.NEW,
-            limit_price=Decimal("263.50"),
-            replaces="leg-tp",
-        )
+        state.broker.replace_order.return_value = TestReplaceBracketLeg._NEW_TP
         return await replace_stock_order(order_id="leg-tp", limit_price=263.50, ctx=make_ctx(state))
 
     async def _amend_take_profit(
@@ -6008,19 +6107,7 @@ class TestReplaceBracketLeg:
         """Re-price the resting entry to $251: the broker's replacement ord-parent-2
         works the same two exits."""
         await TestReplaceBracketLeg._setup_bracket(tracking_store)
-        state.broker.replace_order.return_value = Order(
-            id="ord-parent-2",
-            symbol="IBM",
-            qty=Decimal("5"),
-            filled_qty=ZERO,
-            side=OrderSide.BUY,
-            order_type=OrderType.LIMIT,
-            time_in_force=TimeInForce.DAY,
-            status=OrderStatus.NEW,
-            limit_price=Decimal("251"),
-            order_class=OrderClass.BRACKET,
-            replaces="ord-parent",
-        )
+        state.broker.replace_order.return_value = TestReplaceBracketLeg._NEW_ENTRY
         await replace_stock_order(order_id="ord-parent", limit_price=251.0, ctx=make_ctx(state))
 
     async def test_exits_follow_a_repriced_entry_and_stay_amendable(
@@ -6056,33 +6143,7 @@ class TestReplaceBracketLeg:
         the take-profit's re-price reads its group after the entry's lands."""
         state = await _make_stock_state(tracking_store)
         await self._setup_bracket(tracking_store)
-        answers = {
-            "ord-parent": Order(
-                id="ord-parent-2",
-                symbol="IBM",
-                qty=Decimal("5"),
-                filled_qty=ZERO,
-                side=OrderSide.BUY,
-                order_type=OrderType.LIMIT,
-                time_in_force=TimeInForce.DAY,
-                status=OrderStatus.NEW,
-                limit_price=Decimal("251"),
-                order_class=OrderClass.BRACKET,
-                replaces="ord-parent",
-            ),
-            "leg-tp": Order(
-                id="leg-tp-2",
-                symbol="IBM",
-                qty=Decimal("5"),
-                filled_qty=ZERO,
-                side=OrderSide.SELL,
-                order_type=OrderType.LIMIT,
-                time_in_force=TimeInForce.DAY,
-                status=OrderStatus.NEW,
-                limit_price=Decimal("263.50"),
-                replaces="leg-tp",
-            ),
-        }
+        answers = {"ord-parent": self._NEW_ENTRY, "leg-tp": self._NEW_TP}
 
         async def replace(order_id: str, **_: object) -> Order:
             if order_id == "ord-parent":
@@ -6349,10 +6410,11 @@ class TestReplacePartFilled:
         status: OrderStatus = OrderStatus.NEW,
         limit: str = "12.00",
         replaces: str | None = None,
+        symbol: str = "XYZ",
     ) -> Order:
         return Order(
             id=order_id,
-            symbol="XYZ",
+            symbol=symbol,
             qty=Decimal(qty),
             filled_qty=Decimal(filled),
             filled_avg_price=opt_decimal(avg),
@@ -6729,18 +6791,7 @@ class TestReplacePartFilled:
         of it fill. Under the lock 4 are left to sell, and 4 are held."""
         state = await self._state(tracking_store)
         await seed_position(tracking_store, "test-session", "XYZ", "10", "40", "0")
-        await tracking_store.record_session_order(
-            order_id="s",
-            client_order_id="ptr-test-s",
-            session_id="test-session",
-            strategy_name="test-strategy",
-            symbol="XYZ",
-            side="sell",
-            qty=Decimal("10"),
-            order_type="limit",
-            limit_price=Decimal("45"),
-            status="new",
-        )
+        await self._place(state, self._order("s", side=OrderSide.SELL, qty="10", limit="45"))
         answer = self._order(
             "s2",
             side=OrderSide.SELL,
@@ -6751,12 +6802,9 @@ class TestReplacePartFilled:
             limit="44",
             replaces="s",
         )
-        state.broker.replace_order.return_value = answer
         lock = state.virtual_book.session_order_lock("test-session")
         await lock.acquire()
-        replace = asyncio.create_task(
-            replace_stock_order(order_id="s", limit_price=44.0, ctx=make_ctx(state))
-        )
+        replace = asyncio.create_task(self._replace(state, "s", answer, limit_price=44.0))
         await asyncio.sleep(0.05)
         await state.virtual_book.record_fill_and_status(
             "s", Decimal("6"), Decimal("45"), "partially_filled"
@@ -6790,17 +6838,7 @@ class TestReplacePartFilled:
             order_type="limit",
             limit_price=Decimal("205"),
         )
-        a = Order(
-            id="a",
-            symbol=occ,
-            qty=Decimal("10"),
-            filled_qty=ZERO,
-            side=OrderSide.BUY,
-            order_type=OrderType.LIMIT,
-            time_in_force=TimeInForce.DAY,
-            status=OrderStatus.NEW,
-            limit_price=Decimal("2.05"),
-        )
+        a = self._order("a", qty="10", limit="2.05", symbol=occ)
         part = self._filled(a, "4", "2.00", OrderStatus.PARTIALLY_FILLED)
         await _reconcile_test_session(state, [part])
         answer = part.model_copy(
@@ -7305,8 +7343,9 @@ class TestGetStockAsset:
         state = await _make_stock_state(tracking_store)
         state.broker.get_asset.side_effect = AlpacaAPIError(404, "Not found")
         ctx = make_ctx(state)
-        with pytest.raises(ToolError, match="Asset not found"):
-            await get_stock_asset("INVALID", ctx=ctx)
+        with pytest.raises(ToolError) as refused:
+            await get_stock_asset("inv\u200balid", ctx=ctx)
+        assert str(refused.value) == "Asset not found: INVALID"
 
 
 # ── get_crypto_assets ────────────────────────────────────────────────────

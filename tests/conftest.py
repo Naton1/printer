@@ -461,6 +461,12 @@ class SeededDemo:
     now: datetime
 
 
+# Where the shared demo's story ends: noon on a Wednesday in New York, the market open
+# and each active watcher past its first check, so every kind of page has a record.
+# Fixed, because the story is laid out from it: every run seeds the same rows.
+DEMO_NOW = datetime(2026, 12, 16, 17, 0, tzinfo=UTC)
+
+
 @pytest.fixture(scope="session")
 def seeded_demo(tmp_path_factory: pytest.TempPathFactory) -> SeededDemo:
     """One demo for the whole run, xdist workers included: seeding writes weeks of
@@ -472,13 +478,11 @@ def seeded_demo(tmp_path_factory: pytest.TempPathFactory) -> SeededDemo:
     # Under xdist each worker's basetemp sits in the run's own directory.
     base = tmp_path_factory.getbasetemp()
     shared = base.parent if os.environ.get("PYTEST_XDIST_WORKER") else base
-    files, stamp = DemoFiles(shared / "demo"), shared / "demo-now"
+    files = DemoFiles(shared / "demo")
     with FileLock(shared / "demo.lock"):
-        if not stamp.exists():
-            now = datetime.now(UTC)
-            asyncio.run(files.prepare(now))
-            stamp.write_text(now.isoformat())
-    return SeededDemo(files, datetime.fromisoformat(stamp.read_text()))
+        if not files.db.exists():
+            asyncio.run(files.prepare(DEMO_NOW))
+    return SeededDemo(files, DEMO_NOW)
 
 
 def read_rows(db: Path, sql: str) -> list[sqlite3.Row]:

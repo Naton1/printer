@@ -294,8 +294,9 @@ class OrderSummary(BaseModel):
     invalidation: str | None = None
 
     @classmethod
-    def from_order(cls, order: OrderLog) -> OrderSummary:
-        """Construct from an OrderLog model."""
+    def from_order(cls, order: OrderLog, group_class: str | None = None) -> OrderSummary:
+        """Construct from an OrderLog model; an exit leg shows its group's
+        ``group_class``, the class the broker gives it."""
         return cls(
             order_id=order.order_id,
             client_order_id=order.client_order_id,
@@ -316,7 +317,7 @@ class OrderSummary(BaseModel):
             updated_at=(order.updated_at or order.created_at).isoformat(),
             total_fees=order.total_fees,
             parent_order_id=order.parent_order_id,
-            order_class=order.order_class,
+            order_class=group_class or order.order_class,
             thesis=order.thesis,
             invalidation=order.invalidation,
         )
