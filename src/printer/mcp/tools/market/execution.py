@@ -1072,9 +1072,9 @@ async def replace_order_impl(
     # in place of the spread's max loss.
     if original.order_class == OrderClass.MLEG.value:
         raise ToolError(
-            f"Order {order_id} is one leg of a spread order, which can't be replaced or "
-            "canceled: it works until it fills or expires at the close, reserving the max "
-            "loss of its unfilled part."
+            f"Order {order_id} is one leg of a spread order, which can't be re-priced: "
+            "cancel_order on it cancels the whole spread, then place the spread again at "
+            "the new price."
         )
     log = logger.bind(component=log_component, order_id=order_id, strategy=strategy)
 

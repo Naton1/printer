@@ -1266,7 +1266,7 @@ class TestSpreadLegCloseRiskReducing:
             pending_buy_qty=Decimal("1"),
         )
         assert not result.passed
-        assert result.rejection_kind == RejectionKind.MAX_EXPOSURE
+        assert result.rejection_kind == RejectionKind.MAX_POSITION_VALUE
 
 
 # ── T7: Chain response embeds underlying spot price ───────────────────────
