@@ -1291,6 +1291,72 @@ class TestPlaceOrderPriceGrid:
         [journaled] = await tracking_store.get_pending_session_orders(state.session_id)
         assert journaled.limit_price == Decimal("0.382")
 
+    async def test_sell_canceled_at_placement_frees_the_position_at_once(
+        self, tracking_store: TrackingStore
+    ) -> None:
+        """A gtc sell into the session's own resting bid, which the exchange cancels on
+        placement (nothing filled, nothing remaining), is final at once: the held
+        contract can be sold straight after."""
+        state, _ = await self._kalshi_state(
+            tracking_store,
+            mock_response(
+                json_data={"order_id": "k-sell", "fill_count": "0.00", "remaining_count": "0.00"}
+            ),
+            mock_response(
+                json_data={"order_id": "k-exit", "fill_count": "0.00", "remaining_count": "1.00"}
+            ),
+        )
+        vbook, sid = state.virtual_book, state.session_id
+        for order_id, status in (("k-held", "executed"), ("k-bid", "resting")):
+            await vbook.record_order(
+                order_id,
+                order_id,
+                sid,
+                "test-strategy",
+                "T:yes",
+                OrderSide.BUY,
+                Decimal("1"),
+                status=status,
+            )
+        await vbook.record_fill("k-held", Decimal("1"), Decimal("0.48"))
+        placed_at = datetime.now(UTC)
+        ctx = make_ctx(state)
+
+        result = await place_prediction_order(
+            ticker="T", action="sell", side="yes", count=1, yes_price=0.46, ctx=ctx
+        )
+
+        assert (result.status, result.filled_count, result.remaining_count) == (
+            ContractOrderStatus.CANCELED,
+            0,
+            0,
+        )
+        [ended] = await tracking_store.get_orders_terminal_since(sid, placed_at)
+        assert (ended.order_id, ended.status) == ("k-sell", "canceled")
+        assert [o.order_id for o in await tracking_store.get_pending_session_orders(sid)] == [
+            "k-bid"
+        ]
+        exit_order = await place_prediction_order(
+            ticker="T", action="sell", side="yes", count=1, yes_price=0.90, ctx=ctx
+        )
+        assert exit_order.status == ContractOrderStatus.RESTING
+
+    async def test_buy_canceled_at_placement_reserves_nothing(
+        self, tracking_store: TrackingStore
+    ) -> None:
+        receipt = {"order_id": "k-no", "fill_count": "0.00", "remaining_count": "0.00"}
+        state, _ = await self._kalshi_state(tracking_store, mock_response(json_data=receipt))
+
+        result = await place_prediction_order(
+            ticker="T", action="buy", side="no", count=1, yes_price=0.22, ctx=make_ctx(state)
+        )
+
+        assert result.status == ContractOrderStatus.CANCELED
+        row = await tracking_store.get_session_order("k-no")
+        assert row is not None and row.status == "canceled"
+        assert await tracking_store.get_pending_session_orders(state.session_id) == []
+        assert await tracking_store.get_pending_buy_notional_by_symbol(state.session_id) == {}
+
     async def test_price_past_kalshi_precision_is_refused(
         self, tracking_store: TrackingStore
     ) -> None:

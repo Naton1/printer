@@ -810,10 +810,11 @@ async def place_prediction_order(
     thin books sweep multiple price levels, and the price typically reverts afterward.
 
     Result status: 'executed' = fully filled; 'resting' = on the book awaiting a
-    match; 'canceled' = ioc/fok finished — the unfilled remainder was dropped, not
-    an error. An ioc can partially fill before cancelling, so check filled_count /
-    remaining_count before repricing a retry. avg_fill_price is per contract of
-    your side; a sell's taker/maker_fill_cost are in the opposite side's dollars.
+    match; 'canceled' = ended at placement with the unfilled remainder dropped, not
+    an error: an ioc/fok, or an order that would have traded against another order
+    resting in this account. Check filled_count before repricing a retry.
+    avg_fill_price is per contract of your side; a sell's taker/maker_fill_cost are
+    in the opposite side's dollars.
     """
     check_writable(ctx)
     state: PredictionServerState = get_state(ctx, market=MarketType.PREDICTION)

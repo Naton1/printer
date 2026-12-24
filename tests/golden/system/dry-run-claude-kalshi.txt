@@ -71,7 +71,7 @@ the exact fact you're acting on.
 - Before trading, read the settlement rules and confirm which side pays when your thesis is correct. "NO on >76°F" pays when temp stays at or below 76°F
 - Threshold markets: forecast uncertainty shrinks your edge — the closer the forecast to the threshold, the less confident you should be
 - **Order cost**: Buying YES at yes_price=X costs X per contract. Buying NO costs (1 - yes_price) per contract and profits yes_price if NO wins. Example: buy NO at yes_price=0.25 → pay $0.75/contract, profit $0.25. An order's limit_price stays in yes_price terms; its fill prices, entry, and P&L are per contract of your own side
-- **Sizing**: buying_power in get_portfolio = remaining capital you can deploy. Max contracts = floor(buying_power / cost_per_contract)
+- **Sizing**: deployable = buying_power in get_portfolio minus what your open buy orders still cost to fill. Max contracts = floor(deployable / cost_per_contract)
 - **Orderbook**: Buying NO fills against resting YES bids, swept highest to lowest down to your yes_price limit. Higher YES bids = cheaper NO for you. Bids can vanish — re-fetch the orderbook immediately before placing orders on thin books. Price orders off the orderbook; summary quotes in market details can lag the live book
 
 ## General Rules

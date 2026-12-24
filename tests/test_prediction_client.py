@@ -777,6 +777,59 @@ class TestKalshiClientSubmitOrder:
         assert order.filled_count == 0
 
     @pytest.mark.parametrize(
+        "fill",
+        [
+            {},
+            # filled up to the account's own resting order, the rest canceled
+            {"fill_count": "2.00", "average_fill_price": "0.40"},
+        ],
+    )
+    async def test_gtc_receipt_with_nothing_remaining_is_canceled(
+        self, fill: dict[str, str]
+    ) -> None:
+        """Self-trade prevention cancels at placement whatever hasn't filled; with
+        nothing remaining the order is over at the receipt."""
+        client = _mock_client()
+        client._http.request = AsyncMock(
+            return_value=_json_response(_receipt(remaining_count="0.00", **fill))
+        )
+        request = ContractOrderRequest(
+            ticker="T",
+            action=ContractAction.SELL,
+            side=ContractSide.YES,
+            count=5,
+            yes_price=Decimal("0.40"),
+        )
+        order = await client.submit_order(request)
+        assert order.status == ContractOrderStatus.CANCELED
+        assert order.filled_count == Decimal(fill.get("fill_count", "0"))
+        assert order.remaining_count == 0
+
+    @pytest.mark.parametrize(
+        ("fill", "status"),
+        [
+            ({}, ContractOrderStatus.RESTING),
+            ({"fill_count": "5.00", "average_fill_price": "0.40"}, ContractOrderStatus.EXECUTED),
+        ],
+    )
+    async def test_gtc_receipt_without_remaining_count_derives_it_from_the_fill(
+        self, fill: dict[str, str], status: ContractOrderStatus
+    ) -> None:
+        receipt = {k: v for k, v in _receipt(**fill).items() if k != "remaining_count"}
+        client = _mock_client()
+        client._http.request = AsyncMock(return_value=_json_response(receipt))
+        request = ContractOrderRequest(
+            ticker="T",
+            action=ContractAction.BUY,
+            side=ContractSide.YES,
+            count=5,
+            yes_price=Decimal("0.40"),
+        )
+        order = await client.submit_order(request)
+        assert order.status == status
+        assert order.remaining_count == 5 - order.filled_count
+
+    @pytest.mark.parametrize(
         ("tif", "fill_count", "status"),
         [
             # partial — the rest was canceled

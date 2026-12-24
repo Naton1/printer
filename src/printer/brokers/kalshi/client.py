@@ -22,7 +22,7 @@ from pydantic import BaseModel
 from printer.brokers.kalshi.auth import KalshiAuth
 from printer.config import Settings
 from printer.support.retry import AsyncHttpClient, BrokerAPIError, is_retryable_broker, retry_async
-from printer.support.utils import ONE, ZERO, safe_decimal, to_decimal
+from printer.support.utils import ONE, ZERO, opt_decimal, safe_decimal, to_decimal
 from printer.trading.models import UtcDatetime
 from printer.trading.prediction import (
     Balance,
@@ -144,32 +144,25 @@ def _order_from_v2_receipt(request: ContractOrderRequest, data: dict[str, Any]) 
     (still-supported) read endpoints next pass.
     """
     filled = safe_decimal(data.get("fill_count"))
-    remaining = safe_decimal(data.get("remaining_count"))
+    remaining = opt_decimal(data.get("remaining_count"))
+    remaining = request.count - filled if remaining is None else remaining
     avg_yes_raw = data.get("average_fill_price")
     priced_fill = filled > 0 and avg_yes_raw is not None
-    immediate = request.tif in {ContractTimeInForce.IOC, ContractTimeInForce.FOK}
-    if priced_fill:
-        if immediate:
-            # An IOC/FOK is done at the receipt: the exchange canceled whatever
-            # didn't fill, and the receipt's remaining count reads 0 either way.
-            status = (
-                ContractOrderStatus.EXECUTED
-                if filled >= request.count
-                else ContractOrderStatus.CANCELED
-            )
-        elif remaining <= 0:
-            status = ContractOrderStatus.EXECUTED
-        else:
-            status = ContractOrderStatus.RESTING
-    elif filled > 0:
+    # Done at the receipt: an IOC/FOK never rests, and an order with nothing
+    # remaining filled whole or had the rest canceled on placement (self-trade
+    # prevention).
+    done = request.tif in {ContractTimeInForce.IOC, ContractTimeInForce.FOK} or remaining <= 0
+    if filled > 0 and not priced_fill:
         # Fill reported but unpriced — stay non-terminal so pending-order
         # reconciliation recovers the fill economics from the read endpoint
         # (a terminal status here would freeze the order with zero fills).
         status = ContractOrderStatus.RESTING
-    elif immediate:
-        status = ContractOrderStatus.CANCELED
-    else:
+    elif not done:
         status = ContractOrderStatus.RESTING
+    elif filled >= request.count:
+        status = ContractOrderStatus.EXECUTED
+    else:
+        status = ContractOrderStatus.CANCELED
 
     bid = _is_bid(request.action, request.side)
     taker_fill_cost = ZERO

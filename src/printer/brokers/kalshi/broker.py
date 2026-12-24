@@ -167,8 +167,8 @@ NO costs (1 - yes_price) per contract and profits yes_price if NO wins. \
 Example: buy NO at yes_price=0.25 → pay $0.75/contract, profit $0.25. An \
 order's limit_price stays in yes_price terms; its fill prices, entry, and P&L \
 are per contract of your own side
-- **Sizing**: buying_power in get_portfolio = remaining capital you can \
-deploy. Max contracts = floor(buying_power / cost_per_contract)
+- **Sizing**: deployable = buying_power in get_portfolio minus what your open \
+buy orders still cost to fill. Max contracts = floor(deployable / cost_per_contract)
 - **Orderbook**: Buying NO fills against resting YES bids, swept highest \
 to lowest down to your yes_price limit. Higher YES bids = cheaper NO \
 for you. Bids can vanish — re-fetch the orderbook immediately before \
