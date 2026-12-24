@@ -37,6 +37,7 @@ from printer.tracking.models import (
 )
 from printer.tracking.store import TrackingStore
 from printer.trading.models import (
+    FINAL_ORDER_STATUSES,
     TERMINAL_ORDER_STATUSES,
     IncomeActivity,
     Order,
@@ -764,11 +765,12 @@ class VirtualBook:
         """Book a broker-reported cumulative fill past what ``row`` has booked.
 
         Returns (booked, unbooked): whether this call booked it, and whether a
-        reported fill is still unbooked — no price yet, or a failed write.
+        reported fill is still unbooked — no price yet, a replaced order whose
+        final fills aren't settled yet, or a failed write.
         """
         if filled_qty <= row.filled_qty:
             return False, False
-        if filled_avg_price is None:
+        if filled_avg_price is None or await self._replaced_order_unsettled(row):
             return False, True
         try:
             await self.record_fill(
@@ -778,6 +780,15 @@ class VirtualBook:
             self._log.error("fill_record_failed", order_id=row.order_id, error=error_text(e))
             return False, True
         return True, False
+
+    async def _replaced_order_unsettled(self, row: OrderLog) -> bool:
+        """Whether ``row`` replaced an order whose final fills aren't settled: its
+        cumulative totals carry that order's fills, which only its final state
+        tells apart from its own."""
+        if row.replaces_order_id is None:
+            return False
+        replaced = await self._store.get_session_order(row.replaces_order_id)
+        return replaced is not None and replaced.replacement_fill_checked == 0
 
     async def record_order_status(
         self, order_id: str, status: str, *, if_status: str | None = None
@@ -885,7 +896,9 @@ class VirtualBook:
         ``total_fees`` are the fills the broker reports the new order with when
         it accepts the replace: ``original``'s, carried over in its cumulative
         totals. The new order opens at them without booking them, so its fills
-        book only past them; ``original``'s own row books its fills.
+        book only past them; ``original``'s own row books its fills. The answer
+        can miss a fill landing with it, so the new order books nothing until
+        ``verify_replaced_order_fills`` reopens it at ``original``'s final totals.
         """
         # Mark as replaced AND flag for fill verification in one update —
         # reconciliation will check if the broker partially filled this order
@@ -1444,6 +1457,54 @@ class VirtualBook:
             )
         return changed
 
+    async def settle_replaced_order(
+        self,
+        order_log: OrderLog,
+        filled_qty: Decimal,
+        filled_avg_price: Decimal | None,
+        status: str,
+        *,
+        fee: Decimal,
+        broker: Broker | None,
+    ) -> bool:
+        """Book the fills a replaced order's broker report shows past its row and,
+        once the report is final, settle it: its replacement opens at its final
+        totals, it is marked checked, and it takes the broker's status.
+
+        Returns whether it settled: not while a fill can't be booked yet (no
+        price, or a failed write, logged already) or the order isn't final.
+        """
+        oid = order_log.order_id
+        booked, unbooked = await self._book_reported_fill(
+            order_log, filled_qty, filled_avg_price, fee=fee, broker=broker
+        )
+        if unbooked:
+            if filled_avg_price is None:
+                self._log.warning(
+                    "replaced_order_fill_unpriced", order_id=oid, filled_qty=str(filled_qty)
+                )
+            return False
+        if booked:
+            self._log.info(
+                "replaced_order_fill_recovered",
+                order_id=oid,
+                filled_qty=str(filled_qty),
+                session_id=order_log.session_id,
+                symbol=order_log.symbol,
+            )
+        if status not in FINAL_ORDER_STATUSES:
+            return False
+        await self._store.open_replacement_at(
+            oid,
+            filled_qty=filled_qty,
+            filled_avg_price=position_unit_price(order_log.symbol, filled_avg_price),
+            total_fees=fee,
+        )
+        await self._store.update_session_order(oid, replacement_fill_checked=1)
+        if status != order_log.status:  # filled as the replace landed
+            await self.record_order_status(oid, status)
+        return True
+
     async def verify_replaced_order_fills(
         self,
         get_order_fn: Callable[[OrderLog], Awaitable[ReconcilableOrder]],
@@ -1451,14 +1512,18 @@ class VirtualBook:
         *,
         broker: Broker | None = None,
     ) -> int:
-        """Verify broker fills on replaced orders that haven't been checked.
+        """Settle replaced orders that haven't been checked, oldest first.
 
         When an order is replaced, partial fills may exist at the broker
         that weren't recorded before the old order was marked terminal.
-        This fetches the broker's final state and records any missed fills. An
+        This fetches the broker's state and records any missed fills. Once the
+        broker reports the order final, it takes the broker's status, and its
+        replacement opens at its final fill totals, which the replacement's
+        cumulative totals carry: until then the replacement books nothing. An
         order stays unchecked while its fetch fails (unless the broker no longer
-        has it) or it has a fill that can't be booked yet (no price, or a failed
-        write), so a later pass books it.
+        has it), the broker hasn't finished it (``pending_replace``), or it has a
+        fill that can't be booked yet (no price, or a failed write), so a later
+        pass settles it.
         """
         unchecked = await self._store.get_unchecked_replaced_orders(session_ids)
         if not unchecked:
@@ -1479,32 +1544,15 @@ class VirtualBook:
                     verified += 1
                 continue
 
-            booked, unbooked = await self._book_reported_fill(
+            if await self.settle_replaced_order(
                 order_log,
                 broker_order.filled_qty,
                 broker_order.filled_avg_price,
+                broker_order.status.value,
                 fee=broker_order.total_fees or ZERO,
                 broker=broker,
-            )
-            if unbooked:  # left unchecked for the next pass; a failed write logged already
-                if broker_order.filled_avg_price is None:
-                    self._log.warning(
-                        "replaced_order_fill_unpriced",
-                        order_id=oid,
-                        filled_qty=str(broker_order.filled_qty),
-                    )
-                continue
-            if booked:
-                self._log.info(
-                    "replaced_order_fill_recovered",
-                    order_id=oid,
-                    filled_qty=str(broker_order.filled_qty),
-                    session_id=order_log.session_id,
-                    symbol=order_log.symbol,
-                )
-
-            await self._store.update_session_order(oid, replacement_fill_checked=1)
-            verified += 1
+            ):
+                verified += 1
 
         if verified:
             self._log.info("replaced_orders_verified", count=verified)

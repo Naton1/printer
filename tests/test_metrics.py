@@ -1919,14 +1919,6 @@ class TestFeeSummary:
         assert fees.total_fees == Decimal("2.00")
         assert fees.drag_pct is None
 
-    def test_a_replacement_counts_fees_past_those_it_opened_with(self) -> None:
-        """The $0.25 it opened with are the replaced order's own."""
-        orders = [
-            OrderFee("s", "AAPL", Decimal("0.25"), None),
-            OrderFee("s2", "AAPL", Decimal("0.62"), None, opening_fees=Decimal("0.25")),
-        ]
-        assert fee_summary(orders, []).total_fees == Decimal("0.62")
-
 
 class TestSymbolAttribution:
     def test_sorted_by_magnitude_with_win_rates(self) -> None:

@@ -999,12 +999,11 @@ class OrderFee(NamedTuple):
 
     order_id: str
     symbol: str
+    # The fees the order took itself: a replacement's leave out those it opened
+    # with, the replaced order's.
     fees: Decimal
     # When the order last filled; None for orders filled before the fill journal.
     filled_at: datetime | None
-    # Fees the order opened with: a replacement's for the fills it carried over,
-    # which the order it replaced booked.
-    opening_fees: Decimal = ZERO
 
 
 class FeeCorrection(BaseModel):

@@ -1421,7 +1421,8 @@ class TestVerifyReplacedOrderFills:
     async def test_multiple_replacements_chain(
         self, vbook: VirtualBook, tracking_store: TrackingStore
     ) -> None:
-        """Chain of replacements A→B→C: both A and B get verified."""
+        """Chain of replacements A→B→C: both A and B get verified, B's cumulative
+        totals carrying A's fills as the broker reports them."""
         # A → replaced by B
         await vbook.record_order(
             "ord-a", "ptr-test-a", "sess-1", "strat1", "AAPL", OrderSide.BUY, Decimal("10")
@@ -1436,9 +1437,9 @@ class TestVerifyReplacedOrderFills:
             if oid == "ord-a":
                 order.filled_qty = Decimal("3")
                 order.filled_avg_price = Decimal("100")
-            elif oid == "ord-b":
-                order.filled_qty = Decimal("2")
-                order.filled_avg_price = Decimal("105")
+            elif oid == "ord-b":  # A's 3 @ $100 and 2 of its own @ $105
+                order.filled_qty = Decimal("5")
+                order.filled_avg_price = Decimal("102")
             else:
                 raise AssertionError(f"Unexpected order fetch: {oid}")
             return order
@@ -1450,6 +1451,8 @@ class TestVerifyReplacedOrderFills:
         pos = await vbook.get_position("sess-1", "AAPL")
         assert pos is not None
         assert pos.qty == Decimal("5")
+        fills = await tracking_store.get_fill_events("sess-1", order_id="ord-b")
+        assert [(f.fill_qty, f.fill_price) for f in fills] == [(Decimal("2"), Decimal("105"))]
 
         # Both marked checked
         for oid in ("ord-a", "ord-b"):

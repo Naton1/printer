@@ -178,6 +178,18 @@ def _cancel_fill_fee(
     return ZERO
 
 
+def _reported_fill(
+    state: BaseServerState, broker_order: Order | ContractOrder, row: OrderLog
+) -> tuple[Decimal, Decimal | None, Decimal]:
+    """The filled qty, average price (per contract/share ``row`` holds) and
+    cumulative fees a broker order reports."""
+    filled_qty, filled_avg = _extract_cancel_fills(broker_order, row)
+    fee = ZERO
+    if filled_qty > ZERO and filled_avg is not None:
+        fee = _cancel_fill_fee(state, broker_order, filled_qty, filled_avg)
+    return filled_qty, filled_avg, fee
+
+
 @dataclass(frozen=True, slots=True)
 class CancelOutcome:
     """An order's state after a cancel request."""
@@ -279,13 +291,35 @@ async def _read_back_cancel(
     return replace(outcome, refusal=refusal)
 
 
+async def _settle_replaced(state: BaseServerState, replaced_id: str) -> None:
+    """Settle the order a replacement replaced, if reconciliation hasn't yet, so the
+    replacement's own fills book now; a failed read leaves that to reconciliation."""
+    replaced = await state.tracker.get_session_order(replaced_id)
+    if replaced is None or replaced.replacement_fill_checked:
+        return
+    try:
+        broker_order = await state.get_broker_order(replaced_id)
+    except Exception as e:
+        logger.warning("replaced_order_read_failed", order_id=replaced_id, error=error_text(e))
+        return
+    filled_qty, filled_avg, fee = _reported_fill(state, broker_order, replaced)
+    await state.virtual_book.settle_replaced_order(
+        replaced,
+        filled_qty,
+        filled_avg,
+        broker_order.status.value,
+        fee=fee,
+        broker=state_broker(state),
+    )
+
+
 async def record_broker_readback(state: BaseServerState, order: OrderLog) -> CancelOutcome:
-    """Read an order back from the broker, book any fill, and record its status."""
+    """Read an order back from the broker, book any fill, and record its status. A
+    replacement's replaced order is settled first, so its own fills book at once."""
+    if order.replaces_order_id is not None:
+        await _settle_replaced(state, order.replaces_order_id)
     broker_order = await state.get_broker_order(order.order_id)
-    filled_qty, filled_avg = _extract_cancel_fills(broker_order, order)
-    fee = ZERO
-    if filled_qty > ZERO and filled_avg is not None:
-        fee = _cancel_fill_fee(state, broker_order, filled_qty, filled_avg)
+    filled_qty, filled_avg, fee = _reported_fill(state, broker_order, order)
     status = broker_order.status.value
     pending = (
         await state.virtual_book.record_fill_and_status(
@@ -335,16 +369,31 @@ async def refresh_linked_orders(
 _MAX_ORDER_ID_CANDIDATES = 5
 
 
-async def require_session_order(state: BaseServerState, order_id: str) -> OrderLog:
+async def require_session_order(
+    state: BaseServerState, order_id: str, *, spread_as_leg: bool = False
+) -> OrderLog:
     """This session's order with ID ``order_id``, or the one order it abbreviates.
+    With ``spread_as_leg``, a spread order's own ID names its first leg.
 
-    Raises when no order matches, or when the prefix matches several — listing
-    them, so the caller can pick the full ID without another lookup.
+    Raises when no order matches (naming a spread's legs for a spread's ID), or
+    when the prefix matches several — listing them, so the caller can pick the
+    full ID without another lookup.
     """
     _, session_id = require_session(state)
     matches = await state.tracker.match_session_orders(
         session_id, order_id, limit=_MAX_ORDER_ID_CANDIDATES + 1
     )
+    if len(matches) == 1 and matches[0].order_id == order_id:
+        return matches[0]
+    # An exact spread ID outranks the leg IDs it might abbreviate.
+    legs = await state.tracker.get_spread_legs(session_id, order_id)
+    if legs and spread_as_leg:
+        return legs[0]
+    if legs:
+        raise ToolError(
+            f"Order {order_id} is a spread order, not one order: pass one of its "
+            f"legs' IDs ({', '.join(leg.order_id for leg in legs)})."
+        )
     if len(matches) == 1:
         return matches[0]
     if not matches:
@@ -1040,6 +1089,14 @@ def _replacement_reservation(
     return ReservationChange(before=before, after=reserved_notional(symbol, working, new_price))
 
 
+def _refuse_finished(order: OrderLog) -> None:
+    if order.status in TERMINAL_ORDER_STATUSES:
+        raise ToolError(
+            f"Order {order.order_id} is already {order.status}, so there is nothing to "
+            "replace — get_orders lists your open orders."
+        )
+
+
 async def replace_order_impl(
     ctx: Context | None,
     *,
@@ -1061,13 +1118,9 @@ async def replace_order_impl(
     state: EquityServerState = get_state(ctx, market=market)
     strategy, session_id = require_session(state)
     vbook = state.virtual_book
-    original = await require_session_order(state, order_id)
+    original = await require_session_order(state, order_id, spread_as_leg=True)
     order_id = original.order_id
-    if original.status in TERMINAL_ORDER_STATUSES:
-        raise ToolError(
-            f"Order {order_id} is already {original.status}, so there is nothing to "
-            "replace — get_orders lists your open orders."
-        )
+    _refuse_finished(original)
     # A leg re-priced alone would leave the package and reserve its own premium
     # in place of the spread's max loss.
     if original.order_class == OrderClass.MLEG.value:
@@ -1081,44 +1134,54 @@ async def replace_order_impl(
     # The stored symbol: a tool can't amend another market's order.
     canonical_symbol(original.symbol, state.market)
 
-    # OrderLog stores per-position-unit; invert via share_price() so the risk
-    # check sees per-share input.
-    eff_symbol = original.symbol
-    eff_side = original.side
-    eff_qty = to_decimal(qty) if qty is not None else original.qty
-    eff_limit = (
-        to_decimal(limit_price)
-        if limit_price is not None
-        else share_price(eff_symbol, original.limit_price)
-    )
-    eff_stop = (
-        to_decimal(stop_price)
-        if stop_price is not None
-        else share_price(eff_symbol, original.stop_price)
-    )
-    eff_trail = to_decimal(trail_percent) if trail_percent is not None else original.trail_percent
+    async with _order_locks(state, session_id, original.side):
+        # Read again under the lock, and use only that read: a replace that held it
+        # may have finished this order or moved it to a new parent (its bracket
+        # entry re-priced), and fills may have landed meanwhile.
+        original = await require_session_order(state, order_id)
+        _refuse_finished(original)
 
-    eff_order_type = original.order_type or "limit"
-    # A replace's qty is the order's total and its fills are held, so the check is of
-    # what is left to fill. A total at or under the fills is the broker's to refuse.
-    left_to_fill = eff_qty - original.filled_qty
-    try:
-        risk_req = OrderRequest(
-            symbol=eff_symbol,
-            qty=left_to_fill if left_to_fill > ZERO else eff_qty,
-            side=eff_side,
-            order_type=OrderType(eff_order_type),
-            time_in_force=TimeInForce(
-                time_in_force.lower() if time_in_force else state.default_time_in_force.value
-            ),
-            limit_price=eff_limit,
-            stop_price=eff_stop,
-            trail_percent=eff_trail,
+        # OrderLog stores per-position-unit; invert via share_price() so the risk
+        # check sees per-share input.
+        eff_symbol = original.symbol
+        eff_side = original.side
+        eff_qty = to_decimal(qty) if qty is not None else original.qty
+        eff_limit = (
+            to_decimal(limit_price)
+            if limit_price is not None
+            else share_price(eff_symbol, original.limit_price)
         )
-    except (ValueError, KeyError) as e:
-        raise ToolError(f"Invalid replacement parameters: {format_validation_error(e)}") from None
+        eff_stop = (
+            to_decimal(stop_price)
+            if stop_price is not None
+            else share_price(eff_symbol, original.stop_price)
+        )
+        eff_trail = (
+            to_decimal(trail_percent) if trail_percent is not None else original.trail_percent
+        )
 
-    async with _order_locks(state, session_id, eff_side):
+        eff_order_type = original.order_type or "limit"
+        # A replace's qty is the order's total and its fills are held, so the check is of
+        # what is left to fill. A total at or under the fills is the broker's to refuse.
+        left_to_fill = eff_qty - original.filled_qty
+        try:
+            risk_req = OrderRequest(
+                symbol=eff_symbol,
+                qty=left_to_fill if left_to_fill > ZERO else eff_qty,
+                side=eff_side,
+                order_type=OrderType(eff_order_type),
+                time_in_force=TimeInForce(
+                    time_in_force.lower() if time_in_force else state.default_time_in_force.value
+                ),
+                limit_price=eff_limit,
+                stop_price=eff_stop,
+                trail_percent=eff_trail,
+            )
+        except (ValueError, KeyError) as e:
+            raise ToolError(
+                f"Invalid replacement parameters: {format_validation_error(e)}"
+            ) from None
+
         rctx = await collect_risk_context(
             vbook,
             state.tracker,

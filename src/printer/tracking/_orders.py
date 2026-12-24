@@ -352,6 +352,30 @@ class OrdersMixin(OrderVersionsMixin):
                     (now, new_parent_order_id),
                 )
 
+    async def open_replacement_at(
+        self,
+        replaced_order_id: str,
+        *,
+        filled_qty: Decimal,
+        filled_avg_price: Decimal | None,
+        total_fees: Decimal,
+    ) -> None:
+        """Set the fill totals the order replacing *replaced_order_id* opens at,
+        while it has booked no fill of its own."""
+        now = _now_iso()
+        async with self._transaction():
+            cursor = await self._conn.execute(
+                "SELECT order_id FROM orders WHERE replaces_order_id = ? AND filled_at IS NULL",
+                (replaced_order_id,),
+            )
+            for row in await cursor.fetchall():
+                await self._update_order(
+                    row["order_id"],
+                    now,
+                    "updated_at = ?, filled_qty = ?, filled_avg_price = ?, total_fees = ?",
+                    (now, str(filled_qty), _opt_str(filled_avg_price), str(total_fees)),
+                )
+
     async def match_session_orders(
         self, session_id: str, order_id: str, *, limit: int
     ) -> list[OrderLog]:
@@ -448,14 +472,14 @@ class OrdersMixin(OrderVersionsMixin):
     async def get_unchecked_replaced_orders(
         self, session_ids: set[str] | None = None
     ) -> list[OrderLog]:
-        """Get replaced orders whose broker fills haven't been verified yet."""
+        """Get replaced orders whose broker fills haven't been verified yet, oldest first."""
         query = "SELECT * FROM orders WHERE status = 'replaced' AND replacement_fill_checked = 0"
         params: list[str] = []
         if session_ids:
             ph, sids = _in_clause(session_ids)
             query += f" AND session_id IN ({ph})"
             params.extend(sids)
-        cursor = await self._conn.execute(query, tuple(params))
+        cursor = await self._conn.execute(query + " ORDER BY created_at, rowid", tuple(params))
         rows = await cursor.fetchall()
         return [row_to_order(r) for r in rows]
 

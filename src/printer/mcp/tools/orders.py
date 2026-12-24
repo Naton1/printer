@@ -49,11 +49,15 @@ from printer.trading.models import (
     FINAL_ORDER_STATUSES,
     TERMINAL_ORDER_STATUSES,
     OrderClass,
+    OrderStatus,
     Position,
     StrategyAccount,
 )
+from printer.trading.orders import exclusivity_key
 
 logger = structlog.get_logger()
+
+_CANCELING_STATUSES = (OrderStatus.PENDING_CANCEL.value, OrderStatus.CANCELED.value)
 
 
 # ── Shared Order Management Tools ──────────────────────────────────────────
@@ -266,13 +270,10 @@ async def cancel_order(
 async def _cancel_target(state: BaseServerState, order_id: str) -> tuple[OrderLog, list[OrderLog]]:
     """The order ``order_id`` names and, for a spread order or one of its legs, the
     spread's legs. A spread's own ID names its first leg."""
-    _, session_id = require_session(state)
-    legs = await state.tracker.get_spread_legs(session_id, order_id)
-    if legs:
-        return legs[0], legs
-    order = await require_session_order(state, order_id)
+    order = await require_session_order(state, order_id, spread_as_leg=True)
     if order.order_class != OrderClass.MLEG.value or order.spread_group_id is None:
         return order, []
+    _, session_id = require_session(state)
     return order, await state.tracker.get_spread_legs(session_id, order.spread_group_id)
 
 
@@ -371,6 +372,14 @@ async def cancel_all_orders(ctx: Context) -> CancelAllStatus:
     results = await asyncio.gather(*(_cancel(g) for g in groups))
     orders = [o for g in groups for o in g]
     outcomes = [o for r in results for o in r]
+    # A bracket or OCO cancels as a group, so a leg's cancel sent while another's
+    # took the group with it is refused, and the leg is finishing, not stuck.
+    groups_canceling = {
+        exclusivity_key(order.parent_order_id, order.order_id)
+        for order, outcome in zip(orders, outcomes, strict=True)
+        if outcome is not None
+        and (outcome.refusal is None or outcome.status in _CANCELING_STATUSES)
+    }
     failed: list[str] = []
     not_final: list[str] = []
     filled: list[str] = []
@@ -382,7 +391,10 @@ async def cancel_all_orders(ctx: Context) -> CancelAllStatus:
             filled.append(order.order_id)
         elif outcome.status in TERMINAL_ORDER_STATUSES:
             canceled += 1
-        elif outcome.refused:
+        elif (
+            outcome.refused
+            and exclusivity_key(order.parent_order_id, order.order_id) not in groups_canceling
+        ):
             failed.append(order.order_id)
         else:
             not_final.append(order.order_id)

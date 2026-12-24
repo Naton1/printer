@@ -1326,8 +1326,11 @@ class TestKalshiSessionPassDrift:
 
 
 class TestAlpacaPhase15:
-    async def test_phase15_runs_after_phase1(self, tracking_store: TrackingStore) -> None:
-        """Phase 1.5 (verify_replaced_order_fills) runs after successful Phase 1."""
+    async def test_replaced_orders_settle_before_pending_orders(
+        self, tracking_store: TrackingStore
+    ) -> None:
+        """A replacement's cumulative totals carry its replaced order's fills, so
+        the replaced orders are settled before the pending orders are booked."""
         session_id = "sess-p15"
         await tracking_store.create_session(
             session_id, "test-strategy", "test", "test", MarketType.STOCKS
@@ -1356,12 +1359,16 @@ class TestAlpacaPhase15:
         alpaca.get_orders_since.return_value = [_make_broker_order("ord-1")]
 
         vbook = tracking_store.virtual_book
-        with patch.object(vbook, "verify_replaced_order_fills") as mock_verify:
+        calls = AsyncMock()
+        with (
+            patch.object(vbook, "verify_replaced_order_fills", calls.verify),
+            patch.object(vbook, "reconcile_pending_orders", calls.pending),
+        ):
             await run_reconciliation(
                 tracking_store, settings, log, brokers={BrokerName.ALPACA: alpaca}
             )
 
-        mock_verify.assert_called_once()
+        assert [c[0] for c in calls.mock_calls] == ["verify", "pending"]
 
     async def test_phase15_failure_does_not_block_phase2(
         self, tracking_store: TrackingStore

@@ -3075,6 +3075,7 @@ class TestDeleteSession:
         assert result is not None and result.cancel_failed == ["AAPL"]
         assert await tracking_store.get_session(sid) is not None
 
+    @pytest.mark.parametrize("cancel_status", [404, 422])
     @pytest.mark.parametrize(
         ("grace", "deleted"), [(timedelta(0), True), (None, False)], ids=["after", "within"]
     )
@@ -3085,11 +3086,13 @@ class TestDeleteSession:
         monkeypatch: pytest.MonkeyPatch,
         grace: timedelta | None,
         deleted: bool,
+        cancel_status: int,
     ) -> None:
-        """A cancel that 404s means the order is already gone, not a failure. The
-        broker no longer has it (a paper account reset), so its fetch 404s too: once
-        past the read-lag grace, the real pass records it canceled and the session
-        deletes. Within the grace it is still working, and the delete waits."""
+        """A cancel that 404s or 422s means the order is already gone or ending, not
+        a failure. The broker no longer has it (a paper account reset), so its fetch
+        404s too: once past the read-lag grace, the real pass records it canceled and
+        the session deletes. Within the grace it is still working, and the delete
+        waits."""
         from printer.support import retry
 
         if grace is not None:
@@ -3111,7 +3114,7 @@ class TestDeleteSession:
 
         async def cancel(order_id: str, *, symbol: str) -> None:
             if order_id == "ord-404":
-                raise AlpacaAPIError(404, "order not found")
+                raise AlpacaAPIError(cancel_status, "order not found or not cancelable")
 
         async def get_order(order_id: str) -> Order:
             if order_id == "ord-404":

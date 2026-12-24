@@ -490,19 +490,22 @@ class PositionsMixin(OrderVersionsMixin):
         return [row_to_income_credit(r) for r in rows]
 
     async def get_order_fees_for_replay(self, session_id: str) -> list[OrderFee]:
-        """Every order's fees for a session, with when it last filled and the
-        fees it opened with.
+        """Every order's own fees for a session, with when it last filled.
 
-        Only a replacement opens with fees. Its opening state is the one whose
-        ``updated_at`` is its ``created_at`` (every later write moves
-        ``updated_at``): archived at its first update, else still its row.
+        A replacement's ``total_fees`` opens with those of the fills it carried
+        over, which the order it replaced took: they are left out. Its opening
+        fees are those it held before its first fill, archived by that fill
+        (stamped with its time), else still on its row.
         """
         cursor = await self._conn.execute(
             "SELECT o.order_id, o.symbol, o.total_fees, o.filled_at, "
             "CASE WHEN o.replaces_order_id IS NULL THEN '0' ELSE COALESCE("
             "(SELECT v.total_fees FROM order_versions v WHERE v.session_id = o.session_id "
-            "AND v.order_id = o.order_id AND v.updated_at = o.created_at ORDER BY v.id LIMIT 1), "
-            "CASE WHEN o.updated_at = o.created_at THEN o.total_fees END, "
+            "AND v.order_id = o.order_id AND v.superseded_at = (SELECT MIN(f.timestamp) "
+            "FROM fill_events f WHERE f.session_id = o.session_id AND f.order_id = o.order_id) "
+            "ORDER BY v.id LIMIT 1), CASE WHEN NOT EXISTS (SELECT 1 FROM fill_events f "
+            "WHERE f.session_id = o.session_id AND f.order_id = o.order_id) "
+            "THEN o.total_fees END, "
             "'0') END AS opening_fees "
             "FROM orders o WHERE o.session_id = ?",
             (session_id,),
@@ -511,9 +514,8 @@ class PositionsMixin(OrderVersionsMixin):
             OrderFee(
                 row["order_id"],
                 row["symbol"],
-                Decimal(row["total_fees"]),
+                Decimal(row["total_fees"]) - Decimal(row["opening_fees"]),
                 _parse_dt(row["filled_at"]) if row["filled_at"] else None,
-                Decimal(row["opening_fees"]),
             )
             for row in await cursor.fetchall()
         ]

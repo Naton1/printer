@@ -1246,6 +1246,10 @@ class TestSpreadLegCloseRiskReducing:
         )
         assert not result.passed
         assert result.rejection_kind == RejectionKind.MAX_POSITION_VALUE
+        # Only the 2 that open count: $3750 of the order's 3 x $1875.
+        assert result.reason.startswith(
+            "Position value $4020.00 for XYZ options, $270.00 held and $3750.00 for this order"
+        )
 
     def test_pending_buy_consumes_cover_capacity(self) -> None:
         from printer.core.risk import RejectionKind

@@ -4,8 +4,9 @@
 ``BrokerSpec.reconcile``; the ``reconciliation.py`` dispatcher calls it once per
 broker. A pass covers every session at once, in this order:
 
-1. Pending orders: each working order's fills and status from the broker.
-2. Replaced orders: fills an order took before it was replaced.
+1. Replaced orders: fills an order took before it was replaced, settled first so
+   that its replacement books only its own.
+2. Pending orders: each working order's fills and status from the broker.
 
 A full pass goes on to:
 
@@ -16,7 +17,7 @@ A full pass goes on to:
 6. Drift: books against broker positions, announced splits applied.
 7. Income: dividends and distributions credited to the sessions that held.
 
-When step 1 fails, steps 2-6 are skipped: the book is stale, so unbooked fills
+When step 2 fails, steps 3-6 are skipped: the book is stale, so unbooked fills
 would read as drift. With no sessions, a full pass runs steps 5-7.
 """
 
@@ -252,6 +253,13 @@ async def _reconcile_alpaca_sessions(
     session_ids = set(sessions.keys())
 
     try:
+        await vbook.verify_replaced_order_fills(
+            fetcher_with_fees, session_ids=session_ids, broker=broker
+        )
+    except Exception as e:
+        log.warning("replaced_order_fill_verification_failed", error=error_text(e))
+
+    try:
         await vbook.reconcile_pending_orders(
             fetcher_with_fees,
             session_ids=session_ids,
@@ -265,13 +273,6 @@ async def _reconcile_alpaca_sessions(
             exc_info=True,
         )
         return
-
-    try:
-        await vbook.verify_replaced_order_fills(
-            fetcher_with_fees, session_ids=session_ids, broker=broker
-        )
-    except Exception as e:
-        log.warning("replaced_order_fill_verification_failed", error=error_text(e))
 
     if not full:
         return

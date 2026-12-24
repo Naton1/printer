@@ -2192,10 +2192,36 @@ class TestOptionPositionValue:
             _held(f"QQQ{_EXPIRY}C00500000", 1, "9.00"),
             _booked("SPY", "10", "600"),
         ]
+        working = {f"QQQ{_EXPIRY}C00500000": Decimal("500"), "SPY": Decimal("6000")}
         vertical = MultilegOrderRequest(
             legs=_call_vertical(600), qty=3, limit_price=Decimal("3.00")
         )
-        assert risk.check_multileg_order(vertical, virtual_positions=held).passed
+        assert risk.check_multileg_order(
+            vertical, virtual_positions=held, pending_buy_notional=working
+        ).passed
+
+    def test_a_working_buy_to_close_nets_against_its_held_short(self) -> None:
+        """A held $300 credit put vertical, and a working buy-to-close of its short
+        at the short's entry: that buy reserves nothing, so a $100 leg counts
+        $400 against a $350 cap."""
+        risk = RiskManager(RiskLimits(max_position_value=Decimal("350")), PortfolioRiskLimits())
+        held = [_held(_occ(600, call=False), -1, "5.00"), _held(_occ(595, call=False), 1, "3.00")]
+        order = OrderRequest(
+            symbol=_occ(580, call=False),
+            qty=Decimal("1"),
+            side=OrderSide.BUY,
+            order_type=OrderType.LIMIT,
+            limit_price=Decimal("1.00"),
+        )
+        result = risk.check_order(
+            order,
+            virtual_positions=held,
+            pending_buy_notional={_occ(600, call=False): Decimal("500")},
+        )
+        assert result.reason == (
+            "Position value $400.00 for SPY options, $300.00 held and $100.00 for this "
+            "order, would exceed max_position_value $350.00"
+        )
 
 
 def _adopted_spread(
@@ -2312,8 +2338,8 @@ class TestAdoptedSpread:
 
 
 class TestRepricingAWorkingSpread:
-    """A spread can't be amended or canceled by the agent; re-pricing one means
-    placing another while the first still works."""
+    """A spread can't be amended: re-pricing one means placing another, with or
+    without canceling the first."""
 
     async def test_second_spread_is_checked_with_the_first_reserved(
         self, tracking_store: TrackingStore
@@ -2329,22 +2355,31 @@ class TestRepricingAWorkingSpread:
         with pytest.raises(ToolError, match="max_exposure"):
             await _place_spread(opts, _call_vertical(600), qty=1, limit_price=0.50)
 
-    async def test_a_leg_cannot_be_replaced(self, tracking_store: TrackingStore) -> None:
+    @pytest.mark.parametrize("by", ["leg", "spread"])
+    async def test_a_leg_cannot_be_replaced(self, tracking_store: TrackingStore, by: str) -> None:
         """Replacing one leg would split the package and swap the spread's
-        reserved max loss for one leg's premium; it is refused before the broker."""
+        reserved max loss for one leg's premium; it is refused before the broker.
+        The spread's own ID gets the same refusal, naming its first leg."""
         opts, _ = await _reserving_states(tracking_store, RiskLimits(max_exposure=Decimal("1000")))
         opts.broker.replace_order = AsyncMock()
         await _vertical_600(opts)
         long_leg = (await _legs_by_symbol(tracking_store))[_occ(600)]
+        spread_id = long_leg.spread_group_id
+        assert spread_id is not None
+        named = (
+            long_leg
+            if by == "leg"
+            else (await tracking_store.get_spread_legs(_RESERVE_SID, spread_id))[0]
+        )
         with pytest.raises(ToolError) as refused:
             await replace_order_impl(
                 make_ctx(opts),
-                order_id=long_leg.order_id,
+                order_id=long_leg.order_id if by == "leg" else spread_id,
                 limit_price=2.50,
                 market=MarketType.OPTIONS,
             )
         assert str(refused.value) == (
-            f"Order {long_leg.order_id} is one leg of a spread order, which can't be "
+            f"Order {named.order_id} is one leg of a spread order, which can't be "
             "re-priced: cancel_order on it cancels the whole spread, then place the spread "
             "again at the new price."
         )
@@ -2355,7 +2390,7 @@ class TestRepricingAWorkingSpread:
 
 
 class TestWorkingSpreadRefusalReason:
-    """The agent can't cancel a spread, so the reason names what frees its room."""
+    """The reason names what a working spread reserves and what frees it."""
 
     async def test_spread_reservation_named(self, tracking_store: TrackingStore) -> None:
         opts, _ = await _reserving_states(tracking_store, RiskLimits(max_exposure=Decimal("1000")))
