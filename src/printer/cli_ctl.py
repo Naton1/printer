@@ -625,9 +625,12 @@ def liquidate(
 ) -> None:
     """Cancel a stopped session's open orders and send an order to close each position.
 
-    Closes may fill late or only in part: outside regular hours, stock and option closes
-    wait for the open; a Kalshi close fills what it can at once and leaves the rest held.
-    The session stays stopped and resumable.
+    Not every close fills at once: outside regular hours, stock closes wait for the open
+    and option closes are refused; a Kalshi close fills what it can at once and leaves
+    the rest held.
+    A long option covering a short is sold only once the short is bought back; one still
+    covering after 10 seconds is kept, and the command fails naming it. The session
+    stays stopped and resumable.
     """
     cfg: CtlConfig = ctx.obj
     session_id = _resolve_target(cfg, target, _EXACT)

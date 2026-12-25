@@ -124,6 +124,10 @@ _MEMORY_CRITICAL_FRACTION = 0.08
 # orchestrator's finally.
 _FORCE_STOP_SECONDS = 5.0
 
+# How long a liquidation waits for a short option's buy-back to be booked before
+# selling the long that covers it. A buy-back with an offer books within a pass or two.
+_COVER_WAIT_SECONDS = 10.0
+
 
 def _gb(value: int) -> str:
     return f"{value / 1e9:.1f} GB"
@@ -184,16 +188,18 @@ class LiquidationResult:
     ``cancel_failed`` is populated only when open-order cancellation fails — in
     that case positions are left untouched (closing could oversell against a
     resting order), so ``closed`` is 0.  Otherwise ``close_failed`` lists the
-    symbols whose close failed and are still held, and ``closed`` counts the rest.
-    From a delete it can instead list every position still held after the closes,
-    an accepted close that hasn't filled included, and ``still_working`` the
-    symbols of orders still open after them.
+    symbols whose close failed and are still held, ``held`` the long options never
+    sold because a short of their side was still held, and ``closed`` counts the rest.
+    From a delete ``close_failed`` can instead list every position still held after
+    the closes, an accepted close that hasn't filled included, and ``still_working``
+    the symbols of orders still open after them.
     """
 
     closed: int
     cancel_failed: list[str]
     close_failed: list[str]
     still_working: list[str] = field(default_factory=list)
+    held: list[str] = field(default_factory=list)
 
 
 class LiquidationInProgressError(Exception):
@@ -674,8 +680,11 @@ class StrategyManager:
         Cancels the session's open orders, then closes every open position via
         the symbol-routed broker (operator teardown — risk checks bypassed),
         tagging each close so the follow-up reconciliation records it (and any
-        fill) back into the virtual book, and snapshots the result.  The session
-        stays STOPPED and resumable with intact history.
+        fill) back into the virtual book, and snapshots the result.  A long option
+        beside a short of its side is sold only once that reconciliation books the
+        short bought back, within ``_COVER_WAIT_SECONDS``; one it doesn't stays held
+        and is listed in ``held``.  The session stays STOPPED and resumable with
+        intact history.
 
         Returns the outcome, or None if the session isn't found or isn't stopped.
         Raises :class:`LiquidationInProgressError` while another liquidation of
@@ -738,7 +747,11 @@ class StrategyManager:
         self, session_id: str, *, final_snapshot: bool
     ) -> LiquidationResult | None:
         from printer.core.reconciliation import run_reconciliation
-        from printer.core.teardown import cancel_session_orders, close_session_positions
+        from printer.core.teardown import (
+            cancel_session_orders,
+            close_session_positions,
+            longs_covering_shorts,
+        )
 
         session = await self._store.get_session(session_id)
         self._reap_done_tasks()
@@ -784,27 +797,55 @@ class StrategyManager:
 
         positions = await vbook.get_positions(session_id)
         close_failed: list[str] = []
+        held: set[str] = set()
         if positions:
-            close_failed = await close_session_positions(session, positions, brokers, vbook)
+            held = longs_covering_shorts(positions)
+            close_failed = await close_session_positions(
+                session, [p for p in positions if p.symbol not in held], brokers, vbook
+            )
 
             # Record the tagged closes' fills so the session reads flat immediately.
             # Runs even if every close failed: one may have failed because its market
             # settled, which this books.
             await reconcile(full=True, failed_event="liquidate_reconcile_failed")
+            if held:
+                # The full pass recorded the buy-backs; a fast pass books their fills.
+                sent_late = False
+                deadline = time.monotonic() + _COVER_WAIT_SECONDS
+                while True:
+                    book = await vbook.get_positions(session_id)
+                    covering = longs_covering_shorts(book)
+                    freed = [p for p in book if p.symbol in held and p.symbol not in covering]
+                    if freed:
+                        close_failed += await close_session_positions(
+                            session, freed, brokers, vbook
+                        )
+                        sent_late = True
+                    held &= covering
+                    remaining = deadline - time.monotonic()
+                    if not held or remaining <= 0:
+                        break
+                    await asyncio.sleep(min(1.0, remaining))
+                    await reconcile(full=False, failed_event="liquidate_cover_reconcile_failed")
+                if sent_late:
+                    await reconcile(full=True, failed_event="liquidate_reconcile_failed")
             if close_failed:
                 still_held = {p.symbol for p in await vbook.get_positions(session_id)}
                 close_failed = [s for s in close_failed if s in still_held]
         if final_snapshot:
             await self._snapshot_stopped(session, log, final_exit=bool(positions))
 
-        closed = len(positions) - len(close_failed)
+        closed = len(positions) - len(close_failed) - len(held)
         log.info(
             "session_liquidated",
             strategy=session.strategy_name,
             closed=closed,
             close_failed=close_failed,
+            held=sorted(held),
         )
-        return LiquidationResult(closed=closed, cancel_failed=[], close_failed=close_failed)
+        return LiquidationResult(
+            closed=closed, cancel_failed=[], close_failed=close_failed, held=sorted(held)
+        )
 
     async def delete_session(self, session_id: str) -> LiquidationResult | None:
         """Flatten a stopped session, then delete it and all its data.

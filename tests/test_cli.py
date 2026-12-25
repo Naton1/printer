@@ -2854,6 +2854,25 @@ class TestCtlResolveByScope:
         assert timeouts == [_LIQUIDATE_TIMEOUT]
         assert "Sent 1 closing order" in result.output
 
+    def test_liquidate_fails_naming_a_kept_long(self) -> None:
+        kept = (
+            "Kept XYZ270115P00055000 so no short option is left uncovered: liquidate again, "
+            "after the open if the market is closed."
+        )
+        list_resp = _mock_response(json_data={"sessions": [_OLD]})
+
+        def _mock_request(method: str, url: str, **kwargs: object) -> httpx.Response:
+            if method == "GET":
+                return list_resp
+            return _mock_response(status_code=409, json_data={"detail": kept})
+
+        with patch("printer.cli_ctl.httpx.request", side_effect=_mock_request):
+            result = runner.invoke(app, ["ctl", "liquidate", "0123456789ab", "-y"])
+
+        assert result.exit_code == 1
+        error = result.output[result.output.index("Error:") :]
+        assert " ".join(error.split()) == f"Error: {kept}"
+
     def test_two_live_sessions_of_one_name_error(self) -> None:
         other_live = {**_OLD, "status": "running"}
         result, calls = _invoke_against([_NEW, other_live], "stop", "example-options-trader")

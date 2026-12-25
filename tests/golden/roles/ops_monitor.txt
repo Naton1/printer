@@ -124,7 +124,7 @@ Every order an agent places or replaces passes through the risk manager before s
 
 A strategy's `risk` block replaces only the global limits it sets, and percentage limits resolve at each cycle start: against the session's capital allocation plus realized P&L, or, when the strategy sets no allocation, against the total equity of the broker accounts it trades.
 
-One check works differently: `PORTFOLIO_RISK__RESTRICTED_SYMBOLS` (empty by default) is a compliance hard block. Orders in a restricted symbol or its options are rejected in both directions (sells and position closes included), and strategies cannot override it. A held restricted position can only be cleared by operator liquidation (`ctl liquidate`), which bypasses risk checks by design.
+One check works differently: `PORTFOLIO_RISK__RESTRICTED_SYMBOLS` (empty by default) is a compliance hard block. Orders in a restricted symbol or its options are rejected in both directions (sells and position closes included), and strategies cannot override it. A held restricted position can only be cleared by operator liquidation (`ctl liquidate`), which bypasses risk checks by design. Liquidation sells a long option only once the session holds no short option of the same underlying, expiry and type, waiting up to 10 seconds for the short to be bought back, and reports a long still held after that.
 
 ### Architecture
 

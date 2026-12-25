@@ -1006,13 +1006,22 @@ def _torn_down(
     cancel_failed: tuple[str, ...] = (),
     close_failed: tuple[str, ...] = (),
     still_working: tuple[str, ...] = (),
+    held: tuple[str, ...] = (),
 ) -> LiquidationResult:
     return LiquidationResult(
         closed=closed,
         cancel_failed=list(cancel_failed),
         close_failed=list(close_failed),
         still_working=list(still_working),
+        held=list(held),
     )
+
+
+_LONG, _SHORT = "XYZ270115P00055000", "XYZ270115P00054000"
+_KEPT = (
+    f"Kept {_LONG} so no short option is left uncovered: liquidate again, after the open "
+    "if the market is closed."
+)
 
 
 _Request = tuple[str, str, dict[str, object]]
@@ -1048,6 +1057,19 @@ _TEARDOWN_FAILURES: list[tuple[str, object, int, str | dict[str, str]]] = [
         _torn_down(still_working=("AAPL",)),
         409,
         "Orders in AAPL are still working at the broker; try again shortly.",
+    ),
+    # A long kept to cover a short is named beside the failed close; delete refuses in its
+    # usual words.
+    (
+        "kept",
+        _torn_down(closed=0, close_failed=(_SHORT,), held=(_LONG,)),
+        409,
+        {
+            "delete_session": f"Nothing deleted: positions still open: {_SHORT}",
+            "liquidate_session": (
+                f"Couldn't close {_SHORT}: its close failed and it's still held. {_KEPT}"
+            ),
+        },
     ),
     ("in-progress", LiquidationInProgressError("already <running>"), 409, "already <running>"),
 ]
@@ -1207,6 +1229,16 @@ _MANAGER_ACTIONS = [
             id=f"liquidate-{closed}",
         )
         for closed, toast in [(1, "Sent 1 closing order"), (2, "Sent 2 closing orders")]
+    ),
+    # A long kept to cover a short fails the liquidation.
+    pytest.param(
+        "liquidate_session",
+        _torn_down(held=(_LONG,)),
+        ("POST", "/api/sessions/s1/liquidate", {}),
+        (409, _fail_toast(_KEPT)),
+        ("POST", "/api/ctl/sessions/s1/liquidate", {}),
+        (409, {"detail": _KEPT}),
+        id="liquidate-kept",
     ),
     *(
         pytest.param(

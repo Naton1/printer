@@ -563,10 +563,12 @@ async def liquidate_session(
     manager: Annotated[StrategyManager, Depends(get_manager)],
 ) -> dict[str, int]:
     """Cancel a stopped session's open orders and send an order to close each position,
-    keeping the session stopped and resumable. Returns the number of positions a
+    keeping the session stopped and resumable. A long option covering a short is sold
+    only once the book shows the short bought back. Returns the number of positions a
     closing order went out for, which may not have filled yet; 409 if an order
-    couldn't be cancelled, a close failed and left its position held, or a
-    liquidation is already running.
+    couldn't be cancelled, a close failed and left its position held, a long option
+    was kept because the short it covers is still held, or a liquidation is already
+    running.
     """
     result = await commands.liquidate_session(manager, session_id)
     return {"closed": result.closed}

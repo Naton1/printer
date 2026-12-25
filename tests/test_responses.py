@@ -92,7 +92,7 @@ class TestOrderSummary:
             expires_at=datetime(2026, 11, 6, 21, 0, 0, tzinfo=UTC),
             extended_hours=False,
         )
-        summary = OrderSummary.from_order(order)
+        summary = OrderSummary.from_order(order, order.order_class)
 
         assert summary.order_id == "ord-1"
         assert summary.client_order_id == "ptr-sess1-ord1"
@@ -137,7 +137,7 @@ class TestOrderSummary:
             created_at=datetime(2026, 3, 1, 12, 0, 0, tzinfo=UTC),
             updated_at=None,
         )
-        summary = OrderSummary.from_order(order)
+        summary = OrderSummary.from_order(order, order.order_class)
 
         assert summary.filled_qty == Decimal("0")
         assert summary.filled_avg_price is None
@@ -180,7 +180,7 @@ class TestOptionPricesPerShare:
             total_fees=Decimal("0.20"),
             status="filled",
         )
-        wire = OrderSummary.from_order(order).model_dump(mode="json")
+        wire = OrderSummary.from_order(order, order.order_class).model_dump(mode="json")
         assert (wire["limit_price"], wire["stop_price"]) == ("1.5", "1.2")
         assert wire["filled_avg_price"] == "1.45"
         assert (wire["qty"], wire["total_fees"]) == ("2", "0.2")
@@ -200,7 +200,7 @@ class TestOptionPricesPerShare:
             filled_avg_price=Decimal("0.75"),
             status="filled",
         )
-        summary = OrderSummary.from_order(order)
+        summary = OrderSummary.from_order(order, order.order_class)
         assert (summary.limit_price, summary.filled_avg_price) == (Decimal("0.25"), Decimal("0.75"))
 
     def test_fill_summary(self) -> None:

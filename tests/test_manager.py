@@ -45,7 +45,7 @@ from printer.tracking.models import (
     StopReason,
 )
 from printer.tracking.store import TrackingStore
-from printer.trading.models import Order, OrderSide, OrderStatus, OrderType, TimeInForce
+from printer.trading.models import Order, OrderSide, OrderStatus, OrderType, Position, TimeInForce
 from printer.trading.prediction import (
     ContractOrder,
     ContractOrderStatus,
@@ -2032,6 +2032,51 @@ class TestCancelSessionOrders:
         assert len(still_open) == 3
 
 
+def _occ(kind: str, strike: int, expiry: str = "270115", root: str = "XYZ") -> str:
+    return f"{root}{expiry}{kind}{strike * 1000:08d}"
+
+
+P54, P55, P56, P53, P50 = (_occ("P", k) for k in (54, 55, 56, 53, 50))
+C50, C55, C60, C65, C70 = (_occ("C", k) for k in (50, 55, 60, 65, 70))
+
+
+class TestLongsCoveringShorts:
+    """A long option waits while its side (underlying, expiry, type) holds a short."""
+
+    @pytest.mark.parametrize(
+        ("book", "waiting"),
+        [
+            pytest.param({P55: "1", P54: "-1"}, {P55}, id="debit-vertical"),
+            pytest.param({P55: "-1", P54: "1"}, {P54}, id="credit-vertical"),
+            pytest.param({P50: "1", P55: "-1", C65: "-1", C70: "1"}, {P50, C70}, id="iron-condor"),
+            pytest.param({C50: "1", C55: "-2", C60: "1"}, {C50, C60}, id="butterfly"),
+            pytest.param({P53: "2", P55: "-1"}, {P53}, id="surplus-long"),
+            pytest.param({P55: "1", P56: "1", P54: "-1"}, {P55, P56}, id="two-longs-one-short"),
+            pytest.param({P55: "1"}, set(), id="long-only"),
+            pytest.param({P54: "-1"}, set(), id="short-only"),
+            pytest.param({"XYZ": "-10", "KXT:no": "5", P55: "1"}, set(), id="stock-and-long"),
+            pytest.param({P55: "1", _occ("P", 54, expiry="270220"): "-1"}, set(), id="expiry"),
+            pytest.param({P55: "1", C60: "-1"}, set(), id="other-type"),
+            pytest.param({P55: "1", _occ("P", 54, root="ABC"): "-1"}, set(), id="underlying"),
+        ],
+    )
+    def test_which_longs_wait(self, book: dict[str, str], waiting: set[str]) -> None:
+        from printer.core.teardown import longs_covering_shorts
+
+        positions = [
+            Position(
+                symbol=symbol,
+                qty=Decimal(qty),
+                side=OrderSide.BUY if Decimal(qty) > 0 else OrderSide.SELL,
+                avg_entry_price=Decimal("1"),
+                cost_basis=abs(Decimal(qty)),
+                realized_pnl=Decimal("0"),
+            )
+            for symbol, qty in book.items()
+        ]
+        assert longs_covering_shorts(positions) == waiting
+
+
 class TestLiquidateSession:
     """Operator panic-flatten of a stopped session (positions + open orders)."""
 
@@ -2370,6 +2415,288 @@ class TestLiquidateSession:
             # Released once done: a later liquidation runs normally.
             assert await manager.liquidate_session(sid) is not None
         assert broker.close_position.await_count == 2
+
+
+def _grouped(events: list[str]) -> list[object]:
+    """*events* with each run of closes between two reconcile passes as one set."""
+    out: list[object] = []
+    for event in events:
+        if event in ("full", "fast"):
+            out.append(event)
+        elif out and isinstance(out[-1], set):
+            out[-1].add(event)
+        else:
+            out.append({event})
+    return out
+
+
+class TestLiquidateCoveredShorts:
+    """A long option is sold only once the book shows its side's short bought back."""
+
+    _RECON = "printer.core.reconciliation.run_reconciliation"
+    _COVER_WAIT = "printer.core.manager._COVER_WAIT_SECONDS"
+
+    async def _liquidate(
+        self,
+        manager: StrategyManager,
+        store: TrackingStore,
+        sid: str,
+        *,
+        bookings: list[dict[str, str]] | None = None,
+        refused: frozenset[str] = frozenset(),
+        wait: float = 0.0,
+        delete: bool = False,
+    ) -> tuple[LiquidationResult | None, list[object]]:
+        """Liquidate (or delete) *sid*, each reconcile pass booking the next of
+        *bookings* and every close of *refused* raising; returns the outcome and the
+        closes and passes, in order."""
+        events: list[str] = []
+        pending = list(bookings or [])
+
+        async def reconcile(*_a: object, full: bool, **_kw: object) -> None:
+            events.append("full" if full else "fast")
+            for symbol, qty in (pending.pop(0) if pending else {}).items():
+                await seed_position(store, sid, symbol, qty, "1.00", "0")
+
+        async def close(symbol: str, *_a: object, **_kw: object) -> None:
+            events.append(symbol)
+            if symbol in refused:
+                raise RuntimeError("broker refused the close")
+
+        broker = cast(AsyncMock, manager._get_reconcile_brokers()[BrokerName.ALPACA])
+        broker.close_position = AsyncMock(side_effect=close)
+        with patch(self._RECON, side_effect=reconcile), patch(self._COVER_WAIT, wait):
+            run = manager.delete_session if delete else manager.liquidate_session
+            result = await run(sid)
+        return result, _grouped(events)
+
+    async def _spread(self, store: TrackingStore, book: dict[str, str]) -> str:
+        return await seed_stopped_session(store, positions=book, market=MarketType.OPTIONS)
+
+    async def test_the_long_goes_once_the_buy_back_is_booked(
+        self, settings: Settings, tracking_store: TrackingStore
+    ) -> None:
+        manager = _make_manager(settings, tracking_store)
+        sid = await self._spread(tracking_store, {P55: "1", P54: "-1"})
+
+        result, events = await self._liquidate(
+            manager, tracking_store, sid, bookings=[{}, {P54: "0"}, {P55: "0"}], wait=0.3
+        )
+
+        assert result == LiquidationResult(closed=2, cancel_failed=[], close_failed=[])
+        # The full pass records the buy-back, a fast pass books its fill, then the long goes.
+        assert events == [{P54}, "full", "fast", {P55}, "full"]
+        assert await tracking_store.virtual_book.get_positions(sid) == []
+
+    async def test_both_longs_of_a_side_go_once_its_short_is_gone(
+        self, settings: Settings, tracking_store: TrackingStore
+    ) -> None:
+        manager = _make_manager(settings, tracking_store)
+        sid = await self._spread(tracking_store, {P55: "1", P56: "1", P54: "-1"})
+
+        result, events = await self._liquidate(
+            manager, tracking_store, sid, bookings=[{}, {P54: "0"}], wait=0.3
+        )
+
+        assert result is not None and (result.closed, result.held) == (3, [])
+        assert events == [{P54}, "full", "fast", {P55, P56}, "full"]
+
+    @pytest.mark.parametrize(
+        ("book", "first_wave", "held"),
+        [
+            pytest.param({P55: "1", P54: "-1"}, {P54}, [P55], id="vertical"),
+            # Another put long, on another expiry, is sold at once and stays in the
+            # book unbooked: it never counts as cover for the side that waits.
+            pytest.param(
+                {P55: "1", P56: "1", P54: "-1", _occ("P", 55, expiry="270220"): "1"},
+                {P54, _occ("P", 55, expiry="270220")},
+                [P55, P56],
+                id="another-sale-unbooked",
+            ),
+        ],
+    )
+    async def test_a_buy_back_never_booked_keeps_the_long(
+        self,
+        settings: Settings,
+        tracking_store: TrackingStore,
+        book: dict[str, str],
+        first_wave: set[str],
+        held: list[str],
+    ) -> None:
+        manager = _make_manager(settings, tracking_store)
+        sid = await self._spread(tracking_store, book)
+
+        with structlog.testing.capture_logs() as logs:
+            result, events = await self._liquidate(manager, tracking_store, sid, wait=0.3)
+
+        assert result == LiquidationResult(
+            closed=len(first_wave), cancel_failed=[], close_failed=[], held=held
+        )
+        # No sale went out after the first wave, so no final pass either.
+        assert events[:2] == [first_wave, "full"]
+        assert set(events[2:]) == {"fast"}
+        [line] = [e for e in logs if e["event"] == "session_liquidated"]
+        assert line["held"] == held
+
+    async def test_a_refused_buy_back_keeps_the_long(
+        self, settings: Settings, tracking_store: TrackingStore
+    ) -> None:
+        manager = _make_manager(settings, tracking_store)
+        sid = await self._spread(tracking_store, {P55: "1", P54: "-1"})
+
+        result, events = await self._liquidate(
+            manager, tracking_store, sid, refused=frozenset({P54})
+        )
+
+        assert result == LiquidationResult(
+            closed=0, cancel_failed=[], close_failed=[P54], held=[P55]
+        )
+        assert events == [{P54}, "full"]
+
+    async def test_a_long_the_full_pass_settles_costs_no_wait(
+        self, settings: Settings, tracking_store: TrackingStore
+    ) -> None:
+        """The morning after expiry: the buy-back is refused, and the same full pass
+        settles both legs."""
+        manager = _make_manager(settings, tracking_store)
+        sid = await self._spread(tracking_store, {P55: "1", P54: "-1"})
+
+        result, events = await self._liquidate(
+            manager,
+            tracking_store,
+            sid,
+            bookings=[{P54: "0", P55: "0"}],
+            refused=frozenset({P54}),
+            wait=5.0,
+        )
+
+        assert result == LiquidationResult(closed=2, cancel_failed=[], close_failed=[])
+        assert events == [{P54}, "full"]
+
+    async def test_a_book_with_no_short_option_closes_in_one_wave(
+        self, settings: Settings, tracking_store: TrackingStore
+    ) -> None:
+        manager = _make_manager(settings, tracking_store)
+        sid = await seed_stopped_session(
+            tracking_store, positions={"AAPL": "10", "MSFT": "-5", P55: "1"}
+        )
+
+        result, events = await self._liquidate(manager, tracking_store, sid, wait=5.0)
+
+        assert result == LiquidationResult(closed=3, cancel_failed=[], close_failed=[])
+        assert events == [{"AAPL", "MSFT", P55}, "full"]
+
+    @pytest.mark.parametrize("filled", [True, False], ids=["filled-since", "still-working"])
+    async def test_liquidating_again_after_a_kept_long(
+        self, settings: Settings, tracking_store: TrackingStore, filled: bool
+    ) -> None:
+        """The re-run the refusal asks for. The buy-back's row is still open: if it
+        filled since, its cancel is refused as too late and the pass before the closes
+        books the fill, so the long goes at once; if not, it is cancelled and sent again,
+        and the long is kept again."""
+        manager = _make_manager(settings, tracking_store)
+        sid = await self._spread(tracking_store, {P55: "1", P54: "-1"})
+        await tracking_store.record_session_order(
+            order_id="buy-back",
+            client_order_id=f"ptr-{sid[:8]}-buy-back",
+            session_id=sid,
+            strategy_name="test-strategy",
+            symbol=P54,
+            side="buy",
+            qty=Decimal("1"),
+        )
+        broker = cast(AsyncMock, manager._get_reconcile_brokers()[BrokerName.ALPACA])
+        broker.error_types = (AlpacaAPIError,)
+        broker.error_status_code = lambda e: e.status_code
+        if filled:
+            broker.cancel_order = AsyncMock(side_effect=AlpacaAPIError(422, "already filled"))
+
+        result, events = await self._liquidate(
+            manager, tracking_store, sid, bookings=[{P54: "0"} if filled else {}]
+        )
+
+        broker.cancel_order.assert_awaited_once_with("buy-back", symbol=P54)
+        if filled:
+            assert result == LiquidationResult(closed=1, cancel_failed=[], close_failed=[])
+            assert events == ["fast", {P55}, "full"]
+        else:
+            assert result == LiquidationResult(
+                closed=1, cancel_failed=[], close_failed=[], held=[P55]
+            )
+            assert events == ["fast", {P54}, "full"]
+
+    async def test_the_real_passes_book_the_buy_back_before_the_long_goes(
+        self, settings: Settings, tracking_store: TrackingStore
+    ) -> None:
+        """Through the real reconcile passes, in the order the wait depends on: the full
+        pass records the buy-back before its fill shows, and a fast pass books the fill."""
+        manager = _make_manager(settings, tracking_store)
+        long, short = _occ("P", 55, expiry="351221"), _occ("P", 54, expiry="351221")
+        sid = await self._spread(tracking_store, {long: "1", short: "-1"})
+        sent: list[Order] = []
+        fetched: set[str] = set()
+        short_when_long_sent: list[Position | None] = []
+
+        async def close(symbol: str, qty: Decimal, *, is_long: bool, client_order_id: str) -> None:
+            if is_long:
+                book = tracking_store.virtual_book
+                short_when_long_sent.append(await book.get_position(sid, short))
+            sent.append(
+                Order(
+                    id=f"close-{symbol}",
+                    client_order_id=client_order_id,
+                    symbol=symbol,
+                    qty=qty,
+                    filled_qty=Decimal("0"),
+                    side=OrderSide.SELL if is_long else OrderSide.BUY,
+                    order_type=OrderType.MARKET,
+                    time_in_force=TimeInForce.DAY,
+                    status=OrderStatus.NEW,
+                    submitted_at=datetime.now(UTC),
+                )
+            )
+
+        async def orders_since(*_a: object, **_kw: object) -> list[Order]:
+            # Accepted at the first fetch after it is sent, filled from the next on.
+            batch = [
+                o.model_copy(
+                    update={
+                        "status": OrderStatus.FILLED,
+                        "filled_qty": o.qty,
+                        "filled_avg_price": Decimal("0.50"),
+                    }
+                )
+                if o.id in fetched
+                else o
+                for o in sent
+            ]
+            fetched.update(o.id for o in sent)
+            return batch
+
+        broker = cast(AsyncMock, manager._get_reconcile_brokers()[BrokerName.ALPACA])
+        broker.close_position = AsyncMock(side_effect=close)
+        broker.get_orders_since = AsyncMock(side_effect=orders_since)
+
+        with patch(self._COVER_WAIT, 0.3):
+            result = await manager.liquidate_session(sid)
+
+        assert result == LiquidationResult(closed=2, cancel_failed=[], close_failed=[])
+        assert [o.symbol for o in sent] == [short, long]
+        # The book showed the short bought back when the long was sent.
+        assert short_when_long_sent == [None]
+
+    async def test_delete_refuses_while_a_long_is_kept(
+        self, settings: Settings, tracking_store: TrackingStore
+    ) -> None:
+        """Delete's own re-read of the book refuses: deleting would wipe the rows of
+        a long the broker still holds."""
+        manager = _make_manager(settings, tracking_store)
+        sid = await self._spread(tracking_store, {P55: "1", P54: "-1"})
+
+        result, _ = await self._liquidate(manager, tracking_store, sid, delete=True)
+
+        assert result is not None and result.close_failed == [P54, P55]
+        assert await tracking_store.get_session(sid) is not None
 
 
 class TestListActive:

@@ -2,7 +2,9 @@
 
 Both flows cancel a session's open orders and close its positions via the
 symbol-routed broker (risk checks bypassed — this is operator action, not an
-agent trade).  They differ in what happens to the virtual book afterward:
+agent trade), but a long option beside a short of its side is sold only once the
+book shows that short bought back (``longs_covering_shorts``).  They differ in
+what happens to the virtual book afterward:
 
 Each close is tagged with a session-prefixed ``client_order_id``; reconciliation
 then attributes it to the session and records it (and its fill) in the virtual
@@ -16,14 +18,15 @@ rest.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from typing import TYPE_CHECKING
 
 import structlog
 
 from printer.brokers import BrokerName, broker_for_market, classify_symbol
 from printer.support.retry import ORDER_GONE_STATUSES
-from printer.support.utils import gather_bounded
+from printer.support.utils import ZERO, gather_bounded, is_options_symbol
+from printer.trading.models import option_side_legs
 
 if TYPE_CHECKING:
     from printer.brokers.base import Broker
@@ -87,6 +90,20 @@ async def cancel_session_orders(
 
     await gather_bounded(_cancel(cancel_id, o) for cancel_id, o in by_cancel_id.items())
     return failed
+
+
+def longs_covering_shorts(positions: Iterable[Position]) -> set[str]:
+    """The long options in *positions* held beside a short option of the same
+    underlying, expiry and type (``option_side_legs``): a teardown sells them
+    only once that side holds no short."""
+    held = {p.symbol: p.qty for p in positions}
+    return {
+        symbol
+        for symbol, qty in held.items()
+        if qty > ZERO
+        and is_options_symbol(symbol)
+        and any(q < ZERO for q in option_side_legs(symbol, held).values())
+    }
 
 
 async def close_session_positions(

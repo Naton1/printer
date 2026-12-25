@@ -108,16 +108,25 @@ async def delete_session(manager: StrategyManager, session_id: str) -> Liquidati
     return _require_flat(result, still_held="Nothing deleted: positions still open: {}")
 
 
+_CLOSE_FAILED = "Couldn't close {}: its close failed and it's still held"
+
+
 async def liquidate_session(manager: StrategyManager, session_id: str) -> LiquidationResult:
     """Cancel a stopped session's orders and close its positions, keeping the session
-    stopped and resumable."""
+    stopped and resumable. Fails naming any long option kept to cover a short."""
     try:
         result = await manager.liquidate_session(session_id)
     except LiquidationInProgressError as exc:
         raise HTTPException(409, detail=str(exc)) from None
-    return _require_flat(
-        result, still_held="Couldn't close {}: its close failed and it's still held"
-    )
+    if result is not None and result.held:
+        detail = (
+            f"Kept {', '.join(result.held)} so no short option is left uncovered: "
+            "liquidate again, after the open if the market is closed."
+        )
+        if result.close_failed:
+            detail = f"{_CLOSE_FAILED.format(', '.join(result.close_failed))}. {detail}"
+        raise HTTPException(409, detail=detail)
+    return _require_flat(result, still_held=_CLOSE_FAILED)
 
 
 _REFUSAL_STATUS = {RefusalKind.NOT_FOUND: 404, RefusalKind.CONFLICT: 409, RefusalKind.INVALID: 400}
