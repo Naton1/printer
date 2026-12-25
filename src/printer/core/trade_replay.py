@@ -22,7 +22,13 @@ from printer.core.ledger_check import in_application_order
 from printer.core.virtual_book import apply_buy_fill, apply_position_adjustment, apply_sell_fill
 from printer.support.utils import ZERO, is_options_symbol, parse_occ
 from printer.tracking.metrics import RoundTrip, is_equity_symbol
-from printer.tracking.models import FillEvent, OrderLog, PositionAdjustment, SettlementRecord
+from printer.tracking.models import (
+    FillEvent,
+    OrderFee,
+    OrderLog,
+    PositionAdjustment,
+    SettlementRecord,
+)
 from printer.trading.models import OrderSide
 
 if TYPE_CHECKING:
@@ -36,6 +42,7 @@ class TradeJournal(NamedTuple):
     fills: list[FillEvent]  # application order
     settlements: list[SettlementRecord]  # application order
     adjustments: list[PositionAdjustment]  # application order
+    fees: list[OrderFee]  # the orders' own fees
 
 
 async def load_trade_journal(
@@ -50,8 +57,11 @@ async def load_trade_journal(
     )
     # Orders last: a fill is journaled only after its order row exists, so every
     # fill read above has its order in this read, even with writes in between.
-    orders = await store.get_session_orders(session_id, symbols=symbols)
-    return TradeJournal(orders, fills, settlements, adjustments)
+    orders, fees = await asyncio.gather(
+        store.get_session_orders(session_id, symbols=symbols),
+        store.get_order_fees_for_replay(session_id, symbols=symbols),
+    )
+    return TradeJournal(orders, fills, settlements, adjustments, fees)
 
 
 class TradeReplay(NamedTuple):
@@ -165,8 +175,16 @@ class _SymbolBook:
         self.lots[-1].qty += target - self.open_qty
 
 
-def _fee_per_unit(order: OrderLog) -> Decimal:
-    """Per-unit fee for an order, so a partially matched fill carries only its share."""
+def _fee_per_unit(
+    order: OrderLog, own_fees: dict[str, Decimal], own_qty: dict[str, Decimal]
+) -> Decimal:
+    """Per-unit fee for an order's fills, so a partially matched fill carries only its share.
+
+    A replacement's totals count the fills it carried over, so its own fees are
+    spread over its own fills: the two parts' fees can be at different rates.
+    """
+    if order.replaces_order_id is not None:
+        return own_fees[order.order_id] / own_qty[order.order_id]
     if order.filled_qty <= 0:
         return ZERO
     return order.total_fees / order.filled_qty
@@ -177,14 +195,18 @@ def replay_trades(journal: TradeJournal) -> TradeReplay:
 
     Each fill first closes opposite-side lots FIFO, then opens its remainder;
     a settlement closes its qty of open lots FIFO at the settlement price; a split
-    rescales the open lots. Fees are each order's ``total_fees`` spread per
-    unit, so fee corrections (already folded into ``total_fees``) need no
-    replay. A trip is one entry order matched against one exit order or one
-    settlement. Equity orders are labelled by the strict majority of their
-    fills: a buy that mostly closed short lots is ``cover``, a sell that
-    mostly opened them is ``short``; otherwise (ties, unfilled) the plain side.
+    rescales the open lots. Fees are each order's own fees spread over its
+    fills, so fee corrections (already folded into them) need no replay. A
+    trip is one entry order matched against one exit order or one settlement.
+    Equity orders are labelled by the strict majority of their fills: a buy
+    that mostly closed short lots is ``cover``, a sell that mostly opened
+    them is ``short``; otherwise (ties, unfilled) the plain side.
     """
     orders_by_id = {o.order_id: o for o in journal.orders}
+    own_fees = {f.order_id: f.fees for f in journal.fees}
+    own_qty: dict[str, Decimal] = defaultdict(Decimal)
+    for fill in journal.fills:
+        own_qty[fill.order_id] += fill.fill_qty
     books: dict[str, _SymbolBook] = {}
     matches: list[_Match] = []
     closed_qty: dict[str, Decimal] = defaultdict(Decimal)
@@ -200,7 +222,7 @@ def replay_trades(journal: TradeJournal) -> TradeReplay:
             case FillEvent():
                 book = book_for(event.symbol)
                 # record_fill_atomic refuses a fill with no order: a miss is corruption.
-                per_unit = _fee_per_unit(orders_by_id[event.order_id])
+                per_unit = _fee_per_unit(orders_by_id[event.order_id], own_fees, own_qty)
                 left = event.fill_qty
                 if book.lots and book.long != (event.side == OrderSide.BUY):
                     left = book.close(

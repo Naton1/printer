@@ -53,6 +53,21 @@ _UPSERT_POSITION_SQL = (
     "THEN excluded.opened_at ELSE session_positions.opened_at END"
 )
 
+# The fees order ``o`` opened with: 0 unless it is a replacement, whose totals open
+# with those of the fills it carried over (the order it replaced took them). They
+# are what it held before its first fill, archived by that fill (stamped with its
+# time), else still on its row.
+_OPENING_FEES_SQL = (
+    "CASE WHEN o.replaces_order_id IS NULL THEN '0' ELSE COALESCE("
+    "(SELECT v.total_fees FROM order_versions v WHERE v.session_id = o.session_id "
+    "AND v.order_id = o.order_id AND v.superseded_at = (SELECT MIN(f.timestamp) "
+    "FROM fill_events f WHERE f.session_id = o.session_id AND f.order_id = o.order_id) "
+    "ORDER BY v.id LIMIT 1), CASE WHEN NOT EXISTS (SELECT 1 FROM fill_events f "
+    "WHERE f.session_id = o.session_id AND f.order_id = o.order_id) "
+    "THEN o.total_fees END, "
+    "'0') END"
+)
+
 
 def _session_symbols_where(session_id: str, symbols: list[str] | None) -> tuple[str, list[str]]:
     """WHERE clause selecting a session's rows, narrowed to *symbols* when given."""
@@ -162,8 +177,8 @@ class PositionsMixin(OrderVersionsMixin):
             )
 
     async def apply_fee_correction(self, *, order_id: str, total_fees: Decimal) -> None:
-        """Set an order's fees to the broker-reported actual, moving its
-        position's realized P&L by the old fees minus the new, and journal it.
+        """Set an order's ``total_fees``, moving its position's realized P&L by
+        the old fees minus the new, and journal it.
 
         One transaction and one timestamp: the order's prior row is archived,
         its ``total_fees`` set (``updated_at`` untouched — a true-up isn't an
@@ -489,26 +504,16 @@ class PositionsMixin(OrderVersionsMixin):
         rows = await self._journal_for_replay("income_credits", "credited_at", session_id, None)
         return [row_to_income_credit(r) for r in rows]
 
-    async def get_order_fees_for_replay(self, session_id: str) -> list[OrderFee]:
-        """Every order's own fees for a session, with when it last filled.
-
-        A replacement's ``total_fees`` opens with those of the fills it carried
-        over, which the order it replaced took: they are left out. Its opening
-        fees are those it held before its first fill, archived by that fill
-        (stamped with its time), else still on its row.
-        """
+    async def get_order_fees_for_replay(
+        self, session_id: str, *, symbols: list[str] | None = None
+    ) -> list[OrderFee]:
+        """A session's orders' own fees — all, or *symbols*' — with when each last
+        filled: its ``total_fees`` less those it opened with (``_OPENING_FEES_SQL``)."""
+        where, params = _session_symbols_where(session_id, symbols)
         cursor = await self._conn.execute(
             "SELECT o.order_id, o.symbol, o.total_fees, o.filled_at, "
-            "CASE WHEN o.replaces_order_id IS NULL THEN '0' ELSE COALESCE("
-            "(SELECT v.total_fees FROM order_versions v WHERE v.session_id = o.session_id "
-            "AND v.order_id = o.order_id AND v.superseded_at = (SELECT MIN(f.timestamp) "
-            "FROM fill_events f WHERE f.session_id = o.session_id AND f.order_id = o.order_id) "
-            "ORDER BY v.id LIMIT 1), CASE WHEN NOT EXISTS (SELECT 1 FROM fill_events f "
-            "WHERE f.session_id = o.session_id AND f.order_id = o.order_id) "
-            "THEN o.total_fees END, "
-            "'0') END AS opening_fees "
-            "FROM orders o WHERE o.session_id = ?",
-            (session_id,),
+            f"{_OPENING_FEES_SQL} AS opening_fees FROM orders o {where}",
+            params,
         )
         return [
             OrderFee(
@@ -519,6 +524,17 @@ class PositionsMixin(OrderVersionsMixin):
             )
             for row in await cursor.fetchall()
         ]
+
+    async def get_opening_fees(self, order_id: str) -> Decimal:
+        """The fees an order opened with (``_OPENING_FEES_SQL``). Raises
+        RuntimeError when the order is missing."""
+        cursor = await self._conn.execute(
+            f"SELECT {_OPENING_FEES_SQL} FROM orders o WHERE o.order_id = ?", (order_id,)
+        )
+        row = await cursor.fetchone()
+        if row is None:
+            raise RuntimeError(f"No order {order_id}")
+        return Decimal(row[0])
 
     async def get_fee_corrections_for_replay(self, session_id: str) -> list[FeeCorrection]:
         """All fee corrections for a session in application order."""

@@ -18,9 +18,11 @@ import structlog.testing
 
 from printer.brokers import BrokerName
 from printer.brokers.alpaca.reconcile import _reconcile_alpaca_drift, _reconcile_alpaca_sessions
+from printer.core.ledger_check import verify_session_ledger
 from printer.core.reconciliation import ReconciliationError, run_reconciliation
 from printer.core.virtual_book import VirtualBook
 from printer.support.types import AgentRole, MarketType
+from printer.support.utils import ZERO
 from printer.tracking.models import Session
 from printer.tracking.store import TrackingStore
 from printer.trading.models import (
@@ -573,6 +575,241 @@ class TestCryptoFeeTrueUp:
         orphans.assert_called()
         order = await tracking_store.get_session_order("ord-cfee")
         assert order is not None and order.total_fees == Decimal("2.50")
+
+
+_RSID = "sess-cfee-replaced"
+
+
+def _sell(
+    order_id: str, filled: str, avg: str, status: OrderStatus, *, replaces: str | None = None
+) -> Order:
+    """The broker's report of a BTC/USD limit sell of 0.06."""
+    return Order(
+        id=order_id,
+        symbol="BTC/USD",
+        qty=Decimal("0.06"),
+        filled_qty=Decimal(filled),
+        filled_avg_price=Decimal(avg),
+        side=OrderSide.SELL,
+        order_type=OrderType.LIMIT,
+        time_in_force=TimeInForce.GTC,
+        status=status,
+        limit_price=Decimal(avg),
+        replaces=replaces,
+    )
+
+
+_BOUGHT = Order(
+    id="b",
+    symbol="BTC/USD",
+    qty=Decimal("0.1"),
+    filled_qty=Decimal("0.1"),
+    filled_avg_price=Decimal("40000"),
+    side=OrderSide.BUY,
+    order_type=OrderType.LIMIT,
+    time_in_force=TimeInForce.GTC,
+    status=OrderStatus.FILLED,
+    limit_price=Decimal("40000"),
+)
+# s2 sells the other 0.036 at 40,500: a 6.10 estimate on all 0.06, 3.64 its own.
+_S2_FILLED = _sell("s2", "0.06", "40700", OrderStatus.FILLED, replaces="s")
+
+
+class TestCryptoFeeTrueUpOfReplacements:
+    """A replacement's totals open with the fees of the fills it carried over,
+    while the broker files each execution's fee under the order that took it:
+    the true-up keeps the carried fees, so each order nets its own actual.
+
+    Hold 0.1 BTC bought at 40,000 and sell 0.06: 0.024 fill at 41,000 with a
+    2.46 fee estimate, then the sell is replaced by s2, opening at those fills.
+    """
+
+    @pytest.fixture
+    def alpaca(self) -> AsyncMock:
+        return mock_alpaca_client()
+
+    @staticmethod
+    async def _pass(
+        store: TrackingStore, alpaca: AsyncMock, orders: list[Order], fees: dict[str, str]
+    ) -> None:
+        alpaca.get_orders_since.return_value = [_BOUGHT, *orders]
+        alpaca.get_crypto_fee_activities.return_value = {k: Decimal(v) for k, v in fees.items()}
+        await run_reconciliation(
+            store,
+            make_settings(),
+            structlog.get_logger(),
+            brokers={BrokerName.ALPACA: alpaca},
+            session_ids={_RSID},
+        )
+
+    @staticmethod
+    async def _replace(
+        store: TrackingStore, replaced: str, new: str, *, filled: str, avg: str, fees: str
+    ) -> None:
+        """Record the replace as the replace tool does, at the broker's answer's fills."""
+        original = await store.get_session_order(replaced)
+        assert original is not None
+        await store.virtual_book.record_replacement(
+            original, new, f"ptr-{new}", qty=Decimal("0.06"), order_type="limit",
+            limit_price=Decimal("40500"), stop_price=None, trail_percent=None,
+            time_in_force="gtc", expires_at=None, extended_hours=None, cycle_id=None,
+            risk_price=None, filled_qty=Decimal(filled), filled_avg_price=Decimal(avg),
+            total_fees=Decimal(fees),
+        )  # fmt: skip
+
+    async def _sell_replaced(self, store: TrackingStore, alpaca: AsyncMock) -> None:
+        await store.create_session(_RSID, "test-strategy", "test", "test", MarketType.CRYPTO)
+        for order_id, side, qty in (("b", OrderSide.BUY, "0.1"), ("s", OrderSide.SELL, "0.06")):
+            await store.virtual_book.record_order(
+                order_id=order_id,
+                client_order_id=f"ptr-{order_id}",
+                session_id=_RSID,
+                strategy_name="test-strategy",
+                symbol="BTC/USD",
+                side=side,
+                qty=Decimal(qty),
+                order_type="limit",
+            )
+        part = _sell("s", "0.024", "41000", OrderStatus.PARTIALLY_FILLED)
+        await self._pass(store, alpaca, [part], {})
+        await self._replace(store, "s", "s2", filled="0.024", avg="41000", fees="2.46")
+
+    @staticmethod
+    def _s_replaced(filled: str = "0.024") -> Order:
+        return _sell("s", filled, "41000", OrderStatus.REPLACED)
+
+    @staticmethod
+    async def _books(store: TrackingStore) -> tuple[Decimal, dict[str, Decimal], int]:
+        """(realized P&L, each order's own fees, fee corrections journaled), once
+        the ledger check finds the journals agree."""
+        _, realized = await closed_position_row(store, _RSID, "BTC/USD")
+        own = {f.order_id: f.fees for f in await store.get_order_fees_for_replay(_RSID)}
+        assert await verify_session_ledger(store, _RSID) == []
+        return realized, own, len(await store.get_fee_corrections_for_replay(_RSID))
+
+    @pytest.mark.parametrize(
+        ("s2_actual", "realized", "corrections"),
+        [
+            # The actuals are the estimates: 0.024 x 1,000 + 0.036 x 500, less 6.10.
+            ("3.64", Decimal("35.90"), 0),
+            # s2's 3 cents above.
+            ("3.67", Decimal("35.87"), 1),
+        ],
+    )
+    async def test_a_replacement_nets_its_own_actual(
+        self,
+        tracking_store: TrackingStore,
+        alpaca: AsyncMock,
+        s2_actual: str,
+        realized: Decimal,
+        corrections: int,
+    ) -> None:
+        await self._sell_replaced(tracking_store, alpaca)
+        # s2's own fills come in two, so its opening is read from its first.
+        s2_part = _sell("s2", "0.04", "40800", OrderStatus.PARTIALLY_FILLED, replaces="s")
+        await self._pass(tracking_store, alpaca, [self._s_replaced(), s2_part], {})
+        records = {"s": "2.46", "s2": s2_actual}
+
+        for _ in range(3):  # later passes write nothing
+            await self._pass(tracking_store, alpaca, [self._s_replaced(), _S2_FILLED], records)
+            assert await self._books(tracking_store) == (
+                realized,
+                {"b": ZERO, "s": Decimal("2.46"), "s2": Decimal(s2_actual)},
+                corrections,
+            )
+
+    async def test_a_chain_trued_from_records_in_two_batches(
+        self, tracking_store: TrackingStore, alpaca: AsyncMock
+    ) -> None:
+        """s2 sells 0.016 at 40,800 (1.63 estimated) and is replaced by s3, which
+        sells the last 0.02 at 40,500 (2.03). Each record is a cent above."""
+        await self._sell_replaced(tracking_store, alpaca)
+        s2_part = _sell("s2", "0.04", "40920", OrderStatus.PARTIALLY_FILLED, replaces="s")
+        await self._pass(tracking_store, alpaca, [self._s_replaced(), s2_part], {})
+        await self._replace(tracking_store, "s2", "s3", filled="0.04", avg="40920", fees="4.09")
+        s2_replaced = s2_part.model_copy(update={"status": OrderStatus.REPLACED})
+        s3 = _sell("s3", "0.06", "40780", OrderStatus.FILLED, replaces="s2")
+        orders = [self._s_replaced(), s2_replaced, s3]
+
+        await self._pass(tracking_store, alpaca, orders, {"s3": "2.04"})
+        assert (await self._books(tracking_store))[0] == Decimal("40.67")
+        for _ in range(2):
+            await self._pass(
+                tracking_store, alpaca, orders, {"s": "2.47", "s2": "1.64", "s3": "2.04"}
+            )
+            # 24 + 12.80 + 10 of gains, less 2.47 + 1.64 + 2.04.
+            assert await self._books(tracking_store) == (
+                Decimal("40.65"),
+                {"b": ZERO, "s": Decimal("2.47"), "s2": Decimal("1.64"), "s3": Decimal("2.04")},
+                3,
+            )
+
+    async def test_a_replacement_with_no_fills_of_its_own_is_left_alone(
+        self, tracking_store: TrackingStore, alpaca: AsyncMock
+    ) -> None:
+        await self._sell_replaced(tracking_store, alpaca)
+        s2_canceled = _sell("s2", "0.024", "41000", OrderStatus.CANCELED, replaces="s")
+
+        await self._pass(tracking_store, alpaca, [self._s_replaced(), s2_canceled], {"s": "2.48"})
+
+        s2 = await tracking_store.get_session_order("s2")
+        assert s2 is not None and s2.total_fees == Decimal("2.46")
+        assert await self._books(tracking_store) == (
+            Decimal("21.52"),
+            {"b": ZERO, "s": Decimal("2.48"), "s2": ZERO},
+            1,
+        )
+
+    async def test_a_replacement_trued_to_its_own_actual_alone_heals(
+        self, tracking_store: TrackingStore, alpaca: AsyncMock
+    ) -> None:
+        """A replacement trued to its broker figure alone is trued back to that
+        figure plus the fees it carried over."""
+        await self._sell_replaced(tracking_store, alpaca)
+        orders = [self._s_replaced(), _S2_FILLED]
+        await self._pass(tracking_store, alpaca, orders, {})
+        await tracking_store.apply_fee_correction(order_id="s2", total_fees=Decimal("3.64"))
+        assert await self._books(tracking_store) == (
+            Decimal("38.36"),
+            {"b": ZERO, "s": Decimal("2.46"), "s2": Decimal("1.18")},
+            1,
+        )
+
+        for _ in range(2):
+            await self._pass(tracking_store, alpaca, orders, {"s": "2.46", "s2": "3.64"})
+            assert await self._books(tracking_store) == (
+                Decimal("35.90"),
+                {"b": ZERO, "s": Decimal("2.46"), "s2": Decimal("3.64")},
+                2,
+            )
+
+    async def test_a_replaced_order_is_trued_once_its_late_fill_is_booked(
+        self, tracking_store: TrackingStore, alpaca: AsyncMock
+    ) -> None:
+        """The replace's answer missed a fill: s had sold 0.03, not 0.024. Its
+        record (2 cents above its 3.08 estimate) arrives while its own read fails.
+        Trued then, its late fill would write the estimate back over the true-up
+        and the next pass would charge the 2 cents again."""
+        await self._sell_replaced(tracking_store, alpaca)
+        # s2 sells the other 0.03 at 40,500: 6.11 estimated on all 0.06, 3.03 its own.
+        s2 = _sell("s2", "0.06", "40750", OrderStatus.FILLED, replaces="s")
+        records = {"s": "3.10", "s2": "3.04"}
+        alpaca.get_order.side_effect = ConnectionError("read failed")
+        await self._pass(tracking_store, alpaca, [s2], records)
+        assert (await self._books(tracking_store))[1:] == (
+            {"b": ZERO, "s": Decimal("2.46"), "s2": ZERO},
+            0,
+        )
+
+        alpaca.get_order.side_effect = None
+        for _ in range(2):
+            await self._pass(tracking_store, alpaca, [self._s_replaced("0.03"), s2], records)
+            # 0.03 x 1,000 + 0.03 x 500, less 3.10 + 3.04.
+            assert await self._books(tracking_store) == (
+                Decimal("38.86"),
+                {"b": ZERO, "s": Decimal("3.10"), "s2": Decimal("3.04")},
+                2,
+            )
 
 
 class TestAlpacaPhase1:

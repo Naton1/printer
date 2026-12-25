@@ -21,6 +21,7 @@ from printer.core.trade_replay import (
 from printer.core.virtual_book import AdjustmentPlan, VirtualBook
 from printer.dashboard.routes._data import fetch_cycle_realized_pnl
 from printer.support.types import AgentRole
+from printer.support.utils import ZERO
 from printer.tracking.metrics import RoundTrip
 from printer.tracking.models import FillEvent, OrderLog
 from printer.tracking.store import TrackingStore
@@ -84,6 +85,27 @@ async def _trade(
 ) -> None:
     await _order(vbook, order_id, symbol, side, qty)
     await _fill(vbook, order_id, qty, price)
+
+
+async def _replace(
+    vbook: VirtualBook,
+    order_id: str,
+    new_order_id: str,
+    qty: str,
+    *,
+    filled: str,
+    avg: str,
+    fees: str = "0",
+) -> None:
+    """Replace *order_id*; the new order opens at the fills the broker reports it carried."""
+    original = await vbook.store.get_session_order(order_id)
+    assert original is not None
+    await vbook.record_replacement(
+        original, new_order_id, f"ptr-{new_order_id}", qty=Decimal(qty), order_type="limit",
+        limit_price=None, stop_price=None, trail_percent=None, time_in_force="day",
+        expires_at=None, extended_hours=False, cycle_id=None, risk_price=None,
+        filled_qty=Decimal(filled), filled_avg_price=Decimal(avg), total_fees=Decimal(fees),
+    )  # fmt: skip
 
 
 async def _replay(store: TrackingStore) -> TradeReplay:
@@ -208,14 +230,7 @@ class TestFillOrder:
         await _trade(vbook, "short", "AAPL", SELL, "10", "100")
         await _order(vbook, "c1", "AAPL", BUY, "10")
         await _fill(vbook, "c1", "6", "95")
-        original = await tracking_store.get_session_order("c1")
-        assert original is not None
-        await vbook.record_replacement(
-            original, "c2", "ptr-c2", qty=Decimal("10"), order_type="limit",
-            limit_price=Decimal("94"), stop_price=None, trail_percent=None, time_in_force="day",
-            expires_at=None, extended_hours=False, cycle_id=None, risk_price=None,
-            filled_qty=Decimal("6"), filled_avg_price=Decimal("95"), total_fees=Decimal("0"),
-        )  # fmt: skip
+        await _replace(vbook, "c1", "c2", "10", filled="6", avg="95")
         await _fill(vbook, "c2", "10", "94.60")
 
         assert (await _replay(tracking_store)).actions == {
@@ -264,7 +279,7 @@ class TestFillOrder:
             total_qty=Decimal("1"),
         )
         with pytest.raises(KeyError):
-            replay_trades(TradeJournal([], [fill], [], []))
+            replay_trades(TradeJournal([], [fill], [], [], []))
 
 
 class TestSplits:
@@ -400,6 +415,29 @@ class TestBookBasis:
             assert qty == 0
             assert abs(_pnl(rts, symbol) - realized) <= _TOL, symbol
 
+    async def test_a_replacement_part_at_another_rate_sums_to_realized(
+        self, tracking_store: TrackingStore, vbook: VirtualBook
+    ) -> None:
+        """A sell's 0.04 fills at the taker rate and it is replaced; the
+        replacement's own 0.06 rests and the broker charges it the maker rate,
+        3.78 against the 6.30 estimated."""
+        await _trade(vbook, "b", "BTC/USD", BUY, "0.1", "40000")
+        await _order(vbook, "s", "BTC/USD", SELL, "0.1")
+        await _fill(vbook, "s", "0.04", "41000", "4.10")
+        await _replace(vbook, "s", "s2", "0.1", filled="0.04", avg="41000", fees="4.10")
+        await _fill(vbook, "s2", "0.1", "41600", "10.40")
+        await vbook.record_order_status("s2", "filled")
+        assert await vbook.correct_fill_fee("s2", Decimal("3.78"))
+
+        rts = (await _replay(tracking_store)).round_trips
+        qty, _, realized = await _ledger(tracking_store, "BTC/USD")
+        # 0.04 x 1,000 + 0.06 x 2,000, less 4.10 + 3.78.
+        assert (qty, realized) == (ZERO, Decimal("152.12"))
+        assert [(rt.exit_order_id, rt.pnl) for rt in rts] == [
+            ("s", Decimal("35.90")),
+            ("s2", Decimal("116.22")),
+        ]
+
     async def test_open_lots_reconcile_with_ledger_at_mark(
         self, tracking_store: TrackingStore, vbook: VirtualBook
     ) -> None:
@@ -474,6 +512,7 @@ class TestLoadTradeJournal:
         journal = await load_trade_journal(tracking_store, _SID, symbols=["KXTEST-26MAR"])
         assert {o.order_id for o in journal.orders} == {"y", "n"}
         assert {f.order_id for f in journal.fills} == {"y", "n"}
+        assert {f.order_id for f in journal.fees} == {"y", "n"}
         assert [s.symbol for s in journal.settlements] == ["KXTEST-26MAR:yes"]
 
         only_no = await load_trade_journal(tracking_store, _SID, symbols=["KXTEST-26MAR:no"])

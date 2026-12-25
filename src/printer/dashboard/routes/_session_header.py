@@ -38,16 +38,14 @@ async def load_session_header(
 ) -> SessionHeader:
     """Every template variable the session header renders."""
     (
-        (journal, order_fees),
+        journal,
         snapshots,
         cost_totals,
         position_counts,
         header_meta,
         account_data,
     ) = await asyncio.gather(
-        asyncio.gather(
-            load_trade_journal(store, session.id), store.get_order_fees_for_replay(session.id)
-        ),
+        load_trade_journal(store, session.id),
         store.get_portfolio_snapshots(session_id=session.id, limit=None),
         store.session_cost_totals(session.id),
         store.get_position_counts_by_session([session.id]),
@@ -77,7 +75,7 @@ async def load_session_header(
         "alpha_data": alpha_summary(snapshots),
         "cost_summary": format_session_cost_summary(cost_totals),
         "order_total": len(journal.orders),
-        **order_metrics(round_trips, order_fees, snapshots),
+        **order_metrics(round_trips, journal.fees, snapshots),
         "account_data": account_data,
         "resume_confirm": confirms.get(session.id),
         # From the tracking store: what delete and liquidate actually close.

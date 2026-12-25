@@ -948,12 +948,15 @@ class VirtualBook:
         return await self._store.get_open_symbol_orders(session_id, symbol)
 
     async def correct_fill_fee(self, order_id: str, actual_fee: Decimal) -> bool:
-        """True-up a terminal order's fees to the broker-reported actual.
+        """True-up a terminal order's fees to the broker-reported actual of its own fills.
 
-        Idempotent set-to-actual: once ``total_fees`` matches, later passes
-        no-op. The difference flows into realized P&L (recorded fees reduced
-        it, so a lower actual gives the overage back). Non-terminal orders are
-        skipped — their fees are still accumulating via ``record_fill``.
+        ``total_fees`` is set to the actual plus the fees the order opened with
+        (a replacement's carried fills, whose fees the broker files under the
+        order it replaced). Idempotent: once it matches, later passes no-op. The
+        difference flows into realized P&L (recorded fees reduced it, so a lower
+        actual gives the overage back). Skipped while fees can still accrue:
+        an order still working, or a replaced one whose final fills aren't
+        settled (a late fill would book its estimate over the true-up).
         """
         # Read outside the lock only to identify the position key.
         order = await self._store.get_session_order(order_id)
@@ -962,18 +965,24 @@ class VirtualBook:
         async with self._fill_locks[(order.session_id, order.symbol)]:
             # Re-read under lock so the check runs against fresh state (mirrors record_fill).
             order = await self._store.get_session_order(order_id)
-            if order is None or order.status not in TERMINAL_ORDER_STATUSES:
+            if (
+                order is None
+                or order.status not in TERMINAL_ORDER_STATUSES
+                or order.replacement_fill_checked == 0
+            ):
                 return False
             recorded = order.total_fees
-            if recorded == actual_fee:
+            corrected = actual_fee + await self._store.get_opening_fees(order_id)
+            if recorded == corrected:
                 return False
-            await self._store.apply_fee_correction(order_id=order_id, total_fees=actual_fee)
+            await self._store.apply_fee_correction(order_id=order_id, total_fees=corrected)
         self._log.info(
             "fee_corrected",
             order_id=order_id,
             symbol=order.symbol,
             recorded=str(recorded),
             actual=str(actual_fee),
+            corrected=str(corrected),
         )
         return True
 
