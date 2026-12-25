@@ -7,13 +7,15 @@ from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import httpx
 import pytest
 from fastapi import FastAPI
 from fastapi.templating import Jinja2Templates
 from httpx import ASGITransport, AsyncClient
-from typer.testing import CliRunner
+from typer.testing import CliRunner, Result
 
 from printer.cli import app as cli_app
 from printer.config import UNBOUNDED_WARNING, RiskLimits, Settings
@@ -40,6 +42,7 @@ from printer.harnesses.custom.openai_auth import AuthStatus
 from printer.mcp.run_context import AgentRunContext
 from printer.support.types import AgentHarnessType, AgentRole, MarketType
 from printer.support.utils import generate_id
+from printer.tracking.models import OperatorOutcome
 from printer.tracking.store import TrackingStore
 from tests.agent_fakes import FakeOpenAIAuth
 from tests.helpers import (
@@ -298,6 +301,196 @@ class TestFeedbackOutcome:
             assert [f["id"] for f in resp.json()["feedback"]] == [issue]
             resp = await client.get("/api/ctl/feedback")
             assert len(resp.json()["feedback"]) == 3
+
+
+_FEEDBACK_TEXT = (
+    "Orders refused at the open: the quote feed lagged by two minutes, so each limit went "
+    "stale before it reached the book."
+)
+_REPLY = "Fixed: quotes now refresh before each order."
+_REPLIED = (
+    'On your feedback of 2026-11-16 ("Orders refused at the open: the quote feed lagged…"): '
+    + _REPLY
+)
+
+
+async def _ctl(app: FastAPI, *argv: str) -> Result:
+    """Run ``printer ctl`` with its requests answered by *app*, on this loop. Its
+    logging setup is skipped: it caches every logger first used meanwhile, the
+    server's included, for the rest of the run."""
+    loop = asyncio.get_running_loop()
+    async with _anon_client(app) as client:
+
+        def request(method: str, url: str, **kwargs: Any) -> httpx.Response:
+            sent = client.request(method, url, **kwargs)
+            return asyncio.run_coroutine_threadsafe(sent, loop).result()
+
+        with (
+            patch("printer.cli_ctl.httpx.request", side_effect=request),
+            patch("printer.cli.configure_logging", lambda **_: None),
+        ):
+            return await asyncio.to_thread(CliRunner().invoke, cli_app, ["ctl", *argv])
+
+
+class TestFeedbackReply:
+    """A reply recorded with a feedback outcome goes to the entry's session as an
+    operator message, through the CLI, the ctl API and the dashboard's form alike."""
+
+    async def _seed(
+        self, store: TrackingStore, session_id: str | None = None, message: str = _FEEDBACK_TEXT
+    ) -> str:
+        sid = session_id or await seed_session(store)
+        at = datetime(2026, 11, 16, 21, 30, tzinfo=UTC)
+        return await seed_feedback(store, sid, "issue", at=at, message=message)
+
+    async def _post(
+        self, client: AsyncClient, form: bool, fid: str, fields: dict[str, str]
+    ) -> tuple[int, str]:
+        """Post *fields* to the form route or the JSON route; the status and the
+        message the operator sees."""
+        if form:
+            resp = await client.post(f"/api/feedback/{fid}/outcome", data=fields)
+            return resp.status_code, html.unescape(resp.text)
+        resp = await client.post(f"/api/ctl/feedback/{fid}/outcome", json=fields)
+        body = resp.json()
+        return resp.status_code, body.get("label") or body["detail"]
+
+    async def test_the_ctl_command_records_and_replies(
+        self, make_app: Callable[..., FastAPI], tracking_store: TrackingStore
+    ) -> None:
+        fid = await self._seed(tracking_store)
+        argv = ("feedback", fid[:8], "resolve", "--note", "fixed: x", "--reply", f"  {_REPLY}  ")
+
+        result = await _ctl(make_app(with_auth=False), *argv)
+
+        assert result.exit_code == 0, result.output
+        # The server logs to the same captured stdout; the command prints last.
+        assert result.output.splitlines()[-2:] == [f"Marked resolved {fid[:8]}", "Reply sent"]
+        item = await tracking_store.get_feedback_by_id(fid)
+        assert item is not None
+        assert (item.outcome, item.outcome_note) == ("resolved", "fixed: x")
+        [message] = await tracking_store.get_unacknowledged_messages(item.session_id)
+        assert (message.message, message.source) == (_REPLIED, "operator")
+
+    @pytest.mark.parametrize("form", [False, True], ids=["json", "form"])
+    async def test_outcome_and_reply(
+        self, make_app: Callable[..., FastAPI], tracking_store: TrackingStore, form: bool
+    ) -> None:
+        fid = await self._seed(tracking_store)
+        fields = {"outcome": "dismissed", "reply": _REPLY}
+        app = make_app(with_auth=False)
+        async with _anon_client(app) as client:
+            if form:
+                resp = await client.post(f"/api/feedback/{fid}/outcome", data=fields)
+                assert (resp.status_code, resp.text) == (
+                    200,
+                    _ok_toast("Marked dismissed, reply sent"),
+                )
+            else:
+                resp = await client.post(f"/api/ctl/feedback/{fid}/outcome", json=fields)
+                assert resp.status_code == 200
+                assert resp.json()["label"] == "Marked dismissed"
+                message_id = resp.json()["message_id"]
+
+        item = await tracking_store.get_feedback_by_id(fid)
+        assert item is not None and item.outcome == "dismissed"
+        [message] = await tracking_store.get_unacknowledged_messages(item.session_id)
+        assert message.message == _REPLIED
+        if not form:
+            assert message.id == message_id
+
+    @pytest.mark.parametrize("form", [False, True], ids=["json", "form"])
+    async def test_a_blank_reply_sends_nothing(
+        self, make_app: Callable[..., FastAPI], tracking_store: TrackingStore, form: bool
+    ) -> None:
+        fid = await self._seed(tracking_store)
+        app = make_app(with_auth=False)
+        async with _anon_client(app) as client:
+            fields = {"outcome": "resolved", "reply": "  \n "}
+            status, said = await self._post(client, form, fid, fields)
+
+        assert status == 200 and "Marked resolved" in said and "reply" not in said
+        item = await tracking_store.get_feedback_by_id(fid)
+        assert item is not None and item.outcome == "resolved"
+        assert await tracking_store.get_unacknowledged_messages(item.session_id) == []
+
+    @pytest.mark.parametrize("form", [False, True], ids=["json", "form"])
+    async def test_a_reply_to_a_reopen_is_refused(
+        self, make_app: Callable[..., FastAPI], tracking_store: TrackingStore, form: bool
+    ) -> None:
+        fid = await self._seed(tracking_store)
+        await tracking_store.set_feedback_outcome(fid, OperatorOutcome.RESOLVED, note="done")
+        app = make_app(with_auth=False)
+        async with _anon_client(app) as client:
+            status, said = await self._post(client, form, fid, {"outcome": "open", "reply": "x"})
+
+        assert status == 400 and "reply requires resolved or dismissed" in said
+        item = await tracking_store.get_feedback_by_id(fid)
+        assert item is not None and (item.outcome, item.outcome_note) == ("resolved", "done")
+        assert await tracking_store.get_unacknowledged_messages(item.session_id) == []
+
+    @pytest.mark.parametrize("form", [False, True], ids=["json", "form"])
+    async def test_a_reply_its_session_cant_take_records_nothing(
+        self, make_app: Callable[..., FastAPI], tracking_store: TrackingStore, form: bool
+    ) -> None:
+        fid = await self._seed(tracking_store, session_id="gone0000session")
+        app = make_app(with_auth=False)
+        async with _anon_client(app) as client:
+            fields = {"outcome": "resolved", "note": "fixed", "reply": "Thanks"}
+            status, said = await self._post(client, form, fid, fields)
+
+        assert status == 404
+        assert "Nothing recorded: the reply couldn't be sent (Session not found)" in said
+        item = await tracking_store.get_feedback_by_id(fid)
+        assert item is not None and (item.outcome, item.outcome_note) == (None, None)
+        assert await tracking_store.get_unacknowledged_messages("gone0000session") == []
+
+    @pytest.mark.parametrize(
+        ("entry", "quoted"),
+        [
+            (f"https://example.com/{'a' * 60} fails", f"https://example.com/{'a' * 29}…"),
+            (
+                "get_bars\nhttps://data.example.com/v2/stocks/bars?symbols=AAPL,MSFT fails",
+                "get_bars https://data.example.com/v2/stocks/bars?…",
+            ),
+        ],
+        ids=["long-first-word", "long-second-word"],
+    )
+    async def test_an_entry_with_a_long_word_is_quoted_cut(
+        self,
+        make_app: Callable[..., FastAPI],
+        tracking_store: TrackingStore,
+        entry: str,
+        quoted: str,
+    ) -> None:
+        """The quote keeps the entry's first 50 characters, a long word cut through."""
+        fid = await self._seed(tracking_store, message=entry)
+        app = make_app(with_auth=False)
+        async with _anon_client(app) as client:
+            fields = {"outcome": "resolved", "reply": "Fixed."}
+            resp = await client.post(f"/api/ctl/feedback/{fid}/outcome", json=fields)
+
+        assert resp.status_code == 200
+        [message] = await tracking_store.get_unacknowledged_messages(
+            resp.json()["feedback"]["session_id"]
+        )
+        assert message.message == f'On your feedback of 2026-11-16 ("{quoted}"): Fixed.'
+
+    async def test_a_finding_takes_no_reply(
+        self, make_app: Callable[..., FastAPI], tracking_store: TrackingStore
+    ) -> None:
+        """A finding is no one agent's, so there is no one to reply to."""
+        await seed_ops_finding(tracking_store, "abcd1234")
+        app = make_app(with_auth=False)
+        async with _anon_client(app) as client:
+            resp = await client.post(
+                "/api/ctl/ops/findings/abcd1234/outcome",
+                json={"outcome": "resolved", "reply": "Thanks"},
+            )
+
+        assert resp.status_code == 422
+        finding = await tracking_store.get_ops_finding("abcd1234")
+        assert finding is not None and finding["outcome"] is None
 
 
 # ── Bearer auth tests ────────────────────────────────────────────────────────

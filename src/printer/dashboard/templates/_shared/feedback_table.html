@@ -33,7 +33,7 @@
             </tr>
             <tr class="rc-cont{% if off_queue %} off-queue{% endif %}">
                 <td></td>
-                <td colspan="{{ 4 if show_strategy else 3 }}" class="rc-note">{{ outcome_form("/api/feedback/" ~ fb.id ~ "/outcome", fb, "fb-note-" ~ fb.id) }}</td>
+                <td colspan="{{ 4 if show_strategy else 3 }}" class="rc-note">{{ outcome_form("/api/feedback/" ~ fb.id ~ "/outcome", fb, "fb-note-" ~ fb.id, "fb-reply-" ~ fb.id) }}</td>
             </tr>
             {% endfor %}
         </tbody>

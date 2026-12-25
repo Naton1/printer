@@ -105,6 +105,10 @@ class OutcomeRequest(_Body):
     note: str | None = None
 
 
+class FeedbackOutcomeRequest(OutcomeRequest):
+    reply: str | None = None
+
+
 class ToolCallRequest(_Body):
     args: dict[str, Any] = Field(default_factory=dict)
     strategy: str | None = None
@@ -522,11 +526,20 @@ async def list_feedback(
 async def set_feedback_outcome(
     feedback_id: str,
     store: Annotated[TrackingStore, Depends(get_store)],
-    body: OutcomeRequest,
+    body: FeedbackOutcomeRequest,
 ) -> dict[str, Any]:
-    """Record the operator's outcome on feedback: ``resolved``, ``dismissed``, or ``open``."""
-    item = await commands.set_feedback_outcome(store, feedback_id, body.outcome, body.note)
-    return {"feedback": item.model_dump(mode="json"), "label": outcome_label(item.outcome)}
+    """Record the operator's outcome on feedback: ``resolved``, ``dismissed``, or ``open``.
+    With either of the first two, a ``reply`` goes to the entry's agent as an operator
+    message, read at its next cycle; ``message_id`` is its id. Nothing is recorded when
+    the reply can't be sent."""
+    item, message_id = await commands.set_feedback_outcome(
+        store, feedback_id, body.outcome, body.note, body.reply
+    )
+    return {
+        "feedback": item.model_dump(mode="json"),
+        "label": outcome_label(item.outcome),
+        "message_id": message_id,
+    }
 
 
 @router.get("/feedback/{feedback_id}")

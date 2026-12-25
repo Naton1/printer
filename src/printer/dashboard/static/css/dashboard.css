@@ -2558,11 +2558,13 @@ details.strategy-skipped summary {
         font-size: 1rem;
     }
 
-    /* --- Outcome row: 16px input so iOS doesn't zoom, 44px tap targets --- */
+    /* --- Outcome row: 16px input so iOS doesn't zoom, 44px tap targets; beside a
+           reply, each input takes its own line --- */
     .outcome-form input[type="text"] {
         min-height: 44px;
         font-size: 1rem;
     }
+    .outcome-form:has(input[name="reply"]) input[type="text"] { flex-basis: 100%; }
 
     /* --- Row cards: a key table's row becomes a two-line card on the same DOM.
            Cells opt in by role; the rest hide. Line 1: .rc-title (more than one

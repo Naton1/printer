@@ -945,7 +945,12 @@ def _usage_error(message: str) -> NoReturn:
 
 
 def _record_outcome(
-    cfg: CtlConfig, path: str, key: str, outcome: TriageOutcome, note: str | None
+    cfg: CtlConfig,
+    path: str,
+    key: str,
+    outcome: TriageOutcome,
+    note: str | None,
+    reply: str | None = None,
 ) -> None:
     """POST a triage verb to an ``.../outcome`` endpoint and print its confirmation."""
     match outcome:
@@ -954,14 +959,25 @@ def _record_outcome(
         case TriageOutcome.DISMISS:
             api_outcome = "dismissed"
         case TriageOutcome.REOPEN:
-            if note is not None:
-                _usage_error("--note requires resolve or dismiss")
+            _refuse_without_outcome(note, reply)
             api_outcome = "open"
         case _:
             raise ValueError(f"Unknown outcome: {outcome!r}")
     body: dict[str, object] = {"outcome": api_outcome, "note": note or ""}
+    if reply is not None:
+        body["reply"] = reply
     data = _api_request(cfg, "POST", path, json_body=body).json()
     console.print(_literal(data["label"], "bold green"), _literal(str(data[key]["id"])[:8]))
+    if data.get("message_id"):
+        console.print("[bold green]Reply sent[/bold green]")
+
+
+def _refuse_without_outcome(note: str | None, reply: str | None) -> None:
+    """A usage error when --note or --reply is given, as neither goes without resolve
+    or dismiss."""
+    for flag, value in (("--note", note), ("--reply", reply)):
+        if value is not None:
+            _usage_error(f"{flag} requires resolve or dismiss")
 
 
 @ctl_app.command()
@@ -1019,6 +1035,14 @@ def feedback(
             "(500 characters max). The agent never sees it",
         ),
     ] = None,
+    reply: Annotated[
+        str | None,
+        typer.Option(
+            "--reply",
+            help="A reply the entry's agent reads at its next cycle, as an operator "
+            "message naming the entry",
+        ),
+    ] = None,
     category: Annotated[
         str | None,
         typer.Option(help="Filter by category (issue/suggestion/missing_capability/observation)"),
@@ -1033,7 +1057,8 @@ def feedback(
     limit: Annotated[int, typer.Option(help="Max items to show")] = 20,
     as_json: _JsonFlag = False,
 ) -> None:
-    """List open agent feedback, show one item, or record an outcome on it.
+    """List open agent feedback, show one item, or record an outcome on it, with an
+    optional reply to its agent.
 
     Open = issues, missing capabilities and suggestions with no outcome yet;
     observations never wait in the queue.
@@ -1042,10 +1067,10 @@ def feedback(
     if outcome is not None:
         if as_json:
             _usage_error("--json shows records; record an outcome without it")
-        _record_outcome(cfg, f"/api/ctl/feedback/{feedback_id}/outcome", "feedback", outcome, note)
+        path = f"/api/ctl/feedback/{feedback_id}/outcome"
+        _record_outcome(cfg, path, "feedback", outcome, note, reply)
         return
-    if note is not None:
-        _usage_error("--note requires resolve or dismiss")
+    _refuse_without_outcome(note, reply)
     if feedback_id is not None:
         _show_feedback_detail(cfg, feedback_id, as_json=as_json)
         return

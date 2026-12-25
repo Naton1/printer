@@ -6801,6 +6801,7 @@ class TestOpsFindingOutcomePage:
             assert "Still needs a look" in resp.text
             assert 'href="/ops/run1"' in resp.text
             assert 'name="note"' in resp.text
+            assert 'name="reply"' not in resp.text  # a finding is no one agent's
             assert "<summary>" not in resp.text  # full text, not collapsed
 
             resp = await client.get("/ops/findings/done0001")
@@ -6856,7 +6857,27 @@ class TestFeedbackOutcomePage:
         controls = html[html.index('<tr class="rc-cont">') :]
         assert f'hx-post="/api/feedback/{fid}/outcome"' in controls
         assert f'id="fb-note-{fid}"' in controls and "hx-preserve" in controls
+        assert f'name="reply" id="fb-reply-{fid}"' in controls
         assert 'value="resolved"' in controls and 'value="dismissed"' in controls
+
+    async def test_a_reply_shows_under_the_sessions_messages(
+        self, make_app: Callable[..., FastAPI], tracking_store: TrackingStore
+    ) -> None:
+        sid = await seed_session(tracking_store)
+        fid = await seed_feedback(tracking_store, sid, "issue", message="Quotes lag at the open")
+        app = make_app()
+        async with _client(app) as client:
+            queue = (await client.get("/partials/ops/feedback")).text
+            assert f'name="reply" id="fb-reply-{fid}"' in queue
+            resp = await client.post(
+                f"/api/feedback/{fid}/outcome",
+                data={"outcome": "resolved", "note": "", "reply": "Fixed at the next deploy."},
+            )
+            assert "Marked resolved, reply sent" in resp.text
+            messages = (await client.get(f"/partials/sessions/{sid}/messages")).text
+
+        assert '("Quotes lag at the open"): Fixed at the next deploy.' in unescape(messages)
+        assert '<small class="positive">pending</small>' in messages
 
     async def test_htmx_outcome_post_and_refresh(
         self, make_app: Callable[..., FastAPI], tracking_store: TrackingStore

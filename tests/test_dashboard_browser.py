@@ -21,6 +21,7 @@ from tests.conftest import TEST_PASSWORD
 from tests.helpers import (
     loopback_socket,
     seed_cycle,
+    seed_feedback,
     seed_ops_run,
     seed_session,
     seed_stopped_session,
@@ -357,3 +358,28 @@ async def test_the_first_start_still_toasts_after_the_page_redraws(
         toast = page.locator("#toast-area .toast").first
         await toast.wait_for()
         assert "Started" in await toast.inner_text()
+
+
+@pytest.mark.parametrize("button", ["Resolve", "Dismiss"])
+async def test_a_double_click_records_an_outcome_and_sends_its_reply_once(
+    tracking_store: TrackingStore, make_app: Callable[..., FastAPI], button: str
+):
+    """Every submit button of a form is disabled while its request is in flight, so a
+    double-click on either outcome button posts once and queues one reply."""
+    sid = await seed_session(tracking_store)
+    fid = await seed_feedback(tracking_store, sid, "issue")
+    async with _logged_in(make_app(), _LAPTOP) as (page, base):
+        await page.goto(f"{base}/ops")
+        await _settle(page)
+        posts: list[str] = []
+        page.on("request", lambda r: posts.append(r.url) if r.url.endswith("/outcome") else None)
+        await page.fill(f"#fb-reply-{fid}", "Fixed.")
+        form = page.locator(f"form:has(#fb-reply-{fid})")
+        async with page.expect_response(lambda r: r.url.endswith("/outcome")):
+            await form.get_by_role("button", name=button).dblclick()
+        await _settle(page)
+        await page.wait_for_timeout(500)  # a queued second submit would go out by now
+        await _settle(page)
+
+    assert posts == [f"{base}/api/feedback/{fid}/outcome"]
+    assert len(await tracking_store.get_unacknowledged_messages(sid)) == 1

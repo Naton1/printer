@@ -67,9 +67,10 @@
 </div>
 {%- endmacro %}
 
-{% macro outcome_form(action, row, note_id) -%}
+{% macro outcome_form(action, row, note_id, reply_id=none) -%}
 {# Operator outcome controls for a finding or feedback `row`, posting to `action`.
-   The note input's `note_id` must be unique on the page. #}
+   The note input's `note_id` must be unique on the page, as must `reply_id`, which
+   adds a reply to the agent (feedback only). #}
 <form class="outcome-form" hx-post="{{ action }}" data-live hx-target="#toast-area" hx-swap="beforeend">
     {% if row.outcome %}
     {{ status_badge(row.outcome) }}
@@ -81,6 +82,12 @@
     <input type="text" name="note" id="{{ note_id }}" placeholder="note (optional)"
            aria-label="Outcome note (optional)"
            autocomplete="off" hx-preserve>
+    {% if reply_id %}
+    <input type="text" name="reply" id="{{ reply_id }}" placeholder="reply to the agent at its next cycle (optional)"
+           aria-label="Reply to the agent (optional): sent as an operator message at its next cycle"
+           title="Sent as an operator message at the agent's next cycle"
+           autocomplete="off" hx-preserve>
+    {% endif %}
     <button type="submit" name="outcome" value="resolved" class="outline btn-sm">Resolve</button>
     <button type="submit" name="outcome" value="dismissed" class="outline secondary btn-sm">Dismiss</button>
     {% endif %}

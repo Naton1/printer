@@ -4,6 +4,7 @@ Each runs one action and returns its result, or raises ``HTTPException`` with
 the status and the message the operator sees.
 """
 
+from datetime import UTC
 from decimal import Decimal
 
 from fastapi import HTTPException
@@ -16,6 +17,7 @@ from printer.core.manager import (
     StrategyManager,
 )
 from printer.dashboard.routes._ops import parse_outcome
+from printer.support.text import truncate
 from printer.tracking.models import AgentFeedback, OperatorOutcome, OpsFindingRow
 from printer.tracking.store import TrackingStore
 
@@ -87,14 +89,45 @@ async def set_ops_finding_outcome(
 
 
 async def set_feedback_outcome(
-    store: TrackingStore, feedback_id: str, outcome: str, note: str | None
-) -> AgentFeedback:
-    """Record the operator's outcome (``open`` reopens) on agent feedback; returns the item."""
+    store: TrackingStore,
+    feedback_id: str,
+    outcome: str,
+    note: str | None,
+    reply: str | None,
+) -> tuple[AgentFeedback, str | None]:
+    """Record the operator's outcome (``open`` reopens) on agent feedback. A *reply*,
+    stripped, goes first to the entry's session as an operator message naming the
+    entry; when it can't be sent nothing is recorded. Returns the item and the
+    message's id, None with no reply."""
     parsed, cleaned = _parsed_outcome(outcome, note)
-    item = await store.set_feedback_outcome(feedback_id, parsed, note=cleaned)
+    reply = (reply or "").strip()
+    if reply and parsed is None:
+        raise HTTPException(400, detail="reply requires resolved or dismissed")
+    item = await store.get_feedback_by_id(feedback_id)
     if item is None:
         raise HTTPException(404, detail="Feedback not found")
-    return item
+    message_id = None
+    if reply:
+        try:
+            message_id = await send_operator_message(
+                store, item.session_id, _feedback_reply(item, reply)
+            )
+        except HTTPException as exc:
+            detail = f"Nothing recorded: the reply couldn't be sent ({exc.detail})"
+            raise HTTPException(exc.status_code, detail=detail) from None
+    recorded = await store.set_feedback_outcome(item.id, parsed, note=cleaned)
+    if recorded is None:
+        raise HTTPException(404, detail="Feedback not found")
+    return recorded, message_id
+
+
+_REPLY_QUOTE_CHARS = 50
+
+
+def _feedback_reply(item: AgentFeedback, reply: str) -> str:
+    """*reply* headed by the entry it answers: its date and opening words."""
+    opening = truncate(" ".join(item.message.split()), _REPLY_QUOTE_CHARS)
+    return f'On your feedback of {item.created_at.astimezone(UTC):%Y-%m-%d} ("{opening}"): {reply}'
 
 
 async def delete_session(manager: StrategyManager, session_id: str) -> LiquidationResult:

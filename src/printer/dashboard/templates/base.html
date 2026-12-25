@@ -376,29 +376,37 @@
         })();
 
         // ── Button busy states ───────────────────────────────────────────
-        // Pico renders a native spinner from aria-busy; disabled kills
-        // double-submits. Paired via the xhr so overlapping requests each
-        // clear only their own button.
+        // Pico renders a native spinner from aria-busy on the button clicked;
+        // disabling every submit button of its form kills double-submits, a
+        // second click on any of them included. Paired via the xhr so
+        // overlapping requests each clear only their own buttons.
         var _busyButtons = new Set();
         document.body.addEventListener('htmx:beforeRequest', function(evt) {
             var el = evt.detail.elt;
-            var btn = null;
-            if (el.tagName === 'BUTTON') btn = el;
-            else if (el.tagName === 'FORM') btn = el.querySelector('button[type="submit"]');
-            if (btn) {
-                btn.setAttribute('aria-busy', 'true');
-                btn.disabled = true;
-                evt.detail.xhr._busyBtn = btn;
-                _busyButtons.add(btn);
+            var btns = [];
+            var clicked = null;
+            if (el.tagName === 'BUTTON') {
+                btns = [el];
+                clicked = el;
+            } else if (el.tagName === 'FORM') {
+                btns = Array.from(el.querySelectorAll('button[type="submit"]'));
+                clicked = (evt.detail.requestConfig.triggeringEvent || {}).submitter || btns[0];
+                if (clicked && btns.indexOf(clicked) < 0) btns.push(clicked);
             }
+            if (clicked) clicked.setAttribute('aria-busy', 'true');
+            btns.forEach(function(btn) {
+                btn.disabled = true;
+                _busyButtons.add(btn);
+            });
+            evt.detail.xhr._busyBtns = btns;
         });
         document.body.addEventListener('htmx:afterRequest', function(evt) {
-            var btn = evt.detail.xhr && evt.detail.xhr._busyBtn;
-            if (btn) {
+            var btns = (evt.detail.xhr && evt.detail.xhr._busyBtns) || [];
+            btns.forEach(function(btn) {
                 btn.removeAttribute('aria-busy');
                 btn.disabled = false;
                 _busyButtons.delete(btn);
-            }
+            });
         });
         // A concurrent refresh morphing the button's container would strip the
         // busy attrs (attribute diff vs server HTML) — block that at the morph

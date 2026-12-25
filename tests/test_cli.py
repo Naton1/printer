@@ -3291,8 +3291,12 @@ class TestCtlFindings:
             (["ctl", "triage", "find1234", "reopen", "--note", "why"], 1, "--note requires"),
             (["ctl", "triage", "find1234", "bogus"], 2, "bogus"),
             (["ctl", "triage", "find1234"], 2, "Missing argument"),
+            (["ctl", "triage", "find1234", "resolve", "--reply", "x"], 2, "No such option"),
             (["ctl", "feedback", "fb1234", "reopen", "--note", "why"], 1, "--note requires"),
             (["ctl", "feedback", "fb1234", "--note", "why"], 1, "--note requires"),
+            (["ctl", "feedback", "fb1234", "reopen", "--reply", "x"], 1, "--reply requires"),
+            (["ctl", "feedback", "fb1234", "--reply", "x"], 1, "--reply requires"),
+            (["ctl", "feedback", "--reply", "x"], 1, "--reply requires"),
             (["ctl", "feedback", "fb1234", "bogus"], 2, "bogus"),
             (["ctl", "feedback", "fb1234", "resolve", "--json"], 1, "--json shows records"),
         ]

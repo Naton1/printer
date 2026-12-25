@@ -2057,11 +2057,12 @@ async def seed_feedback(
     category: str,
     *,
     ago: timedelta = timedelta(0),
+    at: datetime | None = None,
     message: str = "it broke",
 ) -> str:
-    """Seed one agent feedback item filed ``ago`` before now; returns its id."""
+    """Seed one agent feedback item filed *at*, or ``ago`` before now; returns its id."""
     fid = await store.add_feedback(session_id, None, "test-strategy", category, message)
-    when = (datetime.now(UTC) - ago).isoformat()
+    when = (at or datetime.now(UTC) - ago).isoformat()
     await store._conn.execute("UPDATE agent_feedback SET created_at = ? WHERE id = ?", (when, fid))
     await store._conn.commit()
     return fid

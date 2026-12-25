@@ -100,7 +100,7 @@ The operator can steer running agents at any time. A text directive sent from th
 
 Agents talk back via a dedicated MCP feedback tool: when the agent finds a missing capability, hits an unexpected platform behavior, or surfaces something the operator should know, it submits a structured entry that lands in the dashboard. Entries also trigger webhook alerts, under the same cooldowns, critical for entries in the issue category and a warning for all others.
 
-Each feedback entry takes an operator outcome, as an ops finding does (resolved or dismissed, with an optional one-line note) set on the dashboard or with `printer ctl feedback <id> resolve|dismiss`.
+Each feedback entry takes an operator outcome, as an ops finding does (resolved or dismissed, with an optional one-line note) set on the dashboard or with `printer ctl feedback <id> resolve|dismiss`. A reply given with the outcome reaches the entry's agent as an operator message, headed by the entry's date and opening words; if it can't be sent, the outcome isn't recorded either.
 
 ### Dashboard
 

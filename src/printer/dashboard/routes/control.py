@@ -170,12 +170,18 @@ async def set_feedback_outcome(
     feedback_id: str,
     store: Annotated[TrackingStore, Depends(get_store)],
 ) -> HTMLResponse:
-    """Record the operator's outcome on an agent's feedback (resolved / dismissed / open)."""
+    """Record the operator's outcome on an agent's feedback (resolved / dismissed / open),
+    and send the agent a reply when one is given."""
     form = await request.form()
-    item = await commands.set_feedback_outcome(
-        store, feedback_id, str(form.get("outcome", "")), str(form.get("note", ""))
+    item, message_id = await commands.set_feedback_outcome(
+        store,
+        feedback_id,
+        str(form.get("outcome", "")),
+        str(form.get("note", "")),
+        str(form.get("reply", "")),
     )
-    return _toast(outcome_label(item.outcome))
+    label = outcome_label(item.outcome)
+    return _toast(f"{label}, reply sent" if message_id else label)
 
 
 @router.post("/api/sessions/{session_id}/message", response_class=HTMLResponse)
