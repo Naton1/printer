@@ -35,7 +35,7 @@ RUN apt-get update \
     && echo "deb [signed-by=/etc/apt/keyrings/claude-code.asc] https://downloads.claude.ai/claude-code/apt/latest latest main" \
        > /etc/apt/sources.list.d/claude-code.list \
     && apt-get update \
-    && apt-get install -y --no-install-recommends claude-code=2.1.347-1 \
+    && apt-get install -y --no-install-recommends claude-code=2.1.354-1 \
     && for attempt in 1 2 3 4 5; do \
          CODEX_INSTALL_DIR=/usr/local/bin CODEX_HOME=/opt/codex \
            sh -c "$(curl -fsSL https://chatgpt.com/codex/install.sh)" -- --release 0.177.4 \

@@ -1404,7 +1404,7 @@ class TestBuildTestSession:
         assert session.read_only is True
         assert session.market_types == frozenset(MarketType)
         assert session.harness == AgentHarnessType.CLAUDE_AGENT_SDK
-        assert session.model == "claude-opus-5-5"
+        assert session.model == "claude-opus-5-6"
         assert session.effort == "xhigh"
         assert session.unrestricted is False
         assert session.risk_overrides == RiskLimits()
@@ -1706,7 +1706,7 @@ class TestTestSession:
         [
             (True, ("custom_openai", "gpt-6.2-sol", "max")),
             # Claude Code's own login may sign a run in from source.
-            (False, ("claude_agent_sdk", "claude-opus-5-5", "xhigh")),
+            (False, ("claude_agent_sdk", "claude-opus-5-6", "xhigh")),
         ],
         ids=["chatgpt-only", "no-confirmed-sign-in"],
     )

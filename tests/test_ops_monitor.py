@@ -141,7 +141,7 @@ class TestOpsHarnessCreation:
             # Claude first.
             (
                 AgentHarnessType.CLAUDE_AGENT_SDK,
-                (AgentHarnessType.CLAUDE_AGENT_SDK, "claude-opus-5-5", "high"),
+                (AgentHarnessType.CLAUDE_AGENT_SDK, "claude-opus-5-6", "high"),
             ),
             (
                 AgentHarnessType.CUSTOM_OPENAI,

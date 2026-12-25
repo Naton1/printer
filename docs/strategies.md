@@ -13,7 +13,7 @@ A strategy is a YAML file anywhere under `strategies/`, named after its `name`. 
 | `description` | string | — | One line for the dashboard's start dialog. |
 | `markets` | list of `stocks`, `crypto`, `options`, `prediction` | `[stocks]` | Markets it trades, all at one broker (Alpaca: `stocks`, `options`, `crypto`; Kalshi: `prediction`). `options` needs `stocks` too. |
 | `harness` | `claude_agent_sdk`, `codex`, `noop`, `custom_openai`, `scripted` | required | Runtime that drives each cycle. `scripted` runs `script_class` instead of a model; `noop` runs the loop with no agent. |
-| `model` | string | — | Model id for the trading agent, such as `claude-opus-5-5`. Unset: `MODELS__AGENT__MODEL`, else the harness's default. |
+| `model` | string | — | Model id for the trading agent, such as `claude-opus-5-6`. Unset: `MODELS__AGENT__MODEL`, else the harness's default. |
 | `effort` | string | — | Thinking level for the trading agent, such as `medium`, `high` or `max`. Unset: `MODELS__AGENT__EFFORT`, else the harness's default. |
 | `strategy` | string | — | The mandate in plain language, in the agent's prompt every cycle. Required for every harness but `scripted`. |
 | `script_class` | string | — | `scripted` only, and required there: the class to run, as `module.path:ClassName`, with an async `cycle` method. |

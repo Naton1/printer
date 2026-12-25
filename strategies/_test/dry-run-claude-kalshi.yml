@@ -3,7 +3,7 @@ description: Observe-only — Claude Code agent, Kalshi prediction markets, no t
 test: true  # no order tools, as uv run printer ctl tools --strategy dry-run-claude-kalshi shows
 markets: [prediction]
 harness: claude_agent_sdk
-model: claude-sonnet-5-5
+model: claude-sonnet-5-6
 capital_allocation: 15000
 risk:
   max_exposure: 15000

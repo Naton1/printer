@@ -194,11 +194,11 @@ ROLE_KEYS: frozenset[str] = frozenset(RoleDefaults.model_fields)
 # explicit, version-controlled choice here, decoupled from any CLI/SDK default.
 # This table is the single place to bump a role's model on a new release.
 
-# Oldest Claude Code CLI that runs the default Claude models below (Haiku 5.5
-# sets it) — older builds reject a new model id or silently run it with unknown
-# pricing and a guessed window (200k below 2.1.323, 1M from it). Bump it with
-# the defaults; a test fails while the pinned SDK bundles a CLI below it.
-MIN_CLAUDE_CLI_VERSION: tuple[int, ...] = (2, 1, 293)
+# Oldest Claude Code CLI that runs the default Claude models below (Opus 5.6
+# and Sonnet 5.6 set it) — older builds reject a new model id or silently run it
+# with unknown pricing and a guessed window (200k below 2.1.323, 1M from it). Bump
+# it with the defaults; a test fails while the pinned SDK bundles a CLI below it.
+MIN_CLAUDE_CLI_VERSION: tuple[int, ...] = (2, 1, 354)
 
 _SCRIPTED_SLEEP_NOOP_ROLES: frozenset[AgentRole] = frozenset(
     (
@@ -214,9 +214,9 @@ _SCRIPTED_SLEEP_NOOP_ROLES: frozenset[AgentRole] = frozenset(
 
 DEFAULTS: dict[AgentRole, dict[AgentHarnessType, tuple[str, str]]] = {
     AgentRole.AGENT: {
-        # Opus 5.5 — the main trading agent's model. "xhigh" is Anthropic's
+        # Opus 5.6 — the main trading agent's model. "xhigh" is Anthropic's
         # recommended level for long-horizon agentic work.
-        AgentHarnessType.CLAUDE_AGENT_SDK: ("claude-opus-5-5", "xhigh"),
+        AgentHarnessType.CLAUDE_AGENT_SDK: ("claude-opus-5-6", "xhigh"),
         AgentHarnessType.CODEX: ("gpt-6.2-sol", "max"),
         AgentHarnessType.NOOP: ("noop", "medium"),
         AgentHarnessType.SCRIPTED: ("scripted", "n/a"),
@@ -227,17 +227,17 @@ DEFAULTS: dict[AgentRole, dict[AgentHarnessType, tuple[str, str]]] = {
         AgentHarnessType.NOOP: ("noop", "medium"),
     },
     AgentRole.ADVISOR: {
-        AgentHarnessType.CLAUDE_AGENT_SDK: ("claude-sonnet-5-5", "medium"),
+        AgentHarnessType.CLAUDE_AGENT_SDK: ("claude-sonnet-5-6", "medium"),
         AgentHarnessType.CODEX: ("gpt-6.2-sol", "medium"),
         AgentHarnessType.NOOP: ("noop", "medium"),
     },
     AgentRole.OPTIMIZER: {
-        AgentHarnessType.CLAUDE_AGENT_SDK: ("claude-sonnet-5-5", "medium"),
+        AgentHarnessType.CLAUDE_AGENT_SDK: ("claude-sonnet-5-6", "medium"),
         AgentHarnessType.CODEX: ("gpt-6.2-sol", "medium"),
         AgentHarnessType.NOOP: ("noop", "medium"),
     },
     AgentRole.DREAMER: {
-        AgentHarnessType.CLAUDE_AGENT_SDK: ("claude-opus-5-5", "xhigh"),
+        AgentHarnessType.CLAUDE_AGENT_SDK: ("claude-opus-5-6", "xhigh"),
         AgentHarnessType.CODEX: ("gpt-6.2-sol", "max"),
         AgentHarnessType.NOOP: ("noop", "medium"),
     },
@@ -247,17 +247,17 @@ DEFAULTS: dict[AgentRole, dict[AgentHarnessType, tuple[str, str]]] = {
         AgentHarnessType.NOOP: ("noop", "low"),
     },
     AgentRole.LIGHT_DREAMER: {
-        AgentHarnessType.CLAUDE_AGENT_SDK: ("claude-sonnet-5-5", "medium"),
+        AgentHarnessType.CLAUDE_AGENT_SDK: ("claude-sonnet-5-6", "medium"),
         AgentHarnessType.CODEX: ("gpt-6.2-sol", "medium"),
         AgentHarnessType.NOOP: ("noop", "medium"),
     },
     AgentRole.OPS_MONITOR: {
-        AgentHarnessType.CLAUDE_AGENT_SDK: ("claude-opus-5-5", "high"),
+        AgentHarnessType.CLAUDE_AGENT_SDK: ("claude-opus-5-6", "high"),
         AgentHarnessType.CODEX: ("gpt-6.2-sol", "max"),
         AgentHarnessType.NOOP: ("noop", "medium"),
     },
     AgentRole.SUMMARIZE: {
-        AgentHarnessType.CLAUDE_AGENT_SDK: ("claude-sonnet-5-5", "low"),
+        AgentHarnessType.CLAUDE_AGENT_SDK: ("claude-sonnet-5-6", "low"),
         # Not gpt-6.2-sol: a summarize harness set globally serves every session, GPT or not.
         AgentHarnessType.CODEX: ("gpt-6-sol", "low"),
         AgentHarnessType.NOOP: ("noop", "low"),

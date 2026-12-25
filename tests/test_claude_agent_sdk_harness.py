@@ -241,7 +241,7 @@ class TestResolveAgentLabel:
 class TestClaudeAgentSdkHarness:
     def test_default_model(self) -> None:
         harness = ClaudeAgentSdkHarness()
-        assert harness.model == "claude-opus-5-5"
+        assert harness.model == "claude-opus-5-6"
 
     def test_custom_model(self) -> None:
         harness = ClaudeAgentSdkHarness(model="sonnet")
@@ -2470,8 +2470,8 @@ class TestSilenceBehindPendingTasks:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """Regression: a cycle sat 595.7s with no event behind a 20-minute
-        Monitor: with a foreground ``sleep`` refused, an agent waits by starting
-        a task and ending its turn, and nothing arrives until the task reports."""
+        Monitor: an agent that waits by starting a task and ending its turn gets
+        nothing until the task reports."""
         from printer.mcp.run_context import OutputCapture
 
         capture = OutputCapture()
@@ -3293,7 +3293,9 @@ class TestRateCard:
             ("claude-fable-5-1", ("10.0", "50.0", "0.25", "12.50")),
             ("claude-opus-5", ("5.0", "25.0", "0.50", "6.25")),
             ("claude-opus-4-8", ("5.0", "25.0", "0.50", "6.25")),
+            ("claude-opus-5-6", ("4.0", "20.0", "0.20", "5.0")),
             ("claude-opus-5-5", ("4.0", "20.0", "0.20", "5.0")),
+            ("claude-sonnet-5-6", ("2.0", "10.0", "0.10", "2.50")),
             ("claude-sonnet-5-5", ("2.0", "10.0", "0.10", "2.50")),
             ("claude-sonnet-5", ("2.0", "10.0", "0.20", "2.50")),
             ("claude-haiku-5-5", ("0.10", "0.50", "0.01", "0.125")),

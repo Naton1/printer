@@ -540,7 +540,7 @@ def judge(
     ] = None,
     model: Annotated[
         str, typer.Option(help="harness:model:effort of the judge")
-    ] = "claude_agent_sdk:claude-sonnet-5-5:medium",
+    ] = "claude_agent_sdk:claude-sonnet-5-6:medium",
     concurrency: Annotated[int, typer.Option(help="Scenarios judged at a time")] = 4,
     timeout: Annotated[float, typer.Option(help="Seconds each judge call may take")] = 300.0,
 ) -> None:

@@ -126,8 +126,7 @@ def builtin_tools_for(tool_access: ToolAccess, *, native_web_search: bool = True
     # Glob and Grep only where Bash is absent: beside Bash the CLI serves search
     # through the shell and leaves them out, but naming them here brings them back.
     # Monitor only where Bash is: a background watcher over a shell command or a
-    # WebSocket, it has no capability Bash lacks, and the CLI (2.1.310+) refuses
-    # a long foreground sleep with advice to use it.
+    # WebSocket, it has no capability Bash lacks.
     match tool_access:
         case ToolAccess.UNRESTRICTED:
             return [*_BUILTIN_TOOLS, "Bash", "Monitor", "Write", "Edit", *web]
@@ -228,7 +227,7 @@ async def settle_completion(
 
 # USD per million tokens, keyed by wire model id. On a subscription sign-in these list
 # prices are telemetry, not real spend; on an API key they estimate what it bills.
-# Cache reads are 0.1x input, except 0.05x on Opus 5.5 and Sonnet 5.5 and
+# Cache reads are 0.1x input, except 0.05x on Opus and Sonnet 5.5 and 5.6 and
 # 0.025x on Fable 5.1 and 5.2. Cache writes are the 5-minute rate, 1.25x input.
 CLAUDE_COST_PER_MTOK: dict[str, dict[str, Decimal]] = {
     "claude-fable-5-2": {
@@ -249,6 +248,12 @@ CLAUDE_COST_PER_MTOK: dict[str, dict[str, Decimal]] = {
         "output": Decimal("50.0"),
         "cache_read": Decimal("1.0"),
         "cache_write": Decimal("12.50"),
+    },
+    "claude-opus-5-6": {
+        "input": Decimal("4.0"),
+        "output": Decimal("20.0"),
+        "cache_read": Decimal("0.20"),
+        "cache_write": Decimal("5.0"),
     },
     "claude-opus-5-5": {
         "input": Decimal("4.0"),
@@ -279,6 +284,12 @@ CLAUDE_COST_PER_MTOK: dict[str, dict[str, Decimal]] = {
         "output": Decimal("15.0"),
         "cache_read": Decimal("0.30"),
         "cache_write": Decimal("3.75"),
+    },
+    "claude-sonnet-5-6": {
+        "input": Decimal("2.0"),
+        "output": Decimal("10.0"),
+        "cache_read": Decimal("0.10"),
+        "cache_write": Decimal("2.50"),
     },
     "claude-sonnet-5-5": {
         "input": Decimal("2.0"),

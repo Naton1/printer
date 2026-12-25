@@ -155,9 +155,9 @@ class TestCustomHarnessCreation:
         from printer.support.model_config import DEFAULTS, resolve_model
         from printer.support.types import AgentRole
 
-        assert DEFAULTS[AgentRole.AGENT][AgentHarnessType.CLAUDE_AGENT_SDK][0] == "claude-opus-5-5"
+        assert DEFAULTS[AgentRole.AGENT][AgentHarnessType.CLAUDE_AGENT_SDK][0] == "claude-opus-5-6"
         model, _ = resolve_model(AgentRole.AGENT, AgentHarnessType.CLAUDE_AGENT_SDK)
-        assert model == "claude-opus-5-5"
+        assert model == "claude-opus-5-6"
 
     def test_openai_defaults_use_gpt6_role_tiers(self) -> None:
         from printer.support.model_config import DEFAULTS

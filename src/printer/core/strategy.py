@@ -84,7 +84,7 @@ class Strategy(BaseModel):
     """Runtime that drives each cycle. `scripted` runs `script_class` instead of a model;
     `noop` runs the loop with no agent."""
     model: str = ""
-    """Model id for the trading agent, such as `claude-opus-5-5`. Unset:
+    """Model id for the trading agent, such as `claude-opus-5-6`. Unset:
     `MODELS__AGENT__MODEL`, else the harness's default."""
     effort: str | None = None
     """Thinking level for the trading agent, such as `medium`, `high` or `max`. Unset:

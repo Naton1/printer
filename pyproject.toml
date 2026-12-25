@@ -40,7 +40,7 @@ dependencies = [
     # that bundles the Dockerfile's apt CLI (a test checks), so dev (bundled binary)
     # and the image run one CLI version. The image points the SDK at its apt-pinned
     # CLI via CLAUDE_CLI_PATH.
-    "claude-agent-sdk==0.2.194",
+    "claude-agent-sdk==0.2.201",
     "tomli-w>=1.2.0",
     "aiosqlite>=0.21.0",
     "httpx>=0.28.0",

@@ -3,7 +3,7 @@ description: Observe-only — Claude agent, crypto markets, no trades
 test: true  # no order tools, as uv run printer ctl tools --strategy dry-run-claude-crypto shows
 markets: [crypto]
 harness: claude_agent_sdk
-model: claude-sonnet-5-5
+model: claude-sonnet-5-6
 capital_allocation: 15000
 risk:
   max_exposure: 15000

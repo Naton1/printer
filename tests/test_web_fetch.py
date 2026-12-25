@@ -2056,7 +2056,7 @@ class TestSummarizeContent:
         assert verdict == "relevant"
         assert body == "Revenue was $5B, up 12% YoY."
         mock_resources.get_harness.assert_called_once_with(
-            "claude_agent_sdk", "claude-sonnet-5-5", "low"
+            "claude_agent_sdk", "claude-sonnet-5-6", "low"
         )
         # Verify the query appears in the prompt sent to the harness
         prompt_arg = mock_harness.complete.call_args[0][0]

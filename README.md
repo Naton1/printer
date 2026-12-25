@@ -115,7 +115,7 @@ name: my-dip-buyer
 description: Buy recent dips in quality stocks
 markets: [stocks]
 harness: claude_agent_sdk
-model: claude-opus-5-5
+model: claude-opus-5-6
 capital_allocation: 15000
 strategy: |
   You are a dip-buying specialist...
