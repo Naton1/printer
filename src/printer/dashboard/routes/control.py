@@ -18,7 +18,6 @@ from printer.core.strategy import StrategyNotFoundError
 from printer.dashboard.deps import get_manager, get_store
 from printer.dashboard.routes import _commands as commands
 from printer.dashboard.routes._ops import outcome_label
-from printer.support.utils import pluralize
 from printer.tracking.store import TrackingStore
 
 
@@ -213,4 +212,4 @@ async def liquidate_session(
 ) -> HTMLResponse:
     """Cancel a stopped session's open orders and close its positions, keeping the session."""
     result = await commands.liquidate_session(manager, session_id)
-    return _toast(f"Sent {pluralize(result.closed, 'closing order')}")
+    return _toast(commands.liquidated_label(result), positive=not result.left_open)

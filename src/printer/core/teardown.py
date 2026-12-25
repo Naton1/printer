@@ -24,7 +24,7 @@ import structlog
 
 from printer.brokers import BrokerName, broker_for_market, classify_symbol
 from printer.core.order_recording import record_vbook_order_and_fill
-from printer.support.retry import ORDER_GONE_STATUSES
+from printer.support.retry import ORDER_GONE_STATUSES, BrokerAPIError
 from printer.support.utils import ZERO, gather_bounded, is_options_symbol
 from printer.trading.models import FINAL_ORDER_STATUSES, option_side_legs
 
@@ -113,7 +113,7 @@ async def close_session_positions(
     brokers: Mapping[BrokerName, Broker],
     vbook: VirtualBook,
     alert_manager: AlertManager,
-) -> list[str]:
+) -> dict[str, str]:
     """Close open positions via the symbol-routed broker.
 
     Submits sized close orders (not account-level close) so only this session's
@@ -122,16 +122,17 @@ async def close_session_positions(
     the moment the broker accepts it.
 
     Returns the symbols whose close raised (see ``Broker.close_position``) or came
-    back final with nothing filled. Any other close may still not fill, so callers
-    that need the book actually flat must re-read it.
+    back final with nothing filled, each with the broker's reason when it refused the
+    close ('' otherwise). Any other close may still not fill, so callers that need the
+    book actually flat must re-read it.
     """
-    failed: list[str] = []
+    failed: dict[str, str] = {}
 
     async def _close(pos: Position) -> None:
         broker = broker_for_symbol(pos.symbol, brokers)
         if broker is None:
             logger.warning("position_close_no_broker", symbol=pos.symbol, session_id=session.id)
-            failed.append(pos.symbol)
+            failed[pos.symbol] = ""
             return
         coid = vbook.generate_client_order_id(session.id)
         try:
@@ -141,11 +142,11 @@ async def close_session_positions(
         except ValueError:
             # malformed symbol (e.g. prediction vbook symbol shape violation)
             logger.warning("malformed_symbol", symbol=pos.symbol, session_id=session.id)
-            failed.append(pos.symbol)
+            failed[pos.symbol] = ""
             return
-        except Exception:
+        except Exception as e:
             logger.warning("position_close_failed", symbol=pos.symbol, exc_info=True)
-            failed.append(pos.symbol)
+            failed[pos.symbol] = e.reason if isinstance(e, BrokerAPIError) else ""
             return
         await record_vbook_order_and_fill(
             vbook,
@@ -181,7 +182,7 @@ async def close_session_positions(
                 order_id=receipt.order_id,
                 status=receipt.status,
             )
-            failed.append(pos.symbol)
+            failed[pos.symbol] = ""
 
     await gather_bounded(_close(p) for p in positions)
     return failed

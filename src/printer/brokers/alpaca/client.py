@@ -81,8 +81,8 @@ _TRADING_BASE_LIVE = "https://api.alpaca.markets"
 class AlpacaAPIError(BrokerAPIError):
     """Error from the Alpaca REST API."""
 
-    def __init__(self, status_code: int, message: str) -> None:
-        super().__init__(status_code, f"Alpaca API error {status_code}: {message}")
+    def __init__(self, status_code: int, body: str) -> None:
+        super().__init__(status_code, f"Alpaca API error {status_code}: {body}", body=body)
 
 
 def auth_headers(settings: Settings) -> dict[str, str]:

@@ -2,7 +2,7 @@
 
 import asyncio
 import html
-from collections.abc import AsyncGenerator, Callable
+from collections.abc import AsyncGenerator, Callable, Mapping
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -17,6 +17,7 @@ from fastapi.templating import Jinja2Templates
 from httpx import ASGITransport, AsyncClient
 from typer.testing import CliRunner, Result
 
+from printer.brokers.alpaca.client import AlpacaAPIError
 from printer.cli import app as cli_app
 from printer.config import UNBOUNDED_WARNING, RiskLimits, Settings
 from printer.core.external_close import CloseNotRecordedError, RecordedClose, RefusalKind
@@ -39,7 +40,7 @@ from printer.dashboard.routes.api import NO_TOOL_SERVER
 from printer.dashboard.web import create_app
 from printer.harnesses.claude_agent_sdk import ClaudeCodeLogin
 from printer.harnesses.custom.openai_auth import AuthStatus
-from printer.mcp.run_context import AgentRunContext
+from printer.mcp.run_context import AgentRunContext, RunContextRegistry
 from printer.support.types import AgentHarnessType, AgentRole, MarketType
 from printer.support.utils import generate_id
 from printer.tracking.models import OperatorOutcome
@@ -49,7 +50,10 @@ from tests.helpers import (
     DASHBOARD_URL,
     fake_services,
     loopback_socket,
+    make_settings,
     make_strategy,
+    mock_alpaca_client,
+    mock_mcp_host,
     mock_session_brokers,
     override_services,
     production_mcp,
@@ -60,6 +64,7 @@ from tests.helpers import (
     seed_position,
     seed_recorded_close,
     seed_session,
+    seed_stopped_session,
     tool_mcp_host,
 )
 
@@ -120,6 +125,17 @@ async def _anon_client(app: FastAPI) -> AsyncGenerator[AsyncClient]:
         base_url=DASHBOARD_URL,
     ) as client:
         yield client
+
+
+def _real_manager(store: TrackingStore, alpaca: AsyncMock | None = None) -> StrategyManager:
+    """A StrategyManager on *store* whose brokers are *alpaca* (a mocked client by
+    default); never started."""
+    manager = StrategyManager(
+        make_settings(), store, credentials={}, refused_keys={}, clear_refs_fd=None
+    )
+    host = mock_mcp_host(alpaca=alpaca or mock_alpaca_client())
+    manager.configure_mcp(RunContextRegistry(), "http://test-mcp", host=host)
+    return manager
 
 
 async def _seed_order(
@@ -815,17 +831,9 @@ class TestStartStrategy:
     ) -> None:
         """Its own file is there, so not "not found": the refusal a resume gives, with
         the status of the routes' other refusals."""
-        from printer.mcp.run_context import RunContextRegistry
-        from tests.helpers import make_settings, mock_alpaca_client, mock_mcp_host
-
         (tmp_path / "example-child.yml").write_text("name: example-child\nextends: variant\n")
         (tmp_path / "variant.yml").write_text("name: variant\nextends: gone-base\n")
-        manager = StrategyManager(
-            make_settings(), tracking_store, credentials={}, refused_keys={}, clear_refs_fd=None
-        )
-        manager.configure_mcp(
-            RunContextRegistry(), "http://test-mcp", host=mock_mcp_host(alpaca=mock_alpaca_client())
-        )
+        manager = _real_manager(tracking_store)
         app = make_app(manager=manager, with_auth=False)
         with patch("printer.core.strategy._strategies_dir", return_value=tmp_path):
             async with _anon_client(app) as client:
@@ -847,18 +855,10 @@ class TestStartStrategy:
         self, make_app: Callable[..., FastAPI], tracking_store: TrackingStore, tmp_path: Path
     ) -> None:
         """As a name that doesn't match the file is: one line, no pydantic dump."""
-        from printer.mcp.run_context import RunContextRegistry
-        from tests.helpers import make_settings, mock_alpaca_client, mock_mcp_host
-
         (tmp_path / "mine.yml").write_text(
             "name: mine\nharness: noop\nstrategy: Watch.\ncapitol_allocation: 1000\n"
         )
-        manager = StrategyManager(
-            make_settings(), tracking_store, credentials={}, refused_keys={}, clear_refs_fd=None
-        )
-        manager.configure_mcp(
-            RunContextRegistry(), "http://test-mcp", host=mock_mcp_host(alpaca=mock_alpaca_client())
-        )
+        manager = _real_manager(tracking_store)
         app = make_app(manager=manager, with_auth=False)
         with patch("printer.core.strategy._strategies_dir", return_value=tmp_path):
             async with _anon_client(app) as client:
@@ -879,20 +879,10 @@ class TestStartStrategy:
     ) -> None:
         """Loaded under "no?p", noop.yml would run as a second session of noop: the
         "already running" guard keys on the name asked for."""
-        from printer.mcp.run_context import RunContextRegistry
-        from tests.helpers import make_settings, mock_alpaca_client, mock_mcp_host
-
         strategies_dir = tmp_path / "strategies"
         strategies_dir.mkdir()
         (strategies_dir / "noop.yml").write_text("name: noop\nharness: noop\nstrategy: x\n")
-        manager = StrategyManager(
-            make_settings(), tracking_store, credentials={}, refused_keys={}, clear_refs_fd=None
-        )
-        manager.configure_mcp(
-            RunContextRegistry(),
-            "http://test-mcp",
-            host=mock_mcp_host(alpaca=mock_alpaca_client()),
-        )
+        manager = _real_manager(tracking_store)
 
         async def run_until_stopped(_s: object, _v: object, stop: asyncio.Event, **_: object):
             await stop.wait()
@@ -1023,13 +1013,13 @@ class TestLiquidateSession:
     async def test_liquidate_success(self, make_app: Callable[..., FastAPI]) -> None:
         mgr = MagicMock(spec=StrategyManager)
         mgr.liquidate_session = AsyncMock(
-            return_value=LiquidationResult(closed=2, cancel_failed=[], close_failed=[])
+            return_value=LiquidationResult(closed=2, cancel_failed=[], close_failed={})
         )
         app = make_app(manager=mgr, with_auth=False)
         async with _anon_client(app) as client:
             resp = await client.post("/api/ctl/sessions/abc/liquidate")
             assert resp.status_code == 200
-            assert resp.json() == {"closed": 2}
+            assert resp.json() == {"closed": 2, "left_open": {}, "label": "Sent 2 closing orders"}
 
     async def test_liquidate_not_stopped(self, make_app: Callable[..., FastAPI]) -> None:
         mgr = MagicMock(spec=StrategyManager)
@@ -1044,7 +1034,7 @@ class TestLiquidateSession:
     ) -> None:
         mgr = MagicMock(spec=StrategyManager)
         mgr.liquidate_session = AsyncMock(
-            return_value=LiquidationResult(closed=1, cancel_failed=[], close_failed=["MSFT"])
+            return_value=LiquidationResult(closed=1, cancel_failed=[], close_failed={"MSFT": ""})
         )
         app = make_app(manager=mgr, with_auth=False)
         async with _anon_client(app) as client:
@@ -1071,6 +1061,39 @@ class TestLiquidateSession:
             resp = await client.request(method, path)
             assert resp.status_code == 409
             assert "already in progress" in resp.json()["detail"]
+
+    async def test_a_kept_long_is_named_by_liquidate_and_delete_alike(
+        self, make_app: Callable[..., FastAPI], tracking_store: TrackingStore
+    ) -> None:
+        """The broker refuses the buy-back of a spread's short, so its long is kept: the
+        liquidation names both legs, with the broker's reason, and the delete it refuses
+        names both."""
+        outside_hours = "options market orders are only allowed during market hours"
+        alpaca = mock_alpaca_client()
+        alpaca.close_position = AsyncMock(
+            side_effect=AlpacaAPIError(422, f'{{"code":42210000,"message":"{outside_hours}"}}')
+        )
+        manager = _real_manager(tracking_store, alpaca)
+        sid = await seed_stopped_session(
+            tracking_store, positions={_LONG: "1", _SHORT: "-1"}, market=MarketType.OPTIONS
+        )
+        app = make_app(manager=manager, with_auth=False)
+        with patch("printer.core.reconciliation.run_reconciliation", new_callable=AsyncMock):
+            async with _anon_client(app) as client:
+                liquidated = await client.post(f"/api/ctl/sessions/{sid}/liquidate")
+                deleted = await client.delete(f"/api/ctl/sessions/{sid}")
+                toast = await client.delete(f"/api/sessions/{sid}")
+
+        refused = (
+            f"Couldn't close {_SHORT}: the broker refused its close ({outside_hours}) and it's "
+            f"still held. {_KEPT}"
+        )
+        assert (liquidated.status_code, liquidated.json()) == (409, {"detail": refused})
+        still_open = f"Nothing deleted: positions still open: {_SHORT}, {_LONG}"
+        assert (deleted.status_code, deleted.json()) == (409, {"detail": still_open})
+        assert (toast.status_code, toast.text) == (409, _fail_toast(still_open))
+        assert {c.args[0] for c in alpaca.close_position.await_args_list} == {_SHORT}
+        assert await tracking_store.get_session(sid) is not None
 
 
 class TestRecordClose:
@@ -1141,7 +1164,7 @@ class TestDeleteSession:
     async def test_delete_success(self, make_app: Callable[..., FastAPI]) -> None:
         mgr = MagicMock(spec=StrategyManager)
         mgr.delete_session = AsyncMock(
-            return_value=LiquidationResult(closed=1, cancel_failed=[], close_failed=[])
+            return_value=LiquidationResult(closed=1, cancel_failed=[], close_failed={})
         )
         app = make_app(manager=mgr, with_auth=False)
         async with _anon_client(app) as client:
@@ -1170,7 +1193,7 @@ class TestDeleteSession:
         """The ledger must not be wiped while the broker still holds the position."""
         mgr = MagicMock(spec=StrategyManager)
         mgr.delete_session = AsyncMock(
-            return_value=LiquidationResult(closed=0, cancel_failed=[], close_failed=["AAPL"])
+            return_value=LiquidationResult(closed=0, cancel_failed=[], close_failed={"AAPL": ""})
         )
         app = make_app(manager=mgr, with_auth=False)
         async with _anon_client(app) as client:
@@ -1197,16 +1220,18 @@ def _fail_toast(msg: str) -> str:
 def _torn_down(
     closed: int = 1,
     cancel_failed: tuple[str, ...] = (),
-    close_failed: tuple[str, ...] = (),
+    close_failed: Mapping[str, str] | None = None,
     still_working: tuple[str, ...] = (),
     held: tuple[str, ...] = (),
+    left_open: Mapping[str, str] | None = None,
 ) -> LiquidationResult:
     return LiquidationResult(
         closed=closed,
         cancel_failed=list(cancel_failed),
-        close_failed=list(close_failed),
+        close_failed=dict(close_failed or {}),
         still_working=list(still_working),
         held=list(held),
+        left_open={symbol: Decimal(qty) for symbol, qty in (left_open or {}).items()},
     )
 
 
@@ -1215,6 +1240,9 @@ _KEPT = (
     f"Kept {_LONG} so no short option is left uncovered: liquidate again, after the open "
     "if the market is closed."
 )
+_YES = "KXEXMPL-27JAN01-T1:yes"
+_WASH = "potential wash trade detected. use complex orders"
+_LEFT_OPEN = f"Sent 2 closing orders; still held: AAPL 10, {_YES} 1"
 
 
 _Request = tuple[str, str, dict[str, object]]
@@ -1231,16 +1259,29 @@ _TEARDOWN_FAILURES: list[tuple[str, object, int, str | dict[str, str]]] = [
     # A position left held blocks the delete: wiping the ledger would orphan it at the broker.
     (
         "close-failed",
-        _torn_down(close_failed=("AAPL",)),
+        _torn_down(close_failed={"AAPL": ""}),
         409,
         {
             "delete_session": "Nothing deleted: positions still open: AAPL",
-            "liquidate_session": "Couldn't close AAPL: its close failed and it's still held",
+            "liquidate_session": "Couldn't close AAPL: its close failed and it's still held.",
+        },
+    ),
+    # A close the broker refused says why, in the broker's words: one clause per reason.
+    (
+        "close-refused",
+        _torn_down(closed=0, close_failed={"AAPL": _WASH, "MSFT": "", "NVDA": _WASH}),
+        409,
+        {
+            "delete_session": "Nothing deleted: positions still open: AAPL, MSFT, NVDA",
+            "liquidate_session": (
+                f"Couldn't close AAPL, NVDA: the broker refused its close ({_WASH}) and it's "
+                "still held. Couldn't close MSFT: its close failed and it's still held."
+            ),
         },
     ),
     (
         "both-failed",
-        _torn_down(cancel_failed=("o1",), close_failed=("AAPL",)),
+        _torn_down(cancel_failed=("o1",), close_failed={"AAPL": ""}),
         409,
         "Failed to cancel orders: o1",
     ),
@@ -1249,20 +1290,49 @@ _TEARDOWN_FAILURES: list[tuple[str, object, int, str | dict[str, str]]] = [
         "still-working",
         _torn_down(still_working=("AAPL",)),
         409,
-        "Orders in AAPL are still working at the broker; try again shortly.",
+        {"delete_session": "Orders in AAPL are still working at the broker; try again shortly."},
     ),
     # A long kept to cover a short is named beside the failed close; delete refuses in its
-    # usual words.
+    # usual words, naming both.
     (
         "kept",
-        _torn_down(closed=0, close_failed=(_SHORT,), held=(_LONG,)),
+        _torn_down(closed=0, close_failed={_SHORT: ""}, held=(_LONG,)),
         409,
         {
-            "delete_session": f"Nothing deleted: positions still open: {_SHORT}",
+            "delete_session": f"Nothing deleted: positions still open: {_SHORT}, {_LONG}",
             "liquidate_session": (
                 f"Couldn't close {_SHORT}: its close failed and it's still held. {_KEPT}"
             ),
         },
+    ),
+    # A failing liquidation names, after what failed, what its other closes left held;
+    # delete names every position still held.
+    (
+        "close-failed-and-left-open",
+        _torn_down(close_failed={"AAPL": ""}, left_open={"MSFT": "5"}),
+        409,
+        {
+            "delete_session": "Nothing deleted: positions still open: AAPL, MSFT",
+            "liquidate_session": (
+                "Couldn't close AAPL: its close failed and it's still held. "
+                "Also still held: MSFT 5."
+            ),
+        },
+    ),
+    (
+        "kept-and-left-open",
+        _torn_down(closed=1, held=(_LONG,), left_open={_SHORT: "-1"}),
+        409,
+        {
+            "delete_session": f"Nothing deleted: positions still open: {_SHORT}, {_LONG}",
+            "liquidate_session": f"{_KEPT} Also still held: {_SHORT} -1.",
+        },
+    ),
+    (
+        "left-open",
+        _torn_down(left_open={"AAPL": "10"}),
+        409,
+        {"delete_session": "Nothing deleted: positions still open: AAPL"},
     ),
     ("in-progress", LiquidationInProgressError("already <running>"), 409, "already <running>"),
 ]
@@ -1418,10 +1488,21 @@ _MANAGER_ACTIONS = [
             ("POST", "/api/sessions/s1/liquidate", {}),
             (200, _ok_toast(toast)),
             ("POST", "/api/ctl/sessions/s1/liquidate", {}),
-            (200, {"closed": closed}),
+            (200, {"closed": closed, "left_open": {}, "label": toast}),
             id=f"liquidate-{closed}",
         )
         for closed, toast in [(1, "Sent 1 closing order"), (2, "Sent 2 closing orders")]
+    ),
+    # A close that filled in part, or not yet, leaves its position held: the answer says so,
+    # the quantities without the book's trailing zeros, in the toast's negative style.
+    pytest.param(
+        "liquidate_session",
+        _torn_down(closed=2, left_open={"AAPL": "10.00", _YES: "1.00"}),
+        ("POST", "/api/sessions/s1/liquidate", {}),
+        (200, _fail_toast(_LEFT_OPEN) + _REFRESH),
+        ("POST", "/api/ctl/sessions/s1/liquidate", {}),
+        (200, {"closed": 2, "left_open": {"AAPL": "10", _YES: "1"}, "label": _LEFT_OPEN}),
+        id="liquidate-left-open",
     ),
     # A long kept to cover a short fails the liquidation.
     pytest.param(
@@ -1448,7 +1529,8 @@ _MANAGER_ACTIONS = [
             ("liquidate_session", "POST", "/liquidate"),
         ]
         for case, outcome, status, msgs in _TEARDOWN_FAILURES
-        for msg in [msgs if isinstance(msgs, str) else msgs[method]]
+        for msg in [msgs if isinstance(msgs, str) else msgs.get(method)]
+        if msg is not None
     ),
 ]
 

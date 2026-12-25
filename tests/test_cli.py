@@ -2837,37 +2837,46 @@ class TestCtlResolveByScope:
         ]
         assert "NVDA: 10 closed at $110, P&L -$8.90; 0 left" in accepted.output
 
-    def test_liquidate_waits_for_the_server(self) -> None:
-        timeouts: list[object] = []
+    @staticmethod
+    def _liquidate(answer: httpx.Response) -> tuple[Result, list[object]]:
+        """``ctl liquidate`` of session 0123456789ab, the server answering the POST with
+        *answer*; the result and the timeout the POST was sent with."""
         list_resp = _mock_response(json_data={"sessions": [_OLD]})
+        timeouts: list[object] = []
 
         def _mock_request(method: str, url: str, **kwargs: object) -> httpx.Response:
             if method == "GET":
                 return list_resp
             timeouts.append(kwargs["timeout"])
-            return _mock_response(json_data={"closed": 1})
+            return answer
 
         with patch("printer.cli_ctl.httpx.request", side_effect=_mock_request):
             result = runner.invoke(app, ["ctl", "liquidate", "0123456789ab", "-y"])
+        return result, timeouts
+
+    def test_liquidate_waits_for_the_server(self) -> None:
+        # A server from before the label answers with the count alone.
+        result, timeouts = self._liquidate(_mock_response(json_data={"closed": 1}))
 
         assert result.exit_code == 0, result.output
         assert timeouts == [_LIQUIDATE_TIMEOUT]
         assert "Sent 1 closing order" in result.output
+
+    def test_liquidate_prints_the_server_s_answer(self) -> None:
+        label = "Sent 2 closing orders; still held: KXEXMPL-27JAN01-T1:yes 1, XYZ -10"
+        left_open = {"KXEXMPL-27JAN01-T1:yes": "1", "XYZ": "-10"}
+        answer = {"closed": 2, "left_open": left_open, "label": label}
+        result, _ = self._liquidate(_mock_response(json_data=answer))
+
+        assert result.exit_code == 0, result.output
+        assert " ".join(result.output[result.output.index("Sent") :].split()) == label
 
     def test_liquidate_fails_naming_a_kept_long(self) -> None:
         kept = (
             "Kept XYZ270115P00055000 so no short option is left uncovered: liquidate again, "
             "after the open if the market is closed."
         )
-        list_resp = _mock_response(json_data={"sessions": [_OLD]})
-
-        def _mock_request(method: str, url: str, **kwargs: object) -> httpx.Response:
-            if method == "GET":
-                return list_resp
-            return _mock_response(status_code=409, json_data={"detail": kept})
-
-        with patch("printer.cli_ctl.httpx.request", side_effect=_mock_request):
-            result = runner.invoke(app, ["ctl", "liquidate", "0123456789ab", "-y"])
+        result, _ = self._liquidate(_mock_response(status_code=409, json_data={"detail": kept}))
 
         assert result.exit_code == 1
         error = result.output[result.output.index("Error:") :]

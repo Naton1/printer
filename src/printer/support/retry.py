@@ -1,6 +1,7 @@
 """Shared async retry with exponential backoff."""
 
 import asyncio
+import json
 import math
 import random
 import re
@@ -34,11 +35,29 @@ ORDER_READ_LAG_GRACE = timedelta(minutes=5)
 
 
 class BrokerAPIError(Exception):
-    """Base class for broker/data-provider HTTP API errors."""
+    """Base class for broker/data-provider HTTP API errors; *body* is the response's text."""
 
-    def __init__(self, status_code: int, message: str) -> None:
+    def __init__(self, status_code: int, message: str, *, body: str = "") -> None:
         self.status_code = status_code
+        self.body = body
         super().__init__(message)
+
+    @property
+    def reason(self) -> str:
+        """Why the API refused the request: the message a JSON error body gives, at its
+        top level or under ``error``. '' for a body with none, and for a server error
+        (5xx), which isn't a refusal: the request may have been carried out."""
+        if self.status_code >= 500:
+            return ""
+        try:
+            data = json.loads(self.body)
+        except ValueError:
+            return ""
+        match data:
+            case {"error": {"message": str(message)}} | {"message": str(message)}:
+                return message
+            case _:
+                return ""
 
 
 def order_read_gone(e: BrokerAPIError, created_at: datetime) -> bool:

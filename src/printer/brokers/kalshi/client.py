@@ -62,9 +62,8 @@ class KalshiAPIError(BrokerAPIError):
     """Error from the Kalshi REST API; ``remedy`` is an agent-facing next step, when known."""
 
     def __init__(self, status_code: int, body: str, *, remedy: str = "") -> None:
-        self.body = body
         self.remedy = remedy
-        super().__init__(status_code, f"Kalshi API error {status_code}: {body}")
+        super().__init__(status_code, f"Kalshi API error {status_code}: {body}", body=body)
 
     def error_code(self) -> str:
         """Extract the error code from a Kalshi JSON error response."""

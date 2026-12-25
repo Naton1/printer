@@ -5359,7 +5359,7 @@ class TestAgentControl:
     async def test_liquidate_success(self, make_app: Callable[..., FastAPI]):
         mock_manager = MagicMock(spec=StrategyManager)
         mock_manager.liquidate_session = AsyncMock(
-            return_value=LiquidationResult(closed=2, cancel_failed=[], close_failed=[])
+            return_value=LiquidationResult(closed=2, cancel_failed=[], close_failed={})
         )
         app = make_app(manager=mock_manager)
         async with _client(app) as client:
@@ -5379,7 +5379,7 @@ class TestAgentControl:
     async def test_liquidate_cancel_failure_conflicts(self, make_app: Callable[..., FastAPI]):
         mock_manager = MagicMock(spec=StrategyManager)
         mock_manager.liquidate_session = AsyncMock(
-            return_value=LiquidationResult(closed=0, cancel_failed=["AAPL"], close_failed=[])
+            return_value=LiquidationResult(closed=0, cancel_failed=["AAPL"], close_failed={})
         )
         app = make_app(manager=mock_manager)
         async with _client(app) as client:
@@ -5410,7 +5410,7 @@ class TestAgentControl:
     async def test_delete_success(self, make_app: Callable[..., FastAPI]):
         mock_manager = MagicMock(spec=StrategyManager)
         mock_manager.delete_session = AsyncMock(
-            return_value=LiquidationResult(closed=1, cancel_failed=[], close_failed=[])
+            return_value=LiquidationResult(closed=1, cancel_failed=[], close_failed={})
         )
         app = make_app(manager=mock_manager)
         async with _client(app) as client:

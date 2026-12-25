@@ -71,11 +71,13 @@ from printer.trading.prediction import (
 )
 from tests.agent_fakes import FakeOpenAIAuth
 from tests.helpers import (
+    KalshiRoutes,
     ManualClock,
     alpaca_receipt,
     close_receipt,
     confined_settings,
     fake_loop,
+    kalshi_broker_over,
     kalshi_test_pem,
     make_kalshi_settings,
     make_settings,
@@ -2099,6 +2101,13 @@ class TestLongsCoveringShorts:
         assert longs_covering_shorts(positions) == waiting
 
 
+_WASH_TRADE = "potential wash trade detected. use complex orders"
+_WASH_TRADE_BODY = (
+    '{"code":40310000,"existing_order_id":"00000000-0000-4000-8000-000000000000",'
+    f'"message":"{_WASH_TRADE}","reject_reason":"opposite side market/stop order exists"}}'
+)
+
+
 class TestLiquidateSession:
     """Operator panic-flatten of a stopped session (positions + open orders)."""
 
@@ -2128,7 +2137,7 @@ class TestLiquidateSession:
         await seed_position(tracking_store, sid, "AAPL", "10", "100.00", "0")
         with patch(self._RECON, new_callable=AsyncMock):
             result = await manager.liquidate_session(sid)
-        assert result == LiquidationResult(closed=1, cancel_failed=[], close_failed=[])
+        assert result == LiquidationResult(closed=1, cancel_failed=[], close_failed={})
 
     async def test_no_positions_skips_reconciliation(
         self, settings: Settings, tracking_store: TrackingStore
@@ -2138,7 +2147,7 @@ class TestLiquidateSession:
         broker = cast(AsyncMock, manager._get_reconcile_brokers()[BrokerName.ALPACA])
         with patch(self._RECON, new_callable=AsyncMock) as recon:
             result = await manager.liquidate_session(sid)
-        assert result == LiquidationResult(closed=0, cancel_failed=[], close_failed=[])
+        assert result == LiquidationResult(closed=0, cancel_failed=[], close_failed={})
         recon.assert_not_awaited()
         broker.close_position.assert_not_awaited()
         session = await tracking_store.get_session(sid)
@@ -2156,7 +2165,7 @@ class TestLiquidateSession:
 
         assert result is not None
         assert result.closed == 2
-        assert result.close_failed == []
+        assert result.close_failed == {}
         assert broker.close_position.await_count == 2
         by_symbol = {c.args[0]: c for c in broker.close_position.await_args_list}
         # Long sells, short buys-to-cover; close qty is absolutised.
@@ -2206,10 +2215,69 @@ class TestLiquidateSession:
 
         assert result is not None
         assert result.closed == 1
-        assert result.close_failed == ["MSFT"]
+        assert result.close_failed == {"MSFT": ""}
         recon.assert_awaited_once()
         session = await tracking_store.get_session(sid)
         assert session is not None and session.status == SessionStatus.STOPPED
+
+    @pytest.mark.parametrize(
+        ("market", "status", "body", "reason"),
+        [
+            pytest.param(MarketType.STOCKS, 403, _WASH_TRADE_BODY, _WASH_TRADE, id="alpaca"),
+            pytest.param(
+                MarketType.PREDICTION,
+                409,
+                '{"error":{"code":"market_closed","message":"market closed"}}',
+                "market closed",
+                id="kalshi",
+            ),
+            pytest.param(MarketType.STOCKS, 422, "unprocessable", "", id="no-message"),
+            pytest.param(
+                MarketType.STOCKS,
+                500,
+                '{"code":50010000,"message":"internal server error occurred"}',
+                "",
+                id="server-error",
+            ),
+        ],
+    )
+    async def test_a_refused_close_carries_the_brokers_message(
+        self,
+        settings: Settings,
+        tracking_store: TrackingStore,
+        market: MarketType,
+        status: int,
+        body: str,
+        reason: str,
+    ) -> None:
+        """A close the broker refuses comes back with the message its error body gives,
+        through either broker's adapter and client; the body's codes, ids and figures stay
+        out. A body with no message gives none, and a server error, which may have placed
+        the close, is no refusal."""
+        manager = _make_manager(settings, tracking_store)
+        refusal = httpx.Response(status, text=body)
+        adapter: AlpacaBroker | KalshiBroker
+        if market is MarketType.PREDICTION:
+            symbol, name = "KXEXAMPLE-27JAN01-T1:yes", BrokerName.KALSHI
+            sid = await seed_stopped_session(tracking_store, market=market)
+            await seed_bought(tracking_store, sid, symbol, "2", "0.30")
+            adapter = kalshi_broker_over(KalshiRoutes({"/portfolio/events/orders": refusal}))
+        else:
+            symbol, name = "AAPL", BrokerName.ALPACA
+            sid = await seed_stopped_session(tracking_store, positions={symbol: "10"})
+            adapter = AlpacaBroker(make_settings())
+            adapter._client._http = httpx.AsyncClient(
+                base_url="https://broker.test", transport=httpx.MockTransport(lambda _: refusal)
+            )
+        broker = cast(AsyncMock, manager._get_reconcile_brokers()[name])
+        broker.close_position = AsyncMock(side_effect=adapter.close_position)
+
+        with patch(self._RECON, new_callable=AsyncMock):
+            result = await manager.liquidate_session(sid)
+
+        assert result == LiquidationResult(
+            closed=0, cancel_failed=[], close_failed={symbol: reason}
+        )
 
     async def test_failed_close_the_reconcile_flattens_is_not_reported(
         self, settings: Settings, tracking_store: TrackingStore
@@ -2227,7 +2295,7 @@ class TestLiquidateSession:
         with patch(self._RECON, side_effect=_settle) as recon:
             result = await manager.liquidate_session(sid)
 
-        assert result == LiquidationResult(closed=1, cancel_failed=[], close_failed=["AAPL"])
+        assert result == LiquidationResult(closed=1, cancel_failed=[], close_failed={"AAPL": ""})
         recon.assert_awaited_once()
 
     async def test_cancel_failure_skips_close(
@@ -2259,7 +2327,7 @@ class TestLiquidateSession:
         ):
             result = await manager.liquidate_session(sid)
 
-        assert result == LiquidationResult(closed=0, cancel_failed=["AAPL"], close_failed=[])
+        assert result == LiquidationResult(closed=0, cancel_failed=["AAPL"], close_failed={})
         broker.close_position.assert_not_awaited()
         recon.assert_not_awaited()
         assert await self._final_rows(tracking_store, sid, prior_id) == []
@@ -2301,7 +2369,7 @@ class TestLiquidateSession:
         with patch(self._BENCH, AsyncMock(return_value=Decimal("480"))):
             result = await manager.liquidate_session(sid)
 
-        assert result == LiquidationResult(closed=0, cancel_failed=[], close_failed=[])
+        assert result == LiquidationResult(closed=0, cancel_failed=[], close_failed={})
         assert await self._final_rows(tracking_store, sid, prior_id) == [
             (Decimal("50"), Decimal("10050"), Decimal("10000"), "QQQ")
         ]
@@ -2324,7 +2392,7 @@ class TestLiquidateSession:
         ):
             result = await manager.liquidate_session(sid)
 
-        assert result == LiquidationResult(closed=1, cancel_failed=[], close_failed=[])
+        assert result == LiquidationResult(closed=1, cancel_failed=[], close_failed={})
         assert await self._final_rows(tracking_store, sid, prior_id) == [
             (Decimal("50"), Decimal("10050"), Decimal("10000"), "QQQ")
         ]
@@ -2458,6 +2526,7 @@ class TestLiquidateCoveredShorts:
 
     _RECON = "printer.core.reconciliation.run_reconciliation"
     _SETTLE = "printer.core.manager._SETTLE_SECONDS"
+    _REFUSAL = "options market orders are only allowed during market hours"
 
     async def _liquidate(
         self,
@@ -2471,10 +2540,11 @@ class TestLiquidateCoveredShorts:
         wait: float = 0.3,
         delete: bool = False,
     ) -> tuple[LiquidationResult | None, list[object]]:
-        """Liquidate (or delete) *sid*. Each close of *refused* raises, each of *filled*
-        comes back filled and every other accepted; each reconcile pass books the next
-        of *bookings*, marking a symbol's working orders filled once it books it flat.
-        Returns the outcome and the closes and passes, in order."""
+        """Liquidate (or delete) *sid*. The broker refuses each close of *refused*
+        (``_REFUSAL``), each of *filled* comes back filled and every other accepted; each
+        reconcile pass books the next of *bookings*, marking a symbol's working orders
+        filled once it books it flat. Returns the outcome and the closes and passes, in
+        order."""
         events: list[str] = []
         pending = list(bookings or [])
 
@@ -2491,7 +2561,7 @@ class TestLiquidateCoveredShorts:
         async def close(symbol: str, qty: Decimal, **kw: Any) -> BrokerOrderInfo:
             events.append(symbol)
             if symbol in refused:
-                raise RuntimeError("broker refused the close")
+                raise AlpacaAPIError(422, f'{{"code":42210000,"message":"{self._REFUSAL}"}}')
             return close_receipt(symbol, qty, filled=symbol in filled, **kw)
 
         broker = cast(AsyncMock, manager._get_reconcile_brokers()[BrokerName.ALPACA])
@@ -2514,7 +2584,7 @@ class TestLiquidateCoveredShorts:
             manager, tracking_store, sid, bookings=[{P54: "0"}, {P55: "0"}], wait=1.5
         )
 
-        assert result == LiquidationResult(closed=2, cancel_failed=[], close_failed=[])
+        assert result == LiquidationResult(closed=2, cancel_failed=[], close_failed={})
         # The buy-back is recorded at the send and a fast pass books its fill; the long
         # goes then, and the next fast pass books it.
         assert events == [{P54}, "fast", {P55}, "fast", "full"]
@@ -2594,7 +2664,7 @@ class TestLiquidateCoveredShorts:
         )
 
         assert result == LiquidationResult(
-            closed=0, cancel_failed=[], close_failed=[P54], held=[P55]
+            closed=0, cancel_failed=[], close_failed={P54: self._REFUSAL}, held=[P55]
         )
         assert events == [{P54}, "full"]
 
@@ -2608,7 +2678,9 @@ class TestLiquidateCoveredShorts:
             manager, tracking_store, sid, bookings=[{P54: "0"}], refused=frozenset({P55})
         )
 
-        assert result == LiquidationResult(closed=1, cancel_failed=[], close_failed=[P55])
+        assert result == LiquidationResult(
+            closed=1, cancel_failed=[], close_failed={P55: self._REFUSAL}
+        )
         assert events == [{P54}, "fast", {P55}, "full"]
 
     async def test_a_long_the_full_pass_settles_costs_no_wait(
@@ -2628,7 +2700,7 @@ class TestLiquidateCoveredShorts:
             wait=5.0,
         )
 
-        assert result == LiquidationResult(closed=2, cancel_failed=[], close_failed=[])
+        assert result == LiquidationResult(closed=2, cancel_failed=[], close_failed={})
         assert events == [{P54}, "full"]
 
     @pytest.mark.parametrize(
@@ -2658,7 +2730,7 @@ class TestLiquidateCoveredShorts:
             wait=5.0,
         )
 
-        assert result == LiquidationResult(closed=3, cancel_failed=[], close_failed=[])
+        assert result == LiquidationResult(closed=3, cancel_failed=[], close_failed={})
         assert seen == events
 
     @pytest.mark.parametrize("filled", [True, False], ids=["filled-since", "still-working"])
@@ -2696,11 +2768,15 @@ class TestLiquidateCoveredShorts:
 
         broker.cancel_order.assert_awaited_once_with("buy-back", symbol=P54)
         if filled:
-            assert result == LiquidationResult(closed=1, cancel_failed=[], close_failed=[])
+            assert result == LiquidationResult(closed=1, cancel_failed=[], close_failed={})
             assert events == ["fast", {P55}, "full"]
         else:
             assert result == LiquidationResult(
-                closed=1, cancel_failed=[], close_failed=[], held=[P55]
+                closed=1,
+                cancel_failed=[],
+                close_failed={},
+                held=[P55],
+                left_open={P54: Decimal("-1")},
             )
             assert events == ["fast", {P54}, "fast", "full"]
 
@@ -2729,7 +2805,7 @@ class TestLiquidateCoveredShorts:
         with patch(self._SETTLE, 1.5), structlog.testing.capture_logs() as logs:
             result = await manager.liquidate_session(sid)
 
-        assert result == LiquidationResult(closed=2, cancel_failed=[], close_failed=[])
+        assert result == LiquidationResult(closed=2, cancel_failed=[], close_failed={})
         assert [o.symbol for o in venue.placed] == [short, long]
         assert short_when_long_sent == [None]
         assert await tracking_store.virtual_book.get_positions(sid) == []
@@ -2758,14 +2834,17 @@ class TestLiquidateCoveredShorts:
     async def test_delete_refuses_while_a_long_is_kept(
         self, settings: Settings, tracking_store: TrackingStore
     ) -> None:
-        """Delete's own re-read of the book refuses: deleting would wipe the rows of
-        a long the broker still holds."""
+        """Deleting would wipe the rows of a long the broker still holds, and of the
+        short whose buy-back hasn't filled."""
         manager = _make_manager(settings, tracking_store)
         sid = await self._spread(tracking_store, {P55: "1", P54: "-1"})
 
         result, _ = await self._liquidate(manager, tracking_store, sid, delete=True)
 
-        assert result is not None and result.close_failed == [P54, P55]
+        assert result == LiquidationResult(
+            closed=1, cancel_failed=[], close_failed={}, held=[P55], left_open={P54: Decimal("-1")}
+        )
+        assert result.open_symbols == [P54, P55]
         assert await tracking_store.get_session(sid) is not None
 
 
@@ -2939,7 +3018,7 @@ class TestLiquidationRecordsItsCloses:
                 session_ids={sid},
             )
 
-        assert result == LiquidationResult(closed=2, cancel_failed=[], close_failed=[])
+        assert result == LiquidationResult(closed=2, cancel_failed=[], close_failed={})
         assert flat_on_answer
         ids = [o.order_id for o in venue.placed]
         assert await self._close_fills(tracking_store, sid, ids) == sorted(ids)
@@ -2975,7 +3054,7 @@ class TestLiquidationRecordsItsCloses:
         run = manager.delete_session if then == "delete" else manager.liquidate_session
         result = await run(sid)
 
-        assert result == LiquidationResult(closed=0, cancel_failed=[], close_failed=[])
+        assert result == LiquidationResult(closed=0, cancel_failed=[], close_failed={})
         assert len(venue.placed) == 2
         assert (await tracking_store.get_session(sid) is None) is (then == "delete")
 
@@ -2991,14 +3070,14 @@ class TestLiquidationRecordsItsCloses:
         with patch(self._SETTLE, 0.5), structlog.testing.capture_logs() as logs:
             result = await manager.liquidate_session(sid)
 
-        assert result == LiquidationResult(closed=1, cancel_failed=[], close_failed=[])
+        assert result == LiquidationResult(closed=1, cancel_failed=[], close_failed={})
         assert await tracking_store.virtual_book.get_positions(sid) == []
         assert await self._close_fills(tracking_store, sid, ["close-0"]) == ["close-0"]
         assert _bookkeeping(logs) == ["fill_recorded", "reconciliation_pass"]
 
     @pytest.mark.parametrize(
         ("fill", "closed", "close_failed", "left"),
-        [("1", 1, [], "1"), ("0", 0, [YES], "2")],
+        [("1", 1, {}, "1"), ("0", 0, {YES: ""}, "2")],
         ids=["part", "nothing"],
     )
     async def test_a_close_that_fills_part_or_nothing(
@@ -3007,11 +3086,12 @@ class TestLiquidationRecordsItsCloses:
         tracking_store: TrackingStore,
         fill: str,
         closed: int,
-        close_failed: list[str],
+        close_failed: dict[str, str],
         left: str,
     ) -> None:
         """What an immediate-or-cancel close can't fill stays held, its order final
-        and shown; the next liquidation sends only that."""
+        and shown, and the answer names it: a close that filled nothing as failed, the
+        rest of one that filled part as left open. The next liquidation sends only that."""
         manager = _make_manager(settings, tracking_store)
         sid = await self._contracts(tracking_store, {self.YES: "2"})
         venue = _Kalshi(manager, {self.YES: "2"}, fill=fill)
@@ -3019,7 +3099,10 @@ class TestLiquidationRecordsItsCloses:
         result = await manager.liquidate_session(sid)
 
         assert result == LiquidationResult(
-            closed=closed, cancel_failed=[], close_failed=close_failed
+            closed=closed,
+            cancel_failed=[],
+            close_failed=close_failed,
+            left_open={} if close_failed else {self.YES: Decimal(left)},
         )
         [held] = await tracking_store.virtual_book.get_positions(sid)
         assert (held.symbol, held.qty) == (self.YES, Decimal(left))
@@ -3054,7 +3137,7 @@ class TestLiquidationRecordsItsCloses:
         with structlog.testing.capture_logs() as logs:
             result = await manager.liquidate_session(sid)
 
-        assert result == LiquidationResult(closed=1, cancel_failed=[], close_failed=[])
+        assert result == LiquidationResult(closed=1, cancel_failed=[], close_failed={})
         [alert] = [
             c for c in alerts.send_nowait.call_args_list if c.args[0] is AlertEvent.ORDER_UNRECORDED
         ]
@@ -3083,7 +3166,7 @@ class TestLiquidationRecordsItsCloses:
             run = manager.delete_session if delete else manager.liquidate_session
             result = await run(sid)
 
-        assert result == LiquidationResult(closed=1, cancel_failed=[], close_failed=[])
+        assert result == LiquidationResult(closed=1, cancel_failed=[], close_failed={})
         assert _bookkeeping(logs) == ["fill_recorded", "reconciliation_pass"]
         # One fast pass, after the pause that lets the fill land, then the full pass.
         assert venue.broker.get_orders_since.await_count == 2
@@ -3098,7 +3181,7 @@ class TestLiquidationRecordsItsCloses:
         self, settings: Settings, tracking_store: TrackingStore
     ) -> None:
         """A stock close outside regular hours waits for the open: liquidation answers
-        when its wait runs out, the close shown working."""
+        when its wait runs out, the close shown working and the position left open."""
         manager = _make_manager(settings, tracking_store)
         sid = await seed_stopped_session(tracking_store, market=MarketType.STOCKS)
         await seed_bought(tracking_store, sid, "AAPL", "10", "100")
@@ -3108,12 +3191,32 @@ class TestLiquidationRecordsItsCloses:
         with patch(self._SETTLE, 1.5):
             result = await asyncio.wait_for(manager.liquidate_session(sid), timeout=10)
 
-        assert result == LiquidationResult(closed=1, cancel_failed=[], close_failed=[])
+        assert result == LiquidationResult(
+            closed=1, cancel_failed=[], close_failed={}, left_open={"AAPL": Decimal("10")}
+        )
         assert 1.5 <= time.monotonic() - started < 5
         [row] = await tracking_store.get_session_orders(sid, open_only=True)
         assert (row.symbol, row.side, row.status) == ("AAPL", "sell", "accepted")
         [held] = await tracking_store.virtual_book.get_positions(sid)
         assert (held.symbol, held.qty) == ("AAPL", Decimal("10"))
+
+    async def test_positions_left_open_are_named_in_symbol_order(
+        self, settings: Settings, tracking_store: TrackingStore
+    ) -> None:
+        manager = _make_manager(settings, tracking_store)
+        sid = await seed_stopped_session(tracking_store, market=MarketType.STOCKS)
+        await seed_bought(tracking_store, sid, "MSFT", "5", "100")
+        await seed_bought(tracking_store, sid, "AAPL", "10", "100")
+        _Alpaca(manager, fills=False)
+
+        with patch(self._SETTLE, 0.3):
+            result = await manager.liquidate_session(sid)
+
+        assert result is not None
+        assert list(result.left_open.items()) == [
+            ("AAPL", Decimal("10")),
+            ("MSFT", Decimal("5")),
+        ]
 
 
 class TestListActive:
@@ -3716,7 +3819,7 @@ class TestDeleteSession:
         manager = _make_manager(settings, tracking_store)
         sid = await start_then_stop(manager, "noop")
         result = await manager.delete_session(sid)
-        assert result == LiquidationResult(closed=0, cancel_failed=[], close_failed=[])
+        assert result == LiquidationResult(closed=0, cancel_failed=[], close_failed={})
         assert await tracking_store.get_session(sid) is None
 
     async def test_flat_session_deleted(
@@ -3726,7 +3829,7 @@ class TestDeleteSession:
         sid = await seed_stopped_session(tracking_store)
         with patch(self._RECON, new_callable=AsyncMock):
             result = await manager.delete_session(sid)
-        assert result == LiquidationResult(closed=0, cancel_failed=[], close_failed=[])
+        assert result == LiquidationResult(closed=0, cancel_failed=[], close_failed={})
         assert await tracking_store.get_session(sid) is None
 
     async def test_positions_closed_then_deleted(
@@ -3762,7 +3865,7 @@ class TestDeleteSession:
         with patch(self._RECON, new_callable=AsyncMock):
             result = await manager.delete_session(sid)
 
-        assert result is not None and result.close_failed == ["AAPL"]
+        assert result is not None and result.close_failed == {"AAPL": ""}
         assert await tracking_store.get_session(sid) is not None
 
     async def test_failed_close_the_reconcile_flattens_allows_deletion(
@@ -3782,7 +3885,7 @@ class TestDeleteSession:
         with patch(self._RECON, new=settle):
             result = await manager.delete_session(sid)
 
-        assert result == LiquidationResult(closed=1, cancel_failed=[], close_failed=[])
+        assert result == LiquidationResult(closed=1, cancel_failed=[], close_failed={})
         assert await tracking_store.get_session(sid) is None
 
     async def test_cancel_failure_blocks_deletion(
@@ -3911,7 +4014,7 @@ class TestDeleteSession:
             result = await manager.delete_session(sid)
 
         assert result == LiquidationResult(
-            closed=0, cancel_failed=[], close_failed=[], still_working=["AAPL"]
+            closed=0, cancel_failed=[], close_failed={}, still_working=["AAPL"]
         )
         assert await tracking_store.get_session(sid) is not None
 
@@ -3959,15 +4062,14 @@ class TestDeleteSession:
         with patch(self._SETTLE, 3.0):
             result = await manager.delete_session(sid)
 
-        assert result == LiquidationResult(closed=0, cancel_failed=[], close_failed=[])
+        assert result == LiquidationResult(closed=0, cancel_failed=[], close_failed={})
         assert await tracking_store.get_session(sid) is None
 
     async def test_unfilled_close_blocks_deletion(
         self, settings: Settings, tracking_store: TrackingStore
     ) -> None:
-        """A close order that is accepted but never fills looks like success to
-        close_session_positions. Deleting then would wipe the ledger for a
-        position the broker still holds, so the book is re-read first."""
+        """A close order that is accepted but never fills leaves its position open.
+        Deleting then would wipe the ledger for a position the broker still holds."""
         manager = _make_manager(settings, tracking_store)
         sid = await seed_stopped_session(tracking_store)
         await seed_position(tracking_store, sid, "AAPL", "10", "100.00", "0")
@@ -3984,7 +4086,47 @@ class TestDeleteSession:
         ):
             result = await manager.delete_session(sid)
 
-        assert result is not None and result.close_failed == ["AAPL"]
+        assert result is not None and result.left_open == {"AAPL": Decimal("10")}
+        assert await tracking_store.get_session(sid) is not None
+
+    @pytest.mark.parametrize("delete", [True, False], ids=["delete", "liquidate"])
+    async def test_a_fill_after_the_closes_were_sized_is_named(
+        self, settings: Settings, tracking_store: TrackingStore, delete: bool
+    ) -> None:
+        """A resting order whose fill lands only while the teardown waits for its cancel
+        leaves a position in a book that held none: the teardown's final read names it,
+        so a liquidation reports it and a delete refuses."""
+        manager = _make_manager(settings, tracking_store)
+        sid = await seed_stopped_session(tracking_store)
+        await tracking_store.record_session_order(
+            order_id="ord-1",
+            client_order_id="coid-1",
+            session_id=sid,
+            strategy_name="test-strategy",
+            symbol="AAPL",
+            side="buy",
+            qty=Decimal("5"),
+            order_type="limit",
+            limit_price=Decimal("150.00"),
+        )
+        broker = cast(AsyncMock, manager._get_reconcile_brokers()[BrokerName.ALPACA])
+        broker.cancel_order = AsyncMock(return_value=None)
+        passes = itertools.count()
+
+        async def fill_on_the_second_pass(*_a: object, **_kw: object) -> None:
+            if next(passes) == 1:
+                vbook = tracking_store.virtual_book
+                await vbook.record_fill("ord-1", Decimal("5"), Decimal("150"))
+                await vbook.record_order_status("ord-1", "filled")
+
+        run = manager.delete_session if delete else manager.liquidate_session
+        with patch(self._RECON, side_effect=fill_on_the_second_pass), patch(self._SETTLE, 3.0):
+            result = await run(sid)
+
+        assert result == LiquidationResult(
+            closed=0, cancel_failed=[], close_failed={}, left_open={"AAPL": Decimal("5")}
+        )
+        broker.close_position.assert_not_awaited()
         assert await tracking_store.get_session(sid) is not None
 
     async def test_resumed_during_teardown_is_not_deleted(

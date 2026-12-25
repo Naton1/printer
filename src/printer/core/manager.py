@@ -187,19 +187,27 @@ class LiquidationResult:
 
     ``cancel_failed`` is populated only when open-order cancellation fails — in
     that case positions are left untouched (closing could oversell against a
-    resting order), so ``closed`` is 0.  Otherwise ``close_failed`` lists the
-    symbols whose close failed and are still held, ``held`` the long options never
-    sold because a short of their side was still held, and ``closed`` counts the rest.
-    From a delete ``close_failed`` can instead list every position still held after
-    the closes, an accepted close that hasn't filled included, and ``still_working``
-    the symbols of orders still open after them.
+    resting order), so ``closed`` is 0.  Otherwise ``close_failed`` maps each symbol
+    whose close failed and is still held to the broker's reason when it refused the
+    close ('' otherwise), ``held`` lists the long options never sold because a short of
+    their side was still held, and ``closed`` counts the rest.
+    ``left_open`` maps every other position the book still holds after the closes
+    (one whose close filled in part or not yet, or a fill that raced a cancel) to its
+    quantity.
+    From a delete ``still_working`` lists the symbols of orders still open after them.
     """
 
     closed: int
     cancel_failed: list[str]
-    close_failed: list[str]
+    close_failed: dict[str, str]
     still_working: list[str] = field(default_factory=list)
     held: list[str] = field(default_factory=list)
+    left_open: dict[str, Decimal] = field(default_factory=dict)
+
+    @property
+    def open_symbols(self) -> list[str]:
+        """Every symbol the session still holds after the teardown, sorted."""
+        return sorted({*self.close_failed, *self.held, *self.left_open})
 
 
 class LiquidationInProgressError(Exception):
@@ -684,8 +692,9 @@ class StrategyManager:
         working or ``_SETTLE_SECONDS`` have passed, runs a full reconcile when the book
         held positions, and snapshots the result. A long option beside a short of its
         side is sold only once the book shows that short gone; one still covering when
-        the wait ends stays held and is listed in ``held``.  The session stays STOPPED
-        and resumable with intact history.
+        the wait ends stays held and is listed in ``held``, and every other position
+        still held in ``close_failed`` or ``left_open``.  The session stays STOPPED and
+        resumable with intact history.
 
         Returns the outcome, or None if the session isn't found or isn't stopped.
         Raises :class:`LiquidationInProgressError` while another liquidation of
@@ -791,7 +800,7 @@ class StrategyManager:
             cancel_failed = await cancel_session_orders(open_orders, brokers, vbook)
             if cancel_failed:
                 log.warning("liquidate_cancel_orders_failed", symbols=cancel_failed)
-                return LiquidationResult(closed=0, cancel_failed=cancel_failed, close_failed=[])
+                return LiquidationResult(closed=0, cancel_failed=cancel_failed, close_failed={})
 
             # Book any fill that raced a cancel before sizing the closes from the book.
             await reconcile(full=False, failed_event="liquidate_pre_close_reconcile_failed")
@@ -813,7 +822,7 @@ class StrategyManager:
                     covering = longs_covering_shorts(book)
                     freed = [p for p in book if p.symbol in held and p.symbol not in covering]
                     if freed:
-                        close_failed += await close_session_positions(
+                        close_failed |= await close_session_positions(
                             session, freed, brokers, vbook, self.alert_manager
                         )
                     held &= covering
@@ -827,9 +836,16 @@ class StrategyManager:
             # Settles, adopts a close whose save failed, and checks drift. Runs even if
             # every close failed: one may have failed because its market settled.
             await reconcile(full=True, failed_event="liquidate_reconcile_failed")
-            still_held = {p.symbol for p in await vbook.get_positions(session_id)}
-            close_failed = [s for s in close_failed if s in still_held]
-            held &= still_held
+        # Read even when nothing was held: a fill that raced a cancel can book a position.
+        book = await vbook.get_positions(session_id)
+        still_held = {p.symbol for p in book}
+        close_failed = {s: r for s, r in close_failed.items() if s in still_held}
+        held &= still_held
+        left_open = {
+            p.symbol: p.qty
+            for p in sorted(book, key=lambda p: p.symbol)
+            if p.symbol not in held and p.symbol not in close_failed
+        }
         if final_snapshot:
             await self._snapshot_stopped(session, log, final_exit=bool(positions))
 
@@ -838,11 +854,16 @@ class StrategyManager:
             "session_liquidated",
             strategy=session.strategy_name,
             closed=closed,
-            close_failed=close_failed,
+            close_failed=list(close_failed),
             held=sorted(held),
+            left_open={symbol: dec_str(qty) for symbol, qty in left_open.items()},
         )
         return LiquidationResult(
-            closed=closed, cancel_failed=[], close_failed=close_failed, held=sorted(held)
+            closed=closed,
+            cancel_failed=[],
+            close_failed=close_failed,
+            held=sorted(held),
+            left_open=left_open,
         )
 
     async def delete_session(self, session_id: str) -> LiquidationResult | None:
@@ -850,13 +871,12 @@ class StrategyManager:
 
         Deleting wipes the session's orders, fills, and positions, so the book
         has to be flat first — otherwise a live broker position is left with no
-        ledger row anywhere. Runs the same teardown as :meth:`liquidate_session`,
-        then re-reads the book and deletes only if it holds no position and no
-        open order.
+        ledger row anywhere. Runs the same teardown as :meth:`liquidate_session`
+        and deletes only if it left no position and no open order.
 
         Returns None if the session isn't found, isn't stopped, or stopped being
         stopped while the teardown ran. Otherwise the teardown outcome: a
-        non-empty ``cancel_failed``, ``close_failed`` or ``still_working`` means
+        non-empty ``cancel_failed``, ``open_symbols`` or ``still_working`` means
         nothing was deleted.
         Raises :class:`LiquidationInProgressError` like :meth:`liquidate_session`.
         """
@@ -864,20 +884,15 @@ class StrategyManager:
         with self._claim_book(session_id, "liquidation"):
             # The rows are deleted below, so a final snapshot would be thrown away.
             result = await self._liquidate(session_id, final_snapshot=False)
-            if result is None or result.cancel_failed or result.close_failed:
+            if result is None or result.cancel_failed:
                 return result
-
-            # liquidate_session reports a close that failed, not whether an accepted one
-            # filled. An accepted-but-unfilled market order — outside RTH, or an
-            # illiquid option — looks identical to success. Since deleting wipes the
-            # rows that record the position, confirm it's really gone first.
-            remaining = await self._store.virtual_book.get_positions(session_id)
-            if remaining:
-                symbols = sorted(p.symbol for p in remaining)
+            if result.open_symbols:
                 self._log.warning(
-                    "delete_blocked_position_still_open", session_id=session_id, symbols=symbols
+                    "delete_blocked_position_still_open",
+                    session_id=session_id,
+                    symbols=result.open_symbols,
                 )
-                return replace(result, close_failed=symbols)
+                return result
             # A cancel that hasn't shown as ended could still fill: keep its session.
             working = await self._store.virtual_book.get_session_orders(session_id, open_only=True)
             if working:

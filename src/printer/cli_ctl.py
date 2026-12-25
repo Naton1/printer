@@ -628,10 +628,10 @@ def liquidate(
     Not every close fills at once: outside regular hours, stock closes wait for the open
     and option closes are refused; a Kalshi close fills what it can at once and leaves
     the rest held.
-    The command waits up to 10 seconds for its closes to fill. A long option covering a
-    short is sold only once the short is bought back; one still covering when the command
-    answers is kept, and the command fails naming it. The session stays stopped and
-    resumable.
+    The command waits up to 10 seconds for its closes to fill and names every position
+    still held. A long option covering a short is sold only once the short is bought
+    back; one still covering when the command answers is kept, and the command fails
+    naming it. The session stays stopped and resumable.
     """
     cfg: CtlConfig = ctx.obj
     session_id = _resolve_target(cfg, target, _EXACT)
@@ -645,8 +645,10 @@ def liquidate(
     resp = _api_request(
         cfg, "POST", f"/api/ctl/sessions/{session_id}/liquidate", timeout=_LIQUIDATE_TIMEOUT
     )
-    closed = resp.json()["closed"]
-    console.print(f"[bold green]Sent {pluralize(closed, 'closing order')}[/bold green]")
+    data = resp.json()
+    # A server from before the label answers with the count alone.
+    label = data.get("label") or f"Sent {pluralize(data['closed'], 'closing order')}"
+    console.print(_literal(label, "bold yellow" if data.get("left_open") else "bold green"))
 
 
 @ctl_app.command(name="ops-run")
