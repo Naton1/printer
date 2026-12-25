@@ -441,6 +441,7 @@ def cycle_system_rules_params(
         risk_limits=risk_limits,
         markets=strategy.market_types,
         pct_sources=pct_sources,
+        allocated=strategy.capital_allocation is not None,
         restricted_symbols=settings.portfolio_risk.restricted_symbols,
         unrestricted=settings.unrestricted,
         confined=settings.agent_sandbox,
@@ -492,7 +493,7 @@ def _cycle_config_snapshot(
         config_snapshot["restricted_symbols"] = list(restricted_symbols)
     if pct_sources:
         # Preserve provenance so the dashboard can annotate resolved
-        # limits with their originating "(N% equity)" source.
+        # limits with their originating "(N% of capital)" source.
         config_snapshot["risk_limits_pct_sources"] = {k: str(v) for k, v in pct_sources.items()}
     return config_snapshot
 

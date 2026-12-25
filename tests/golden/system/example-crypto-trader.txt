@@ -19,7 +19,7 @@ for the levels that matter while you sleep.
 - Restricted symbols (never tradable — no buys, no sells, including their options): ACME
 - Blocked symbols: none
 - Allowed symbols: any
-- Max position value: $300 (30% of equity)
+- Max position value: $300 (30% of capital allocation + realized P&L)
 - Max total exposure: $1,000
 - Max positions: 4
 

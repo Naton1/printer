@@ -3070,7 +3070,7 @@ class TestSessionPartials:
         async with _client(make_app()) as client:
             with structlog.testing.capture_logs() as logs:
                 html = (await client.get(f"/partials/sessions/{sid}/risk")).text
-        assert "$2,020.00 (20% equity)" in html
+        assert "$2,020.00 (20% of capital)" in html
         assert "$2,120.00" not in html
         # The tab refreshes every 30 s; resolving is a cycle's event to log, not a render's.
         assert [e for e in logs if e["event"] == "pct_risk_resolved"] == []

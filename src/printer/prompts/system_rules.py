@@ -22,19 +22,23 @@ def _format_risk_limits(
     risk: RiskLimits,
     *,
     pct_sources: dict[str, Decimal] | None = None,
+    allocated: bool = False,
     restricted_symbols: list[str] | None = None,
     stocks_market: bool = False,
 ) -> str:
     """Format risk limits into a compact prompt section.
 
+    A percentage limit names its base: the capital allocation plus realized P&L
+    when the strategy is *allocated* one, else equity.
     ``stocks_market`` gates the shorting-policy line — the negative case is
     stated too, so a stock strategy without ``allow_short`` isn't left to
     misread a sell-to-open rejection as a platform limitation.
     """
+    base = "capital allocation + realized P&L" if allocated else "equity"
 
     def _pct(field: str) -> str:
         if pct_sources and field in pct_sources:
-            return f" ({dec_str(pct_sources[field])}% of equity)"
+            return f" ({dec_str(pct_sources[field])}% of {base})"
         return ""
 
     lines = [
@@ -212,6 +216,8 @@ class SystemRulesParams(BaseModel):
     ``running_memory`` (the light dream is off), ``web_search`` (the run's
     harness gets none) and ``save_notes`` (an observe-only strategy) are False
     when the run lacks them, so the agent isn't told of what it doesn't have.
+    ``allocated``: the strategy sets a capital allocation, the base its
+    percentage limits resolved against.
     """
 
     model_config = ConfigDict(frozen=True)
@@ -221,6 +227,7 @@ class SystemRulesParams(BaseModel):
     notes_budget: int
     markets: frozenset[MarketType] = frozenset({MarketType.STOCKS})
     pct_sources: dict[str, Decimal] | None = None
+    allocated: bool = False
     restricted_symbols: list[str] | None = None
     unrestricted: bool = False
     confined: bool = False
@@ -251,6 +258,7 @@ def build_system_rules(params: SystemRulesParams) -> str:
         risk_limits=_format_risk_limits(
             params.risk_limits,
             pct_sources=params.pct_sources,
+            allocated=params.allocated,
             restricted_symbols=params.restricted_symbols,
             stocks_market=MarketType.STOCKS in params.markets,
         ),

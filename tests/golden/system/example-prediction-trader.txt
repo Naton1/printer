@@ -24,7 +24,7 @@ your estimate instead of always holding to settlement.
 - Blocked symbols: none
 - Allowed symbols: any
 - Max total exposure: $2,000
-- Max exposure per event (all its markets combined): $400 (20% of equity)
+- Max exposure per event (all its markets combined): $400 (20% of capital allocation + realized P&L)
 - Max positions: 15
 
 ## How You Work

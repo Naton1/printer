@@ -79,7 +79,9 @@ from tests.helpers import (
     make_arrival,
     make_bar,
     make_news_article,
+    make_settings,
     make_snapshot,
+    make_strategy,
     prompt_clock,
 )
 
@@ -1066,6 +1068,22 @@ class TestBuildCyclePrompt:
         assert "500 (" not in rules
         assert "$1,000" in rules
         assert "1,000 (" not in rules
+
+    @pytest.mark.parametrize(
+        ("allocation", "base"),
+        [(Decimal("4000"), "capital allocation + realized P&L"), (None, "equity")],
+        ids=["allocated", "unallocated"],
+    )
+    def test_pct_annotation_names_its_base(self, allocation: Decimal | None, base: str) -> None:
+        """A percentage limit names what a cycle resolved it against: the capital
+        allocation plus realized P&L, or with no allocation, the account's equity."""
+        from tests.golden_suite import system_prompts
+
+        strategy = make_strategy(
+            capital_allocation=allocation, risk=RiskLimits(max_position_value_pct=Decimal("25"))
+        )
+        [rules] = system_prompts([strategy], make_settings()).values()
+        assert f"(25% of {base})\n" in rules
 
     def test_positions_with_pnl_in_context(self) -> None:
         """Positions with current price and unrealized P&L are formatted into context."""

@@ -341,29 +341,29 @@ class TestBuildRiskLimitsTable:
         assert self._value(rows, "DTE Range") == "7 to 45 days"
 
     def test_pct_annotation_appended(self):
-        """A limit resolved from a percentage gets a (N% equity) suffix."""
+        """A limit resolved from a percentage gets a (N% of capital) suffix."""
         limits = RiskLimits(max_exposure=Decimal("15000"), max_position_value=Decimal("3000"))
         pct_sources = {"max_exposure": Decimal("50"), "max_position_value": Decimal("10")}
         rows = build_risk_limits_table(limits, pct_sources)
-        assert self._value(rows, "Max Exposure") == "$15,000.00 (50% equity)"
-        assert self._value(rows, "Max Position Value") == "$3,000.00 (10% equity)"
+        assert self._value(rows, "Max Exposure") == "$15,000.00 (50% of capital)"
+        assert self._value(rows, "Max Position Value") == "$3,000.00 (10% of capital)"
 
     def test_pct_annotation_skipped_for_literal_limits(self):
         """Limits not in pct_sources render as plain absolute values."""
         limits = RiskLimits(max_exposure=Decimal("15000"), max_loss=Decimal("500"))
         rows = build_risk_limits_table(limits, {"max_exposure": Decimal("50")})
-        assert self._value(rows, "Max Exposure") == "$15,000.00 (50% equity)"
+        assert self._value(rows, "Max Exposure") == "$15,000.00 (50% of capital)"
         assert self._value(rows, "Max Loss") == "$500.00"
 
     def test_pct_annotation_handles_decimal_pct(self):
         limits = RiskLimits(max_exposure=Decimal("12345"))
         rows = build_risk_limits_table(limits, {"max_exposure": Decimal("12.5")})
-        assert self._value(rows, "Max Exposure") == "$12,345.00 (12.5% equity)"
+        assert self._value(rows, "Max Exposure") == "$12,345.00 (12.5% of capital)"
 
     def test_event_exposure_pct_annotation(self):
         limits = RiskLimits(max_event_exposure=Decimal("750"))
         rows = build_risk_limits_table(limits, {"max_event_exposure": Decimal("5")})
-        assert self._value(rows, "Max Event Exposure") == "$750.00 (5% equity)"
+        assert self._value(rows, "Max Event Exposure") == "$750.00 (5% of capital)"
 
     def test_empty_pct_sources_is_noop(self):
         limits = RiskLimits(max_exposure=Decimal("15000"))

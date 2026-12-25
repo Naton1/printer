@@ -23,7 +23,7 @@ or one of your orders filling; a check every few hours is enough.
 - Restricted symbols (never tradable — no buys, no sells, including their options): ACME
 - Blocked symbols: none
 - Allowed symbols: VTI, VXUS, BND, SGOV, GLD
-- Max position value: $400 (40% of equity)
+- Max position value: $400 (40% of capital allocation + realized P&L)
 - Max total exposure: $1,000
 - Short selling: not enabled for this strategy — sells are limited to shares you hold
 

@@ -892,7 +892,7 @@ def build_risk_limits_table(
     """Format effective risk limits for display.
 
     When *pct_sources* maps an abs-field name (e.g. ``max_exposure``) to the
-    percent value that produced it, the row value gets a ``(N% equity)``
+    percent value that produced it, the row value gets a ``(N% of capital)``
     suffix so users can tell a resolved limit apart from a literal one.
     ``restricted_symbols`` is the account-wide compliance hard block the
     cycle ran under (from the same config snapshot as *limits*).
@@ -906,7 +906,7 @@ def build_risk_limits_table(
         formatted = str(int(val)) if is_int else fmt_decimal(Decimal(str(val)))
         pct = pct_sources.get(field)
         if pct is not None:
-            formatted = f"{formatted} ({_fmt_pct_int(pct)}% equity)"
+            formatted = f"{formatted} ({_fmt_pct_int(pct)}% of capital)"
         return formatted
 
     fields: list[tuple[str, str, Decimal | int | None, bool]] = [

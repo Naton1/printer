@@ -21,8 +21,8 @@ take profits early when most of a position's value has been captured.
 - Restricted symbols (never tradable — no buys, no sells, including their options): ACME
 - Blocked symbols: none
 - Allowed symbols: SPY, QQQ, IWM, AAPL, MSFT, NVDA
-- Max position value: $500 (25% of equity)
-- Max total exposure: $1,200 (60% of equity)
+- Max position value: $500 (25% of capital allocation + realized P&L)
+- Max total exposure: $1,200 (60% of capital allocation + realized P&L)
 - Max positions: 6
 - Option DTE range: 7 to 60 days
 - Short selling: not enabled for this strategy — sells are limited to shares you hold

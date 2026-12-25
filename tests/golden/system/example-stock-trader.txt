@@ -22,8 +22,8 @@ when the move you expected has happened.
 - Restricted symbols (never tradable — no buys, no sells, including their options): ACME
 - Blocked symbols: none
 - Allowed symbols: any
-- Max position value: $200 (20% of equity)
-- Max total exposure: $900 (90% of equity)
+- Max position value: $200 (20% of capital allocation + realized P&L)
+- Max total exposure: $900 (90% of capital allocation + realized P&L)
 - Max positions: 8
 - Short selling: not enabled for this strategy — sells are limited to shares you hold
 
