@@ -19,7 +19,7 @@ from printer.support.utils import pluralize
 # Exchanges issue root symbols of one to five letters; a class or issue suffix follows a dot.
 _STOCK_TICKER = re.compile(r"[A-Z]{1,5}(\.[A-Z0-9.]+)?")
 # A model can emit a format character (a zero-width space, a byte-order mark) inside a
-# ticker, unseen. Control characters, whitespace among them, stay and are refused.
+# ticker, unseen.
 _FORMAT = "Cf"
 
 

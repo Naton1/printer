@@ -2314,7 +2314,7 @@ class AccountSurfaces:
 
 
 async def account_surfaces(app: FastAPI, monkeypatch: pytest.MonkeyPatch) -> AccountSurfaces:
-    """Render *app*'s accounts on each surface that shows them, now."""
+    """Render *app*'s accounts on each surface that shows them, all at one instant: now."""
     from rich.console import Console
     from typer.testing import CliRunner
 
@@ -2322,6 +2322,10 @@ async def account_surfaces(app: FastAPI, monkeypatch: pytest.MonkeyPatch) -> Acc
     from printer.cli import app as cli_app
     from tests.conftest import dashboard_client
 
+    # One clock for every surface, so their countdowns match.
+    clock = frozen_datetime(datetime.now(UTC))
+    for surface in ("partials", "pages", "api"):
+        monkeypatch.setattr(f"printer.dashboard.routes.{surface}.datetime", clock)
     async with dashboard_client(app) as client:
         panel = (await client.get("/partials/ops/accounts")).text
         home = (await client.get("/")).text
@@ -2335,7 +2339,11 @@ async def account_surfaces(app: FastAPI, monkeypatch: pytest.MonkeyPatch) -> Acc
     # Wide enough that no detail wraps inside its cell.
     monkeypatch.setattr(cli_ctl, "console", Console(width=200))
     replies = [httpx.Response(200, json={"sessions": []}), httpx.Response(200, json=api)]
-    with patch("printer.cli_ctl.httpx.request", side_effect=replies):
+    # The CLI's logging setup caches every logger first used meanwhile, for the rest of the run.
+    with (
+        patch("printer.cli_ctl.httpx.request", side_effect=replies),
+        patch("printer.cli.configure_logging", lambda **_: None),
+    ):
         printed = CliRunner().invoke(cli_app, ["ctl", "status"])
     assert printed.exit_code == 0, printed.output
     return AccountSurfaces(

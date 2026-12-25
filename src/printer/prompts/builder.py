@@ -660,8 +660,8 @@ def _open_order_price_info(o: OrderLog) -> str:
 
 
 def _format_open_orders(orders: list[OrderLog], classes: Mapping[str, str]) -> str:
-    """Format the session's open orders into a compact prompt section, each
-    tagged with its group's class from ``classes`` unless simple.
+    """Format the session's open orders into a compact prompt section, each root
+    order tagged with its group's class from ``classes`` unless simple.
 
     Sourced from the reconciled local book, not the broker's ``status="open"``
     filter — that filter drops bracket/OCO legs at Alpaca status ``held``,

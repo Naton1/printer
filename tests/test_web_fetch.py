@@ -522,16 +522,28 @@ class TestOfficeConverter:
     async def test_a_wait_for_the_reader_that_runs_out_says_it_was_busy(self) -> None:
         converter = DocumentConverter(make_settings())
         loop = asyncio.get_running_loop()
+        deadline = loop.time() + 0.2
+        queued: list[float] = []
+        acquire = converter._quick_slot.acquire
+
+        async def queue() -> bool:
+            queued.append(loop.time())
+            return await acquire()
 
         with capture_logs() as logs:
             async with converter._quick_slot:  # another read holds it
-                with pytest.raises(NotReadError) as raised:
-                    await converter.office(b"PK\x03\x04", "docx", deadline=loop.time() + 0.2)
+                with (
+                    patch.object(converter._quick_slot, "acquire", queue),
+                    pytest.raises(NotReadError) as raised,
+                ):
+                    await converter.office(b"PK\x03\x04", "docx", deadline=deadline)
 
         assert str(raised.value) == ("The reader was busy with other documents. Try again shortly.")
         [busy] = [log for log in logs if log["event"] == "document_worker_busy"]
         assert busy["mode"] == "office"
-        assert busy["worker_wait_s"] >= 0.2
+        # The wait runs from joining the queue, after the document is written out, to
+        # the deadline; the log rounds it to 0.01.
+        assert busy["worker_wait_s"] >= deadline - queued[0] - 0.01
         assert not [log for log in logs if log["event"] == "document_worker_timed_out"]
 
 

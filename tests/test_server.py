@@ -2427,6 +2427,26 @@ class TestExitLegClass:
             "plain": "simple",
         }
 
+    async def test_a_leg_whose_parent_was_never_saved_shows_simple(
+        self, tracking_store: TrackingStore
+    ) -> None:
+        state = await _make_stock_state(tracking_store)
+        await state.virtual_book.record_order(
+            "exit",
+            "c-exit",
+            state.session_id,
+            "test-strategy",
+            "XYZ",
+            OrderSide.SELL,
+            Decimal("10"),
+            parent_order_id="unsaved",
+        )
+        ctx = make_ctx(state)
+
+        [listed] = (await get_orders(ctx=ctx)).orders
+        assert listed.order_class == "simple"
+        assert (await get_order(order_id="exit", ctx=ctx)).order_class == "simple"
+
 
 class TestOrderIdPrefix:
     """Order IDs resolve from an abbreviation the way short git hashes do."""
