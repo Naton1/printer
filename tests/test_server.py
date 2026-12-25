@@ -6811,6 +6811,177 @@ class TestReplacePartFilled:
         row = await tracking_store.get_session_order("b")
         assert row is not None and row.status not in TERMINAL_ORDER_STATUSES
 
+    async def _repriced_twice(
+        self, state: StockServerState, b_totals: tuple[str, str], c_totals: tuple[str, str]
+    ) -> None:
+        """Buy 20, 7 fill @ $12.00 and are booked; with no pass after, it is re-priced
+        to b and b to c, which reads back canceled. b and c end at their (filled,
+        average) totals, which carry the fills before them."""
+        a = self._order("a", limit="12.00")
+        await self._place(state, a)
+        part = self._filled(a, "7", "12.00", OrderStatus.PARTIALLY_FILLED)
+        await _reconcile_test_session(state, [part])
+        partly = OrderStatus.PARTIALLY_FILLED
+        b = self._order("b", filled="7", avg="12.00", status=partly, limit="11.90", replaces="a")
+        await self._replace(state, "a", b, limit_price=11.90)
+        c = self._filled(b, *b_totals, partly).model_copy(
+            update={"id": "c", "limit_price": Decimal("11.75"), "replaces": "b"}
+        )
+        await self._replace(state, "b", c, limit_price=11.75)
+        _simulate_broker_cancels(
+            state,
+            before={
+                "a": self._filled(a, "7", "12.00", OrderStatus.REPLACED),
+                "b": self._filled(b, *b_totals, OrderStatus.REPLACED),
+            },
+            after={"c": self._filled(c, *c_totals, OrderStatus.CANCELED)},
+        )
+
+    async def _booked(self, store: TrackingStore) -> dict[str, list[tuple[Decimal, Decimal]]]:
+        return {o: await self._fills(store, o) for o in ("a", "b", "c")}
+
+    async def test_a_cancel_after_two_reprices_books_every_fill_once(
+        self, tracking_store: TrackingStore
+    ) -> None:
+        """b takes 3 of its own @ $11.80 (10 @ $11.94 in its totals) and c 2 @ $11.70
+        (12 @ $11.90)."""
+        state = await self._state(tracking_store)
+        await self._repriced_twice(state, ("10", "11.94"), ("12", "11.90"))
+
+        result = await cancel_order(order_id="c", ctx=make_ctx(state))
+
+        assert (result.status, result.warning) == (
+            "canceled",
+            "12 of 20 filled before the cancel landed — that fill stands.",
+        )
+        booked = {
+            "a": [(Decimal("7"), Decimal("12.00"))],
+            "b": [(Decimal("3"), Decimal("11.80"))],
+            "c": [(Decimal("2"), Decimal("11.70"))],
+        }
+        assert await self._booked(tracking_store) == booked
+        assert await self._held(state) == Decimal("12")
+        assert await tracking_store.get_pending_session_orders("test-session") == []
+        assert await verify_session_ledger(tracking_store, "test-session") == []
+
+        await _reconcile_test_session(state, [])
+        assert await self._booked(tracking_store) == booked
+        assert await self._held(state) == Decimal("12")
+
+    async def test_a_close_after_two_reprices_sells_the_whole_position(
+        self, tracking_store: TrackingStore
+    ) -> None:
+        state = await self._state(tracking_store)
+        await self._repriced_twice(state, ("10", "11.94"), ("12", "11.90"))
+        _accept_unfilled(state)
+
+        result = await close_stock_position(symbol="XYZ", ctx=make_ctx(state))
+
+        assert state.broker.submit_order.call_args.args[0].qty == Decimal("12")
+        assert result.warning is None
+
+    async def test_a_cancel_settles_a_chain_whose_middle_order_filled_nothing(
+        self, tracking_store: TrackingStore
+    ) -> None:
+        """b fills nothing, so it could settle with a unchecked; c takes 3 of its own @
+        $11.80 (10 @ $11.94 in its totals). The read-back settles the whole chain."""
+        state = await self._state(tracking_store)
+        await self._repriced_twice(state, ("7", "12.00"), ("10", "11.94"))
+
+        await cancel_order(order_id="c", ctx=make_ctx(state))
+
+        assert await self._booked(tracking_store) == {
+            "a": [(Decimal("7"), Decimal("12.00"))],
+            "b": [],
+            "c": [(Decimal("3"), Decimal("11.80"))],
+        }
+        assert await self._held(state) == Decimal("10")
+        assert await tracking_store.get_unchecked_replaced_orders() == []
+        assert await verify_session_ledger(tracking_store, "test-session") == []
+
+    async def test_a_failed_read_of_the_oldest_order_holds_the_chain_a_pass(
+        self, tracking_store: TrackingStore
+    ) -> None:
+        """a's read fails: b, which can't settle before it, isn't read, b and c book
+        nothing, and the cancel says the fill posts shortly. The next pass settles
+        the chain in order."""
+        state = await self._state(tracking_store)
+        await self._repriced_twice(state, ("10", "11.94"), ("12", "11.90"))
+        read = state.broker.get_order.side_effect
+
+        def a_fails(order_id: str) -> Order:
+            if order_id == "a":
+                raise AlpacaAPIError(500, "internal error")
+            return read(order_id)
+
+        state.broker.get_order.side_effect = a_fails
+
+        result = await cancel_order(order_id="c", ctx=make_ctx(state))
+
+        assert [call.args[0] for call in state.broker.get_order.call_args_list] == ["a", "c"]
+        assert result.status == "canceled"
+        assert result.warning == (
+            "12 of 20 filled before the cancel landed — that fill stands and posts to "
+            "your position shortly."
+        )
+        assert await self._booked(tracking_store) == {
+            "a": [(Decimal("7"), Decimal("12.00"))],
+            "b": [],
+            "c": [],
+        }
+        assert await self._held(state) == Decimal("7")
+        row = await tracking_store.get_session_order("c")
+        assert row is not None and row.status not in TERMINAL_ORDER_STATUSES
+
+        state.broker.get_order.side_effect = read
+        await _reconcile_test_session(state, [])
+        assert await self._booked(tracking_store) == {
+            "a": [(Decimal("7"), Decimal("12.00"))],
+            "b": [(Decimal("3"), Decimal("11.80"))],
+            "c": [(Decimal("2"), Decimal("11.70"))],
+        }
+        assert await self._held(state) == Decimal("12")
+        assert await verify_session_ledger(tracking_store, "test-session") == []
+
+    async def test_a_late_settle_leaves_a_replacements_own_fill_booked_once(
+        self, tracking_store: TrackingStore
+    ) -> None:
+        """A cancel's read-back finds a unsettled and reads it; meanwhile a pass
+        settles a and books 3 of b's own @ $11.90 (10 @ $11.97 in its totals). The
+        read-back then settles a again, and b's fill stays booked once."""
+        state = await self._state(tracking_store)
+        a = self._order("a", limit="12.00")
+        await self._place(state, a)
+        await _reconcile_test_session(
+            state, [self._filled(a, "7", "12.00", OrderStatus.PARTIALLY_FILLED)]
+        )
+        partly = OrderStatus.PARTIALLY_FILLED
+        b = self._order("b", filled="7", avg="12.00", status=partly, limit="11.90", replaces="a")
+        await self._replace(state, "a", b, limit_price=11.90)
+        replaced = self._filled(a, "7", "12.00", OrderStatus.REPLACED)
+        reading, resume = asyncio.Event(), asyncio.Event()
+
+        async def get_order(order_id: str) -> Order:
+            if order_id == "a":
+                reading.set()
+                await resume.wait()
+                return replaced
+            return self._filled(b, "10", "11.97", OrderStatus.CANCELED)
+
+        state.broker.get_order.side_effect = get_order
+        cancel = asyncio.create_task(cancel_order(order_id="b", ctx=make_ctx(state)))
+        await reading.wait()
+        await _reconcile_test_session(state, [replaced, self._filled(b, "10", "11.97", partly)])
+        assert await self._fills(tracking_store, "b") == [(Decimal("3"), Decimal("11.90"))]
+        resume.set()
+
+        assert (await cancel).warning == (
+            "10 of 20 filled before the cancel landed — that fill stands."
+        )
+        assert await self._fills(tracking_store, "b") == [(Decimal("3"), Decimal("11.90"))]
+        assert await self._held(state) == Decimal("10")
+        assert await verify_session_ledger(tracking_store, "test-session") == []
+
     async def test_a_fill_landing_while_a_replace_waits_is_checked_once(
         self, tracking_store: TrackingStore
     ) -> None:

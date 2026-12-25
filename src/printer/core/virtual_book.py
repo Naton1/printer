@@ -898,7 +898,7 @@ class VirtualBook:
         totals. The new order opens at them without booking them, so its fills
         book only past them; ``original``'s own row books its fills. The answer
         can miss a fill landing with it, so the new order books nothing until
-        ``settle_replaced_order`` reopens it at ``original``'s final totals.
+        ``original`` is settled, which reopens it at ``original``'s final totals.
         """
         # Mark as replaced AND flag for fill verification in one update —
         # reconciliation will check if the broker partially filled this order
