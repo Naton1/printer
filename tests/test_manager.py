@@ -41,7 +41,7 @@ from printer.support.alerts import AlertEvent, AlertManager
 from printer.support.paths import PROJECT_ROOT
 from printer.support.proc_memory import MemorySample
 from printer.support.types import AgentHarnessType, AgentRole, MarketType, TradingMode
-from printer.support.utils import ZERO
+from printer.support.utils import ZERO, dec_str
 from printer.tracking.models import (
     AgentRunStatus,
     LifecycleEvent,
@@ -52,6 +52,8 @@ from printer.tracking.models import (
 )
 from printer.tracking.store import TrackingStore
 from printer.trading.models import (
+    TERMINAL_ORDER_STATUSES,
+    BrokerPosition,
     Order,
     OrderRequest,
     OrderSide,
@@ -2064,6 +2066,20 @@ P54, P55, P56, P53, P50 = (_occ("P", k) for k in (54, 55, 56, 53, 50))
 C50, C55, C60, C65, C70 = (_occ("C", k) for k in (50, 55, 60, 65, 70))
 
 
+def _book_positions(book: Mapping[str, str]) -> list[Position]:
+    return [
+        Position(
+            symbol=symbol,
+            qty=Decimal(qty),
+            side=OrderSide.BUY if Decimal(qty) > 0 else OrderSide.SELL,
+            avg_entry_price=Decimal("1"),
+            cost_basis=abs(Decimal(qty)),
+            realized_pnl=Decimal("0"),
+        )
+        for symbol, qty in book.items()
+    ]
+
+
 class TestLongsCoveringShorts:
     """A long option waits while its side (underlying, expiry, type) holds a short."""
 
@@ -2087,18 +2103,136 @@ class TestLongsCoveringShorts:
     def test_which_longs_wait(self, book: dict[str, str], waiting: set[str]) -> None:
         from printer.core.teardown import longs_covering_shorts
 
-        positions = [
-            Position(
-                symbol=symbol,
-                qty=Decimal(qty),
-                side=OrderSide.BUY if Decimal(qty) > 0 else OrderSide.SELL,
-                avg_entry_price=Decimal("1"),
-                cost_basis=abs(Decimal(qty)),
-                realized_pnl=Decimal("0"),
-            )
-            for symbol, qty in book.items()
+        assert longs_covering_shorts(_book_positions(book)) == waiting
+
+
+def _order_row(
+    order_id: str,
+    symbol: str,
+    side: str,
+    qty: str,
+    *,
+    filled: str = "0",
+    status: str = "accepted",
+    order_type: str = "market",
+    order_class: str = "simple",
+) -> OrderLog:
+    return OrderLog(
+        order_id=order_id,
+        symbol=symbol,
+        side=OrderSide(side),
+        qty=Decimal(qty),
+        filled_qty=Decimal(filled),
+        status=status,
+        order_type=order_type,
+        order_class=order_class,
+    )
+
+
+_LONG_TEN = {"AAPL": "10"}
+
+
+class TestWorkingCloses:
+    """A teardown leaves in place the market orders that already close a position whole."""
+
+    @pytest.mark.parametrize(
+        ("book", "orders", "kept"),
+        [
+            pytest.param(
+                _LONG_TEN, [_order_row("a", "AAPL", "sell", "10")], {"a"}, id="sell-the-long"
+            ),
+            pytest.param(
+                {"MSFT": "-5"}, [_order_row("a", "MSFT", "buy", "5")], {"a"}, id="buy-back"
+            ),
+            pytest.param(
+                _LONG_TEN,
+                [_order_row("a", "AAPL", "sell", "6"), _order_row("b", "AAPL", "sell", "4")],
+                {"a", "b"},
+                id="two-summing",
+            ),
+            pytest.param(
+                {"AAPL": "6"},
+                [_order_row("a", "AAPL", "sell", "10", filled="4", status="partially_filled")],
+                {"a"},
+                id="part-filled",
+            ),
+            pytest.param(
+                _LONG_TEN,
+                [_order_row("a", "AAPL", "sell", "10", order_type="limit")],
+                set(),
+                id="limit",
+            ),
+            pytest.param(
+                _LONG_TEN,
+                [_order_row("a", "AAPL", "sell", "10", order_type="stop")],
+                set(),
+                id="stop",
+            ),
+            pytest.param(_LONG_TEN, [_order_row("a", "AAPL", "sell", "4")], set(), id="part-of-it"),
+            pytest.param(
+                _LONG_TEN, [_order_row("a", "AAPL", "sell", "12")], set(), id="more-than-it"
+            ),
+            pytest.param(
+                _LONG_TEN, [_order_row("a", "AAPL", "buy", "10")], set(), id="opening-side"
+            ),
+            pytest.param(
+                _LONG_TEN,
+                [_order_row("a", "AAPL", "sell", "10", order_class="mleg")],
+                set(),
+                id="spread-leg",
+            ),
+            pytest.param({P55: "1"}, [_order_row("a", P55, "sell", "1")], set(), id="long-option"),
+            pytest.param(
+                {P55: "1", P54: "-1"},
+                [_order_row("a", P55, "sell", "1"), _order_row("b", P54, "buy", "1")],
+                {"b"},
+                id="long-option-beside-its-short",
+            ),
+            pytest.param(
+                _LONG_TEN,
+                [_order_row("a", "AAPL", "sell", "10", status="pending_cancel")],
+                set(),
+                id="pending-cancel",
+            ),
+            pytest.param(
+                _LONG_TEN,
+                [_order_row("a", "AAPL", "sell", "10", status="pending_replace")],
+                set(),
+                id="pending-replace",
+            ),
+            pytest.param(
+                _LONG_TEN,
+                [
+                    _order_row("a", "AAPL", "sell", "6"),
+                    _order_row("b", "AAPL", "sell", "4", status="pending_cancel"),
+                ],
+                set(),
+                id="one-of-two-canceling",
+            ),
+            pytest.param(_LONG_TEN, [_order_row("a", "MSFT", "sell", "10")], set(), id="not-held"),
+        ],
+    )
+    def test_which_orders_are_kept(
+        self, book: dict[str, str], orders: list[OrderLog], kept: set[str]
+    ) -> None:
+        from printer.core.teardown import working_closes
+
+        assert working_closes(orders, _book_positions(book)) == kept
+
+    def test_a_position_is_marked_while_an_order_works_to_close_it(self) -> None:
+        from printer.core.teardown import symbols_closing
+
+        rows = [
+            _order_row("sell", "AAPL", "sell", "4"),
+            _order_row("buy-back", "MSFT", "buy", "5", status="partially_filled", filled="1"),
+            _order_row("canceling", "NVDA", "sell", "10", status="pending_cancel"),
+            _order_row("replacing", "AMD", "sell", "10", status="pending_replace"),
+            _order_row("adds", "TSLA", "buy", "10", order_type="limit"),
+            _order_row("unheld", "IBM", "sell", "10"),
         ]
-        assert longs_covering_shorts(positions) == waiting
+        held = {"AAPL": "10", "MSFT": "-4", "NVDA": "10", "AMD": "10", "TSLA": "10"}
+        positions = {symbol: Decimal(qty) for symbol, qty in held.items()}
+        assert symbols_closing(rows, positions) == ["AAPL", "MSFT"]
 
 
 _WASH_TRADE = "potential wash trade detected. use complex orders"
@@ -2737,10 +2871,9 @@ class TestLiquidateCoveredShorts:
     async def test_liquidating_again_after_a_kept_long(
         self, settings: Settings, tracking_store: TrackingStore, filled: bool
     ) -> None:
-        """The re-run the refusal asks for. The buy-back's row is still open: if it
-        filled since, its cancel is refused as too late and the pass before the closes
-        books the fill, so the long goes at once; if not, it is cancelled and sent again,
-        and the long is kept again."""
+        """The re-run the refusal asks for. The buy-back's row is still open, and it is
+        left in place: if it filled since, the pass before the closes books the fill, so
+        the long goes at once; if not, nothing is sent and the long is kept again."""
         manager = _make_manager(settings, tracking_store)
         sid = await self._spread(tracking_store, {P55: "1", P54: "-1"})
         await tracking_store.record_session_order(
@@ -2753,10 +2886,6 @@ class TestLiquidateCoveredShorts:
             qty=Decimal("1"),
         )
         broker = cast(AsyncMock, manager._get_reconcile_brokers()[BrokerName.ALPACA])
-        broker.error_types = (AlpacaAPIError,)
-        broker.error_status_code = lambda e: e.status_code
-        if filled:
-            broker.cancel_order = AsyncMock(side_effect=AlpacaAPIError(422, "already filled"))
 
         result, events = await self._liquidate(
             manager,
@@ -2766,19 +2895,48 @@ class TestLiquidateCoveredShorts:
             filled=frozenset({P55}),
         )
 
-        broker.cancel_order.assert_awaited_once_with("buy-back", symbol=P54)
+        broker.cancel_order.assert_not_awaited()
         if filled:
             assert result == LiquidationResult(closed=1, cancel_failed=[], close_failed={})
             assert events == ["fast", {P55}, "full"]
         else:
             assert result == LiquidationResult(
-                closed=1,
+                closed=0,
                 cancel_failed=[],
                 close_failed={},
                 held=[P55],
                 left_open={P54: Decimal("-1")},
+                left_working=[P54],
             )
-            assert events == ["fast", {P54}, "fast", "full"]
+            assert events == ["fast", "fast", "full"]
+
+    async def test_a_working_buy_back_frees_the_long_once_it_fills(
+        self, settings: Settings, tracking_store: TrackingStore
+    ) -> None:
+        """Through the real reconcile passes: the first liquidation's buy-back works and
+        the long is kept; the repeat leaves the buy-back in place, and once a pass of its
+        wait books the fill the long goes."""
+        manager = _make_manager(settings, tracking_store)
+        long, short = _occ("P", 55, expiry="351221"), _occ("P", 54, expiry="351221")
+        sid = await self._spread(tracking_store, {long: "1", short: "-1"})
+        venue = _Venue(manager, {long: "1", short: "-1"})
+
+        with patch(self._SETTLE, 0.3):
+            first = await manager.liquidate_session(sid)
+        [buy_back] = venue.placed
+        # The repeat's pass before the closes still shows it working; the next books it,
+        # and the one after, the long's sale.
+        venue.fill(buy_back.id, after=2)
+        venue.fills_after = 1
+        with patch(self._SETTLE, 1.5):
+            again = await manager.liquidate_session(sid)
+
+        assert first is not None
+        assert (first.closed, first.held, first.left_working) == (1, [long], [short])
+        assert again == LiquidationResult(closed=1, cancel_failed=[], close_failed={})
+        assert [o.symbol for o in venue.placed] == [short, long]
+        assert venue.cancels == []
+        assert await tracking_store.virtual_book.get_positions(sid) == []
 
     async def test_the_real_passes_book_the_buy_back_before_the_long_goes(
         self, settings: Settings, tracking_store: TrackingStore
@@ -2790,7 +2948,7 @@ class TestLiquidateCoveredShorts:
         manager = _make_manager(settings, tracking_store)
         long, short = _occ("P", 55, expiry="351221"), _occ("P", 54, expiry="351221")
         sid = await self._spread(tracking_store, {long: "1", short: "-1"})
-        venue = _Alpaca(manager)
+        venue = _Venue(manager, {long: "1", short: "-1"}, fills_after=1)
         short_when_long_sent: list[Position | None] = []
         send = venue.adapter.close_position
 
@@ -2817,7 +2975,7 @@ class TestLiquidateCoveredShorts:
         manager = _make_manager(settings, tracking_store)
         long, short = _occ("P", 55, expiry="351221"), _occ("P", 54, expiry="351221")
         sid = await self._spread(tracking_store, {long: "1", short: "-1"})
-        venue = _Alpaca(manager, fills=False)
+        venue = _Venue(manager, {long: "1", short: "-1"})
 
         with patch(self._SETTLE, 5.0):
             task = asyncio.create_task(manager.liquidate_session(sid))
@@ -2842,7 +3000,12 @@ class TestLiquidateCoveredShorts:
         result, _ = await self._liquidate(manager, tracking_store, sid, delete=True)
 
         assert result == LiquidationResult(
-            closed=1, cancel_failed=[], close_failed={}, held=[P55], left_open={P54: Decimal("-1")}
+            closed=1,
+            cancel_failed=[],
+            close_failed={},
+            held=[P55],
+            left_open={P54: Decimal("-1")},
+            left_working=[P54],
         )
         assert result.open_symbols == [P54, P55]
         assert await tracking_store.get_session(sid) is not None
@@ -2872,44 +3035,231 @@ class _ListLag:
         return shown
 
 
-class _Alpaca:
-    """The stock broker behind a session: each close goes through the real adapter and
-    is accepted with nothing filled, and reads filled at $100 from a tenth of a second
-    later (as the broker's fills land), or stays accepted when *fills* is False. Its
-    order list lags (``_ListLag``)."""
+@dataclass
+class _VenueOrder:
+    order: Order
+    filled: Decimal = ZERO
+    ended: OrderStatus | None = None
+    canceling: bool = False
 
-    _FILL_DELAY = 0.1
+    @property
+    def status(self) -> OrderStatus:
+        qty = self.order.qty or ZERO
+        if self.filled >= qty:
+            return OrderStatus.FILLED
+        if self.ended is not None:
+            return self.ended
+        if self.canceling:
+            return OrderStatus.PENDING_CANCEL
+        return OrderStatus.PARTIALLY_FILLED if self.filled else OrderStatus.ACCEPTED
 
-    def __init__(self, manager: StrategyManager, *, fills: bool = True) -> None:
+    @property
+    def working(self) -> bool:
+        return self.status not in TERMINAL_ORDER_STATUSES
+
+
+class _Venue:
+    """The stock broker behind a session, its clock counted in reads of its order
+    list (one per reconcile pass). The account holds *shares*. Each close goes through
+    the real adapter and is accepted with nothing filled; it fills whole *fills_after*
+    list reads later, or only when told (``fill``). A cancel reads ``pending_cancel``
+    for *cancel_lag* list reads, then ``canceled``, unless a fill lands first, and a
+    cancel of an order already ended or canceling is refused (422). An order can end
+    on its own (``end``). A sell the account's shares can't cover, less those sold and
+    those working sells hold (pending cancels included), is refused (403). Its order
+    list lags (``_ListLag``), and the next *outages* reads of it fail."""
+
+    def __init__(
+        self,
+        manager: StrategyManager,
+        shares: Mapping[str, str],
+        *,
+        cancel_lag: int = 0,
+        fills_after: int | None = None,
+    ) -> None:
         self.broker = cast(AsyncMock, manager._get_reconcile_brokers()[BrokerName.ALPACA])
         self.adapter = AlpacaBroker(make_settings())
         self.adapter._client = AsyncMock(**{"submit_order.side_effect": self._submit})  # type: ignore[assignment]
+        self.shares = {symbol: Decimal(qty) for symbol, qty in shares.items()}
+        self.cancel_lag, self.fills_after = cancel_lag, fills_after
         self.placed: list[Order] = []
-        self._sent_at: dict[str, float] = {}
-        self._fills, self._lag = fills, _ListLag()
+        self.cancels: list[str] = []
+        self.reads = self.outages = 0
+        self._orders: dict[str, _VenueOrder] = {}
+        self._due: list[tuple[int, Callable[[], None]]] = []
+        self._lag = _ListLag()
         self.broker.close_position = AsyncMock(side_effect=self.adapter.close_position)
+        self.broker.cancel_order = AsyncMock(side_effect=self._cancel)
         self.broker.get_order = AsyncMock(side_effect=self._read)
-        self.broker.get_orders_since = AsyncMock(side_effect=self._orders)
+        self.broker.get_orders_since = AsyncMock(side_effect=self._list)
+        self.broker.get_positions = AsyncMock(side_effect=self._positions)
+        self.broker.error_types = (AlpacaAPIError,)
+        self.broker.error_status_code = lambda e: e.status_code
+
+    async def seed(
+        self,
+        store: TrackingStore,
+        sid: str,
+        symbol: str,
+        side: OrderSide,
+        qty: str,
+        *,
+        status: str = "accepted",
+    ) -> str:
+        """A market order of session *sid* working at the venue and in its book,
+        recorded *status*; its id."""
+        order_id = f"agent-{len(self._orders)}"
+        await store.record_session_order(
+            order_id=order_id,
+            client_order_id=f"ptr-{sid[:8]}-{order_id}",
+            session_id=sid,
+            strategy_name="test-strategy",
+            symbol=symbol,
+            side=side.value,
+            qty=Decimal(qty),
+            order_type=OrderType.MARKET.value,
+            time_in_force=TimeInForce.DAY.value,
+            status=status,
+        )
+        order = Order(
+            id=order_id,
+            client_order_id=f"ptr-{sid[:8]}-{order_id}",
+            symbol=symbol,
+            qty=Decimal(qty),
+            filled_qty=ZERO,
+            side=side,
+            order_type=OrderType.MARKET,
+            time_in_force=TimeInForce.DAY,
+            status=OrderStatus.ACCEPTED,
+        )
+        self.placed.append(order)
+        self._orders[order_id] = _VenueOrder(order)
+        if status == OrderStatus.PENDING_CANCEL:
+            self.request_cancel(order_id)
+        return order_id
+
+    def fill(self, order_id: str, qty: str | None = None, *, after: int = 0) -> None:
+        """Fill *qty* of the order (all of it by default) *after* list reads."""
+
+        def land() -> None:
+            o = self._orders[order_id]
+            if o.ended is None:
+                o.filled = o.filled + Decimal(qty) if qty else o.order.qty or ZERO
+
+        self._at(after, land)
+
+    def end(self, order_id: str, status: OrderStatus, *, after: int = 0) -> None:
+        """End the order unfilled at the venue (cancelled on the broker's site, expired,
+        rejected) *after* list reads."""
+
+        def land() -> None:
+            o = self._orders[order_id]
+            if o.working:
+                o.ended, o.canceling = status, False
+
+        self._at(after, land)
+
+    def request_cancel(self, order_id: str) -> None:
+        """Ask the venue to cancel the order, as the broker's site does."""
+        self._settle()
+        o = self._orders[order_id]
+        if not o.working or o.canceling:
+            raise AlpacaAPIError(422, '{"code":42210000,"message":"order is not cancelable"}')
+        o.canceling = True
+        self.end(order_id, OrderStatus.CANCELED, after=self.cancel_lag)
+
+    def working(self) -> list[str]:
+        """The ids of the orders still working at the venue."""
+        self._settle()
+        return [i for i, o in self._orders.items() if o.working]
+
+    def _at(self, after: int, land: Callable[[], None]) -> None:
+        self._due.append((self.reads + after, land))
+        self._settle()
+
+    def _settle(self) -> None:
+        due = [land for at, land in self._due if at <= self.reads]
+        self._due = [(at, land) for at, land in self._due if at > self.reads]
+        for land in due:
+            land()
 
     def _submit(self, request: OrderRequest) -> Order:
-        self.placed.append(alpaca_receipt(request))
-        self._sent_at[self.placed[-1].id] = time.monotonic()
-        return self.placed[-1]
+        self._settle()
+        if request.side is OrderSide.SELL:
+            held = sum(
+                (
+                    o.order.qty - o.filled
+                    for o in self._orders.values()
+                    if o.working
+                    and o.order.symbol == request.symbol
+                    and o.order.side is OrderSide.SELL
+                    and o.order.qty is not None
+                ),
+                ZERO,
+            )
+            available = self.holding(request.symbol) - held
+            if request.qty is not None and request.qty > available:
+                raise AlpacaAPIError(
+                    403,
+                    f'{{"code":40310000,"held_for_orders":"{dec_str(held)}","message":'
+                    f'"insufficient qty available for order (requested: {dec_str(request.qty)}, '
+                    f'available: {dec_str(max(available, ZERO))})"}}',
+                )
+        receipt = alpaca_receipt(request)
+        self.placed.append(receipt)
+        self._orders[receipt.id] = _VenueOrder(receipt)
+        if self.fills_after is not None:
+            self.fill(receipt.id, after=self.fills_after)
+        return receipt
+
+    async def _cancel(self, order_id: str, *, symbol: str) -> None:
+        self.cancels.append(order_id)
+        self.request_cancel(order_id)
+
+    def holding(self, symbol: str) -> Decimal:
+        """The account's quantity of *symbol* now."""
+        net = self.shares.get(symbol, ZERO)
+        for o in self._orders.values():
+            if o.order.symbol == symbol:
+                net += o.filled if o.order.side is OrderSide.BUY else -o.filled
+        return net
 
     def _read(self, order_id: str) -> Order:
-        [order] = [o for o in self.placed if o.id == order_id]
-        if not self._fills or time.monotonic() - self._sent_at[order_id] < self._FILL_DELAY:
-            return order.model_copy(update={"status": OrderStatus.ACCEPTED})
-        return order.model_copy(
+        self._settle()
+        o = self._orders[order_id]
+        return o.order.model_copy(
             update={
-                "status": OrderStatus.FILLED,
-                "filled_qty": order.qty,
-                "filled_avg_price": Decimal("100"),
+                "status": o.status,
+                "filled_qty": o.filled,
+                "filled_avg_price": Decimal("100") if o.filled else None,
             }
         )
 
-    def _orders(self, *_a: object, **_kw: object) -> list[Order]:
-        return [self._read(i) for i in self._lag.read([o.id for o in self.placed])]
+    def _list(self, *_a: object, **_kw: object) -> list[Order]:
+        if self.outages:
+            self.outages -= 1
+            raise AlpacaAPIError(503, "service unavailable")
+        self.reads += 1
+        self._settle()
+        return [self._read(i) for i in self._lag.read(list(self._orders))]
+
+    def _positions(self) -> list[BrokerPosition]:
+        self._settle()
+        held = {symbol: self.holding(symbol) for symbol in self.shares}
+        return [
+            BrokerPosition(
+                symbol=symbol,
+                qty=qty,
+                side=OrderSide.BUY if qty > 0 else OrderSide.SELL,
+                market_value=qty * 100,
+                cost_basis=qty * 100,
+                unrealized_pnl=ZERO,
+                current_price=Decimal("100"),
+                avg_entry_price=Decimal("100"),
+            )
+            for symbol, qty in held.items()
+            if qty
+        ]
 
 
 class _Kalshi:
@@ -3160,7 +3510,7 @@ class TestLiquidationRecordsItsCloses:
         manager = _make_manager(settings, tracking_store)
         sid = await seed_stopped_session(tracking_store, market=MarketType.STOCKS)
         await seed_bought(tracking_store, sid, "AAPL", "10", "100")
-        venue = _Alpaca(manager)
+        venue = _Venue(manager, {"AAPL": "10"}, fills_after=1)
 
         with patch(self._SETTLE, 3.0), structlog.testing.capture_logs() as logs:
             run = manager.delete_session if delete else manager.liquidate_session
@@ -3185,14 +3535,18 @@ class TestLiquidationRecordsItsCloses:
         manager = _make_manager(settings, tracking_store)
         sid = await seed_stopped_session(tracking_store, market=MarketType.STOCKS)
         await seed_bought(tracking_store, sid, "AAPL", "10", "100")
-        _Alpaca(manager, fills=False)
+        _Venue(manager, {"AAPL": "10"})
         started = time.monotonic()
 
         with patch(self._SETTLE, 1.5):
             result = await asyncio.wait_for(manager.liquidate_session(sid), timeout=10)
 
         assert result == LiquidationResult(
-            closed=1, cancel_failed=[], close_failed={}, left_open={"AAPL": Decimal("10")}
+            closed=1,
+            cancel_failed=[],
+            close_failed={},
+            left_open={"AAPL": Decimal("10")},
+            left_working=["AAPL"],
         )
         assert 1.5 <= time.monotonic() - started < 5
         [row] = await tracking_store.get_session_orders(sid, open_only=True)
@@ -3207,7 +3561,7 @@ class TestLiquidationRecordsItsCloses:
         sid = await seed_stopped_session(tracking_store, market=MarketType.STOCKS)
         await seed_bought(tracking_store, sid, "MSFT", "5", "100")
         await seed_bought(tracking_store, sid, "AAPL", "10", "100")
-        _Alpaca(manager, fills=False)
+        _Venue(manager, {"AAPL": "10", "MSFT": "5"})
 
         with patch(self._SETTLE, 0.3):
             result = await manager.liquidate_session(sid)
@@ -3217,6 +3571,378 @@ class TestLiquidationRecordsItsCloses:
             ("AAPL", Decimal("10")),
             ("MSFT", Decimal("5")),
         ]
+
+
+_HELD_FOR_ORDERS = "insufficient qty available for order (requested: 10, available: 0)"
+_TEN = {"AAPL": Decimal("10")}
+
+
+class TestAWorkingCloseIsLeftInPlace:
+    """A liquidation or a delete leaves in place a market order the broker shows working
+    that already closes a position whole, such as an earlier liquidation's close, and
+    sends a close for every position nothing is closing (``_Venue``)."""
+
+    _SETTLE = "printer.core.manager._SETTLE_SECONDS"
+
+    async def _stocks(self, store: TrackingStore) -> str:
+        """A stopped session holding AAPL 10."""
+        sid = await seed_stopped_session(store, market=MarketType.STOCKS)
+        await seed_bought(store, sid, "AAPL", "10", "100")
+        return sid
+
+    async def _pass(self, manager: StrategyManager, sid: str) -> None:
+        """A background fast pass over *sid*."""
+        await run_reconciliation(
+            manager._store,
+            manager._settings,
+            structlog.get_logger(),
+            brokers=manager._get_reconcile_brokers(),
+            session_ids={sid},
+            full=False,
+        )
+
+    async def test_after_hours_a_repeat_and_a_delete_send_nothing(
+        self, settings: Settings, tracking_store: TrackingStore
+    ) -> None:
+        """The first close waits for the open: the repeat and the delete leave it, and
+        the delete refuses."""
+        manager = _make_manager(settings, tracking_store)
+        sid = await self._stocks(tracking_store)
+        venue = _Venue(manager, {"AAPL": "10"})
+
+        with patch(self._SETTLE, 0.3):
+            first = await manager.liquidate_session(sid)
+            again = await manager.liquidate_session(sid)
+            deleted = await manager.delete_session(sid)
+
+        assert first == LiquidationResult(
+            closed=1, cancel_failed=[], close_failed={}, left_open=_TEN, left_working=["AAPL"]
+        )
+        assert (
+            again
+            == deleted
+            == LiquidationResult(
+                closed=0, cancel_failed=[], close_failed={}, left_open=_TEN, left_working=["AAPL"]
+            )
+        )
+        assert (len(venue.placed), venue.cancels) == (1, [])
+        assert venue.working() == [venue.placed[0].id]
+        assert await tracking_store.get_session(sid) is not None
+
+    async def test_a_close_ended_at_the_broker_unread_is_sent_again(
+        self, settings: Settings, tracking_store: TrackingStore
+    ) -> None:
+        """The first close was cancelled on the broker's site and its row not yet read:
+        the pass before the closes reads it ended, so a new close goes out."""
+        manager = _make_manager(settings, tracking_store)
+        sid = await self._stocks(tracking_store)
+        venue = _Venue(manager, {"AAPL": "10"})
+
+        with patch(self._SETTLE, 0.3):
+            await manager.liquidate_session(sid)
+            [first] = venue.placed
+            venue.end(first.id, OrderStatus.CANCELED)
+            result = await manager.liquidate_session(sid)
+
+        assert result == LiquidationResult(
+            closed=1, cancel_failed=[], close_failed={}, left_open=_TEN, left_working=["AAPL"]
+        )
+        assert venue.cancels == []
+        assert venue.working() == [venue.placed[1].id]
+
+    @pytest.mark.parametrize("case", ["cancelled-on-site", "agent-cancelled", "retry"])
+    async def test_a_close_with_its_cancel_pending_is_not_kept(
+        self, settings: Settings, tracking_store: TrackingStore, case: str
+    ) -> None:
+        """A whole close whose cancel is pending is about to end: it isn't kept, and the
+        close sent instead is refused while the pending cancel holds the shares. The
+        operator cancelled the first close on the broker's site, its row not yet read;
+        the agent cancelled its own market exit; or the retry follows a run that
+        cancelled the first close."""
+        manager = _make_manager(settings, tracking_store)
+        sid = await self._stocks(tracking_store)
+        venue = _Venue(manager, {"AAPL": "10"}, cancel_lag=3)
+
+        with patch(self._SETTLE, 0.3):
+            if case == "agent-cancelled":
+                await venue.seed(
+                    tracking_store, sid, "AAPL", OrderSide.SELL, "10", status="pending_cancel"
+                )
+            else:
+                await manager.liquidate_session(sid)
+                venue.request_cancel(venue.placed[0].id)
+                if case == "retry":
+                    await self._pass(manager, sid)
+            result = await manager.liquidate_session(sid)
+
+        assert result == LiquidationResult(
+            closed=0, cancel_failed=[], close_failed={"AAPL": _HELD_FOR_ORDERS}
+        )
+        assert len(venue.placed) == 1
+        assert venue.working() == []
+
+    async def test_a_symbol_another_session_holds_is_sold_once(
+        self, settings: Settings, tracking_store: TrackingStore
+    ) -> None:
+        """Another session holds the symbol too, so a second close would pass the
+        broker's check, and the first close fills during the repeat's wait: one close is
+        placed, and the book ends flat."""
+        manager = _make_manager(settings, tracking_store)
+        sid = await self._stocks(tracking_store)
+        other = await seed_stopped_session(tracking_store, market=MarketType.STOCKS)
+        await seed_position(tracking_store, other, "AAPL", "10", "100", "0")
+        venue = _Venue(manager, {"AAPL": "20"}, cancel_lag=3)
+
+        with patch(self._SETTLE, 0.3):
+            await manager.liquidate_session(sid)
+            [close] = venue.placed
+            # The repeat's pass before the closes still shows it working; the next fills it.
+            venue.fill(close.id, after=2)
+            venue.fills_after = 1
+            result = await manager.liquidate_session(sid)
+
+        assert result == LiquidationResult(closed=0, cancel_failed=[], close_failed={})
+        assert len(venue.placed) == 1
+        assert await tracking_store.virtual_book.get_positions(sid) == []
+        [held] = await tracking_store.virtual_book.get_positions(other)
+        assert held.qty == Decimal("10")
+
+    @pytest.mark.parametrize("booked", [False, True], ids=["unbooked", "booked"])
+    async def test_a_part_filled_close_is_left_working(
+        self, settings: Settings, tracking_store: TrackingStore, booked: bool
+    ) -> None:
+        """The first close filled 4 of 10 and works on: it closes what is left, whether
+        or not a pass has booked the 4."""
+        manager = _make_manager(settings, tracking_store)
+        sid = await self._stocks(tracking_store)
+        venue = _Venue(manager, {"AAPL": "10"})
+
+        with patch(self._SETTLE, 0.3):
+            await manager.liquidate_session(sid)
+            venue.fill(venue.placed[0].id, "4")
+            if booked:
+                await self._pass(manager, sid)
+            result = await manager.liquidate_session(sid)
+
+        assert result == LiquidationResult(
+            closed=0,
+            cancel_failed=[],
+            close_failed={},
+            left_open={"AAPL": Decimal("6")},
+            left_working=["AAPL"],
+        )
+        assert (len(venue.placed), venue.cancels) == (1, [])
+
+    @pytest.mark.parametrize(("qty", "closed"), [("10", 0), ("4", 1)], ids=["whole", "part"])
+    async def test_an_agents_queued_market_exit(
+        self, settings: Settings, tracking_store: TrackingStore, qty: str, closed: int
+    ) -> None:
+        """A first liquidation over the agent's queued market sale: one for the whole
+        position already closes it and is left alone; one for part of it is cancelled,
+        and a whole close goes out."""
+        manager = _make_manager(settings, tracking_store)
+        sid = await self._stocks(tracking_store)
+        venue = _Venue(manager, {"AAPL": "10"})
+        agent_exit = await venue.seed(tracking_store, sid, "AAPL", OrderSide.SELL, qty)
+
+        with patch(self._SETTLE, 0.3):
+            result = await manager.liquidate_session(sid)
+
+        assert result == LiquidationResult(
+            closed=closed, cancel_failed=[], close_failed={}, left_open=_TEN, left_working=["AAPL"]
+        )
+        assert venue.cancels == ([agent_exit] if closed else [])
+        assert [o.qty for o in venue.placed[1:]] == [Decimal("10")] * closed
+
+    async def test_a_failed_pass_keeps_nothing(
+        self, settings: Settings, tracking_store: TrackingStore
+    ) -> None:
+        """The first close ended at the broker unread, and the pass before the closes
+        fails, so nothing shows whether it still works: it is cancelled with the rest,
+        and a close goes out."""
+        manager = _make_manager(settings, tracking_store)
+        sid = await self._stocks(tracking_store)
+        venue = _Venue(manager, {"AAPL": "10"})
+
+        with patch(self._SETTLE, 0.3):
+            await manager.liquidate_session(sid)
+            [first] = venue.placed
+            venue.end(first.id, OrderStatus.CANCELED)
+            venue.outages = 1
+            result = await manager.liquidate_session(sid)
+
+        assert result == LiquidationResult(
+            closed=1, cancel_failed=[], close_failed={}, left_open=_TEN, left_working=["AAPL"]
+        )
+        assert venue.cancels == [first.id]
+        assert venue.working() == [venue.placed[1].id]
+
+    async def test_a_kept_close_that_ends_in_the_wait_is_not_marked_working(
+        self, settings: Settings, tracking_store: TrackingStore
+    ) -> None:
+        """The first close is kept at the pass before the closes and expires during the
+        repeat's wait: the repeat sends nothing and names the position held with no close
+        working, and the next liquidation sends one."""
+        manager = _make_manager(settings, tracking_store)
+        sid = await self._stocks(tracking_store)
+        venue = _Venue(manager, {"AAPL": "10"})
+
+        with patch(self._SETTLE, 0.3):
+            await manager.liquidate_session(sid)
+            [first] = venue.placed
+            # The repeat's pass before the closes still shows it working; the next, ended.
+            venue.end(first.id, OrderStatus.EXPIRED, after=2)
+            again = await manager.liquidate_session(sid)
+            assert venue.working() == []
+            then = await manager.liquidate_session(sid)
+
+        assert again == LiquidationResult(
+            closed=0, cancel_failed=[], close_failed={}, left_open=_TEN
+        )
+        assert then == LiquidationResult(
+            closed=1, cancel_failed=[], close_failed={}, left_open=_TEN, left_working=["AAPL"]
+        )
+        assert venue.working() == [venue.placed[1].id]
+
+    # The pass before the closes can change what a kept close closes: what it shows no
+    # longer closing a position whole is cancelled, and the position gets a close.
+
+    async def test_a_long_options_sale_is_cancelled_before_a_short_can_appear(
+        self, settings: Settings, tracking_store: TrackingStore
+    ) -> None:
+        """The agent's market sale of a long put works beside its sale to open a put on
+        the long's side, and the opening sale fills before its cancel lands: the pass
+        books a short the long covers. The long's sale was cancelled with the rest,
+        before the pass, and the long waits for the short's buy-back."""
+        manager = _make_manager(settings, tracking_store)
+        long, short = _occ("P", 55, expiry="351221"), _occ("P", 54, expiry="351221")
+        sid = await seed_stopped_session(
+            tracking_store, positions={long: "1"}, market=MarketType.OPTIONS
+        )
+        venue = _Venue(manager, {long: "1"}, cancel_lag=2)
+        sale = await venue.seed(tracking_store, sid, long, OrderSide.SELL, "1")
+        opening = await venue.seed(tracking_store, sid, short, OrderSide.SELL, "1")
+        venue.fill(opening, after=1)
+        # The long's sale fills unless its cancel lands first.
+        venue.fill(sale, after=3)
+
+        with patch(self._SETTLE, 0.3):
+            result = await manager.liquidate_session(sid)
+
+        assert result == LiquidationResult(
+            closed=1,
+            cancel_failed=[],
+            close_failed={},
+            held=[long],
+            left_open={short: Decimal("-1")},
+            left_working=[short],
+        )
+        assert sorted(venue.cancels) == sorted([sale, opening])
+        book = {p.symbol: p.qty for p in await tracking_store.virtual_book.get_positions(sid)}
+        assert book == {long: Decimal("1"), short: Decimal("-1")}
+
+    async def test_closes_that_no_longer_add_up_are_replaced_by_a_whole_close(
+        self, settings: Settings, tracking_store: TrackingStore
+    ) -> None:
+        """Two market sales, of 6 and 4, close the position together; the 4 was
+        cancelled on the broker's site and its row not yet read. The 6 alone no longer
+        closes it, so it is cancelled and a whole close goes out."""
+        manager = _make_manager(settings, tracking_store)
+        sid = await self._stocks(tracking_store)
+        venue = _Venue(manager, {"AAPL": "10"})
+        six = await venue.seed(tracking_store, sid, "AAPL", OrderSide.SELL, "6")
+        four = await venue.seed(tracking_store, sid, "AAPL", OrderSide.SELL, "4")
+        venue.end(four, OrderStatus.CANCELED)
+
+        with patch(self._SETTLE, 0.3):
+            result = await manager.liquidate_session(sid)
+
+        assert result == LiquidationResult(
+            closed=1, cancel_failed=[], close_failed={}, left_open=_TEN, left_working=["AAPL"]
+        )
+        assert venue.cancels == [six]
+        assert [o.qty for o in venue.placed if o.id in venue.working()] == [Decimal("10")]
+
+    async def test_a_kept_close_whose_position_grows_in_the_pass_is_replaced(
+        self, settings: Settings, tracking_store: TrackingStore
+    ) -> None:
+        """The agent's market sale closes AAPL 10, and its market buy of 5 filled before
+        its cancel arrived: the pass books 15, so the sale is cancelled and a close for
+        15 goes out."""
+        manager = _make_manager(settings, tracking_store)
+        sid = await self._stocks(tracking_store)
+        venue = _Venue(manager, {"AAPL": "10"})
+        sale = await venue.seed(tracking_store, sid, "AAPL", OrderSide.SELL, "10")
+        buy = await venue.seed(tracking_store, sid, "AAPL", OrderSide.BUY, "5")
+        venue.fill(buy)
+
+        with patch(self._SETTLE, 0.3):
+            result = await manager.liquidate_session(sid)
+
+        assert result == LiquidationResult(
+            closed=1,
+            cancel_failed=[],
+            close_failed={},
+            left_open={"AAPL": Decimal("15")},
+            left_working=["AAPL"],
+        )
+        assert venue.cancels == [buy, sale]
+        assert [o.qty for o in venue.placed if o.id in venue.working()] == [Decimal("15")]
+
+    async def test_a_dropped_close_whose_cancel_fails_closes_nothing(
+        self, settings: Settings, tracking_store: TrackingStore
+    ) -> None:
+        manager = _make_manager(settings, tracking_store)
+        sid = await self._stocks(tracking_store)
+        venue = _Venue(manager, {"AAPL": "10"})
+        six = await venue.seed(tracking_store, sid, "AAPL", OrderSide.SELL, "6")
+        venue.end(
+            await venue.seed(tracking_store, sid, "AAPL", OrderSide.SELL, "4"), OrderStatus.CANCELED
+        )
+        venue.broker.cancel_order = AsyncMock(side_effect=AlpacaAPIError(500, "internal error"))
+
+        result = await manager.liquidate_session(sid)
+
+        assert result == LiquidationResult(closed=0, cancel_failed=["AAPL"], close_failed={})
+        venue.broker.cancel_order.assert_awaited_once_with(six, symbol="AAPL")
+        assert len(venue.placed) == 2
+
+    @pytest.mark.parametrize(
+        ("qty", "account", "side"),
+        [("10", "20", OrderSide.SELL), ("-10", "-10", OrderSide.BUY)],
+        ids=["long-another-session-holds", "short"],
+    )
+    async def test_a_dropped_close_that_fills_before_its_cancel_ends_is_booked_first(
+        self,
+        settings: Settings,
+        tracking_store: TrackingStore,
+        qty: str,
+        account: str,
+        side: OrderSide,
+    ) -> None:
+        """Two market closes, of 6 and 4; the 4 was cancelled on the broker's site,
+        unread, so the 6 is cancelled too. The broker takes a read of its order list to
+        end a cancel, and the 6 fills first: a pass books it before the whole close is
+        sized, so the position is closed once. The broker's quantity check wouldn't stop
+        a second close: another session holds the long's shares too, and a buy isn't
+        checked."""
+        manager = _make_manager(settings, tracking_store)
+        sid = await seed_stopped_session(tracking_store, market=MarketType.STOCKS)
+        await seed_position(tracking_store, sid, "AAPL", qty, "100", "0")
+        if side is OrderSide.SELL:
+            other = await seed_stopped_session(tracking_store, market=MarketType.STOCKS)
+            await seed_position(tracking_store, other, "AAPL", "10", "100", "0")
+        venue = _Venue(manager, {"AAPL": account}, cancel_lag=1, fills_after=1)
+        six = await venue.seed(tracking_store, sid, "AAPL", side, "6")
+        venue.end(await venue.seed(tracking_store, sid, "AAPL", side, "4"), OrderStatus.CANCELED)
+        venue.fill(six, after=2)
+
+        with patch(self._SETTLE, 0.3):
+            result = await manager.liquidate_session(sid)
+
+        assert result == LiquidationResult(closed=1, cancel_failed=[], close_failed={})
+        assert await tracking_store.virtual_book.get_positions(sid) == []
+        assert venue.holding("AAPL") == Decimal(account) - Decimal(qty)
 
 
 class TestListActive:

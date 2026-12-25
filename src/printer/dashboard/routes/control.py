@@ -210,6 +210,6 @@ async def liquidate_session(
     session_id: str,
     manager: Annotated[StrategyManager, Depends(get_manager)],
 ) -> HTMLResponse:
-    """Cancel a stopped session's open orders and close its positions, keeping the session."""
+    """Close a stopped session's positions and cancel its other orders, keeping the session."""
     result = await commands.liquidate_session(manager, session_id)
     return _toast(commands.liquidated_label(result), positive=not result.left_open)

@@ -561,7 +561,7 @@ async def delete_session(
 ) -> dict[str, bool]:
     """Delete a stopped session and all its data.
 
-    Cancels open orders and closes open positions first — deleting wipes the
+    Closes open positions and cancels other open orders first — deleting wipes the
     session's ledger, so a live broker position must not survive it. Returns 409,
     deleting nothing, if an order couldn't be cancelled, a position is still held
     after the closes, or a liquidation is already running.
@@ -575,19 +575,23 @@ async def liquidate_session(
     session_id: str,
     manager: Annotated[StrategyManager, Depends(get_manager)],
 ) -> dict[str, Any]:
-    """Cancel a stopped session's open orders and send an order to close each position,
-    keeping the session stopped and resumable. A long option covering a short is sold
-    only once the book shows the short bought back. Returns the number of positions a
-    closing order went out for, ``left_open``: each position still held when it
-    answers, with its quantity, and ``label``, the answer in words. 409 if an order
-    couldn't be cancelled, a close failed and left its position held, a long option
-    was kept because the short it covers is still held, or a liquidation is already
-    running.
+    """Close each position of a stopped session and cancel its other open orders, leaving
+    a market close already working in place; the session stays stopped and resumable.
+    A long option covering a short is sold only once the book shows the short bought
+    back. Returns the number of positions a closing order went out for, ``left_open``:
+    each position still held when it answers, with its quantity, ``left_working``:
+    those of them with a close still working, and ``label``, the answer in words. 409
+    if an order couldn't be cancelled, a close failed and left its position held, a
+    long option was kept because the short it covers is still held, or a liquidation
+    is already running.
     """
     result = await commands.liquidate_session(manager, session_id)
-    left_open = {symbol: dec_str(qty) for symbol, qty in result.left_open.items()}
-    label = commands.liquidated_label(result)
-    return {"closed": result.closed, "left_open": left_open, "label": label}
+    return {
+        "closed": result.closed,
+        "left_open": {symbol: dec_str(qty) for symbol, qty in result.left_open.items()},
+        "left_working": result.left_working,
+        "label": commands.liquidated_label(result),
+    }
 
 
 # ── Tool testing endpoints ────────────────────────────────────────────────

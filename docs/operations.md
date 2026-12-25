@@ -264,7 +264,7 @@ If you're using anything short of a frontier model, run it on paper (`TRADING_MO
 
 The commands to stop every session and liquidate, and what to do if Printer doesn't answer, are in the README's [Stopping in a hurry](../README.md#stopping-in-a-hurry).
 
-Orders to close positions may not fill right away. Alpaca closes are market orders, so outside regular hours a stock or option close waits for the market to open. Kalshi closes are immediate-or-cancel at the extreme price, so you may get a partial fill in a thin market.
+Orders to close positions may not fill right away. Alpaca closes are market orders. Outside regular hours, a stock close waits for the market to open, but Alpaca rejects an option close. You still hold the option position, so run `liquidate` again once the market is open. Kalshi closes are immediate-or-cancel at the extreme price, so you may get a partial fill in a thin market.
 
 Stopping a session without liquidating leaves its resting orders and open positions at the broker. A resting order can still fill.
 

@@ -623,7 +623,8 @@ def liquidate(
         typer.Option("--yes", "-y", help="Skip the confirmation prompt"),
     ] = False,
 ) -> None:
-    """Cancel a stopped session's open orders and send an order to close each position.
+    """Close each position of a stopped session, leaving a market close already working
+    in place, and cancel its other open orders.
 
     Not every close fills at once: outside regular hours, stock closes wait for the open
     and option closes are refused; a Kalshi close fills what it can at once and leaves

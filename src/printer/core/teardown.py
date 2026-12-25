@@ -1,9 +1,10 @@
 """Operator-initiated position teardown shared by session delete and liquidate.
 
-Both flows cancel a session's open orders and close its positions via the
+Both flows close a session's positions and cancel its other orders via the
 symbol-routed broker (risk checks bypassed — this is operator action, not an
-agent trade), but a long option beside a short of its side is sold only once the
-book shows that short bought back (``longs_covering_shorts``).
+agent trade), but a working close is left in place (``working_closes``), and a long
+option beside a short of its side is sold only once the book shows that short bought
+back (``longs_covering_shorts``).
 
 Each close is recorded in the virtual book from the broker's receipt, with any
 fill it came back with, as an agent's order is. Its session-prefixed
@@ -26,9 +27,18 @@ from printer.brokers import BrokerName, broker_for_market, classify_symbol
 from printer.core.order_recording import record_vbook_order_and_fill
 from printer.support.retry import ORDER_GONE_STATUSES, BrokerAPIError
 from printer.support.utils import ZERO, gather_bounded, is_options_symbol
-from printer.trading.models import FINAL_ORDER_STATUSES, option_side_legs
+from printer.trading.models import (
+    FINAL_ORDER_STATUSES,
+    OrderClass,
+    OrderSide,
+    OrderStatus,
+    OrderType,
+    option_side_legs,
+)
 
 if TYPE_CHECKING:
+    from decimal import Decimal
+
     from printer.brokers.base import Broker
     from printer.core.virtual_book import VirtualBook
     from printer.support.alerts import AlertManager
@@ -105,6 +115,54 @@ def longs_covering_shorts(positions: Iterable[Position]) -> set[str]:
         and is_options_symbol(symbol)
         and any(q < ZERO for q in option_side_legs(symbol, held).values())
     }
+
+
+# An order the broker is cancelling or replacing is about to stop working.
+_LEAVING = frozenset({OrderStatus.PENDING_CANCEL, OrderStatus.PENDING_REPLACE})
+
+
+def _closing_side(qty: Decimal) -> OrderSide:
+    return OrderSide.SELL if qty > ZERO else OrderSide.BUY
+
+
+def working_closes(orders: Iterable[OrderLog], positions: Iterable[Position]) -> set[str]:
+    """The ids of *orders* that already close a position of *positions* whole: simple
+    market orders on its closing side, none with a cancel or replace pending, whose
+    unfilled quantity adds up to exactly the position. A long option's sale is never
+    among them: a short of its side may be booked before it fills."""
+    held = {p.symbol: p.qty for p in positions}
+    closes: dict[str, list[OrderLog]] = {}
+    for order in orders:
+        qty = held.get(order.symbol)
+        if (
+            qty
+            and not (qty > ZERO and is_options_symbol(order.symbol))
+            and order.status not in _LEAVING
+            and order.order_type == OrderType.MARKET
+            and order.order_class == OrderClass.SIMPLE
+            and order.side == _closing_side(qty)
+        ):
+            closes.setdefault(order.symbol, []).append(order)
+    return {
+        order.order_id
+        for symbol, group in closes.items()
+        if sum(o.unfilled_qty for o in group) == abs(held[symbol])
+        for order in group
+    }
+
+
+def symbols_closing(orders: Iterable[OrderLog], positions: Mapping[str, Decimal]) -> list[str]:
+    """The symbols of *positions*, sorted, with an order of *orders* on the closing side
+    and no cancel or replace pending."""
+    return sorted(
+        {
+            o.symbol
+            for o in orders
+            if o.symbol in positions
+            and o.status not in _LEAVING
+            and o.side == _closing_side(positions[o.symbol])
+        }
+    )
 
 
 async def close_session_positions(

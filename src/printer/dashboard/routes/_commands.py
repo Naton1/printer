@@ -4,7 +4,7 @@ Each runs one action and returns its result, or raises ``HTTPException`` with
 the status and the message the operator sees.
 """
 
-from collections.abc import Mapping
+from collections.abc import Awaitable
 from datetime import UTC
 from decimal import Decimal
 
@@ -133,16 +133,13 @@ def _feedback_reply(item: AgentFeedback, reply: str) -> str:
 
 
 async def delete_session(manager: StrategyManager, session_id: str) -> LiquidationResult:
-    """Cancel a stopped session's orders and close its positions, then delete it and
-    its data. Fails if either can't be completed: deleting would wipe the ledger for a
-    position the broker still holds."""
-    try:
-        result = _torn_down(await manager.delete_session(session_id))
-    except LiquidationInProgressError as exc:
-        raise HTTPException(409, detail=str(exc)) from None
+    """Close a stopped session's positions and cancel its other orders, then delete it
+    and its data. Fails if either can't be completed: deleting would wipe the ledger
+    for a position the broker still holds."""
+    result = await _torn_down(manager.delete_session(session_id))
     if result.open_symbols:
-        detail = f"Nothing deleted: positions still open: {', '.join(result.open_symbols)}"
-        raise HTTPException(409, detail=detail)
+        still_open = ", ".join(f"{s}{_closing(result, s)}" for s in result.open_symbols)
+        raise HTTPException(409, detail=f"Nothing deleted: positions still open: {still_open}")
     if result.still_working:
         raise HTTPException(
             409,
@@ -155,14 +152,11 @@ async def delete_session(manager: StrategyManager, session_id: str) -> Liquidati
 
 
 async def liquidate_session(manager: StrategyManager, session_id: str) -> LiquidationResult:
-    """Cancel a stopped session's orders and close its positions, keeping the session
-    stopped and resumable. Fails naming any position whose close failed, with the
-    broker's reason when it refused the close, and any long option kept to cover a
+    """Close a stopped session's positions and cancel its other orders, keeping the
+    session stopped and resumable. Fails naming any position whose close failed, with
+    the broker's reason when it refused the close, and any long option kept to cover a
     short, and with them any other position still held."""
-    try:
-        result = _torn_down(await manager.liquidate_session(session_id))
-    except LiquidationInProgressError as exc:
-        raise HTTPException(409, detail=str(exc)) from None
+    result = await _torn_down(manager.liquidate_session(session_id))
     by_reason: dict[str, list[str]] = {}
     for symbol, reason in result.close_failed.items():
         by_reason.setdefault(reason, []).append(symbol)
@@ -177,14 +171,22 @@ async def liquidate_session(manager: StrategyManager, session_id: str) -> Liquid
         )
     if failures:
         if result.left_open:
-            failures.append(f"Also still held: {_held_positions(result.left_open)}")
+            failures.append(f"Also still held: {_held_positions(result)}")
         raise HTTPException(409, detail=". ".join(failures) + ".")
     return result
 
 
-def _held_positions(positions: Mapping[str, Decimal]) -> str:
-    """*positions* as ``SYMBOL QTY`` pairs, for an operator's answer."""
-    return ", ".join(f"{symbol} {dec_str(qty)}" for symbol, qty in positions.items())
+def _closing(result: LiquidationResult, symbol: str) -> str:
+    """The mark on a position still held whose close is working at the broker."""
+    return " (closing order already placed)" if symbol in result.left_working else ""
+
+
+def _held_positions(result: LiquidationResult) -> str:
+    """The positions left open as ``SYMBOL QTY`` pairs, for an operator's answer."""
+    return ", ".join(
+        f"{symbol} {dec_str(qty)}{_closing(result, symbol)}"
+        for symbol, qty in result.left_open.items()
+    )
 
 
 def liquidated_label(result: LiquidationResult) -> str:
@@ -192,7 +194,7 @@ def liquidated_label(result: LiquidationResult) -> str:
     sent = f"Sent {pluralize(result.closed, 'closing order')}"
     if not result.left_open:
         return sent
-    return f"{sent}; still held: {_held_positions(result.left_open)}"
+    return f"{sent}; still held: {_held_positions(result)}"
 
 
 _REFUSAL_STATUS = {RefusalKind.NOT_FOUND: 404, RefusalKind.CONFLICT: 409, RefusalKind.INVALID: 400}
@@ -220,9 +222,14 @@ async def record_close(
         raise HTTPException(409, detail=str(exc)) from None
 
 
-def _torn_down(result: LiquidationResult | None) -> LiquidationResult:
-    """A teardown's result once it ran and cancelled every open order; raises when
-    the session is missing or running, or a cancel failed (then nothing was closed)."""
+async def _torn_down(teardown: Awaitable[LiquidationResult | None]) -> LiquidationResult:
+    """*teardown*'s result once it ran and every cancel it sent went through; raises
+    when another liquidation of the session is running, the session is missing or
+    running, or a cancel failed (then nothing was closed)."""
+    try:
+        result = await teardown
+    except LiquidationInProgressError as exc:
+        raise HTTPException(409, detail=str(exc)) from None
     if result is None:
         raise HTTPException(404, detail="Session not found or not stopped")
     if result.cancel_failed:

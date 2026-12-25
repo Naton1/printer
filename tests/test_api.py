@@ -1,6 +1,7 @@
 """Tests for the JSON API endpoints (/api/ctl/) and Bearer auth."""
 
 import asyncio
+import functools
 import html
 from collections.abc import AsyncGenerator, Callable, Mapping
 from contextlib import asynccontextmanager
@@ -48,6 +49,7 @@ from printer.tracking.store import TrackingStore
 from tests.agent_fakes import FakeOpenAIAuth
 from tests.helpers import (
     DASHBOARD_URL,
+    close_receipt,
     fake_services,
     loopback_socket,
     make_settings,
@@ -1019,7 +1021,12 @@ class TestLiquidateSession:
         async with _anon_client(app) as client:
             resp = await client.post("/api/ctl/sessions/abc/liquidate")
             assert resp.status_code == 200
-            assert resp.json() == {"closed": 2, "left_open": {}, "label": "Sent 2 closing orders"}
+            assert resp.json() == {
+                "closed": 2,
+                "left_open": {},
+                "left_working": [],
+                "label": "Sent 2 closing orders",
+            }
 
     async def test_liquidate_not_stopped(self, make_app: Callable[..., FastAPI]) -> None:
         mgr = MagicMock(spec=StrategyManager)
@@ -1094,6 +1101,43 @@ class TestLiquidateSession:
         assert (toast.status_code, toast.text) == (409, _fail_toast(still_open))
         assert {c.args[0] for c in alpaca.close_position.await_args_list} == {_SHORT}
         assert await tracking_store.get_session(sid) is not None
+
+    async def test_a_close_still_working_is_marked_on_every_surface(
+        self, make_app: Callable[..., FastAPI], tracking_store: TrackingStore
+    ) -> None:
+        """After hours the first close waits for the open. The command that sent it, the
+        repeat that leaves it in place, the dashboard's toast and the delete it refuses
+        all say a closing order is already placed."""
+        alpaca = mock_alpaca_client()
+        alpaca.close_position = AsyncMock(
+            side_effect=functools.partial(close_receipt, filled=False)
+        )
+        manager = _real_manager(tracking_store, alpaca)
+        sid = await seed_stopped_session(
+            tracking_store, positions={"F": "3"}, market=MarketType.STOCKS
+        )
+        app = make_app(manager=manager, with_auth=False)
+        with (
+            patch("printer.core.reconciliation.run_reconciliation", new_callable=AsyncMock),
+            patch("printer.core.manager._SETTLE_SECONDS", 0.1),
+        ):
+            first = await _ctl(app, "liquidate", sid, "-y")
+            again = await _ctl(app, "liquidate", sid, "-y")
+            async with _anon_client(app) as client:
+                toast = await client.post(f"/api/sessions/{sid}/liquidate")
+                deleted = await client.delete(f"/api/ctl/sessions/{sid}")
+
+        repeat = f"Sent 0 closing orders; still held: F 3{_PLACED}"
+        assert (first.exit_code, " ".join(first.output.splitlines()[-1].split())) == (
+            0,
+            f"Sent 1 closing order; still held: F 3{_PLACED}",
+        )
+        assert (again.exit_code, " ".join(again.output.splitlines()[-1].split())) == (0, repeat)
+        assert (toast.status_code, toast.text) == (200, _fail_toast(repeat) + _REFRESH)
+        still_open = f"Nothing deleted: positions still open: F{_PLACED}"
+        assert (deleted.status_code, deleted.json()) == (409, {"detail": still_open})
+        alpaca.close_position.assert_awaited_once()
+        alpaca.cancel_order.assert_not_awaited()
 
 
 class TestRecordClose:
@@ -1224,6 +1268,7 @@ def _torn_down(
     still_working: tuple[str, ...] = (),
     held: tuple[str, ...] = (),
     left_open: Mapping[str, str] | None = None,
+    left_working: tuple[str, ...] = (),
 ) -> LiquidationResult:
     return LiquidationResult(
         closed=closed,
@@ -1232,6 +1277,7 @@ def _torn_down(
         still_working=list(still_working),
         held=list(held),
         left_open={symbol: Decimal(qty) for symbol, qty in (left_open or {}).items()},
+        left_working=list(left_working),
     )
 
 
@@ -1243,6 +1289,7 @@ _KEPT = (
 _YES = "KXEXMPL-27JAN01-T1:yes"
 _WASH = "potential wash trade detected. use complex orders"
 _LEFT_OPEN = f"Sent 2 closing orders; still held: AAPL 10, {_YES} 1"
+_PLACED = " (closing order already placed)"
 
 
 _Request = tuple[str, str, dict[str, object]]
@@ -1326,6 +1373,18 @@ _TEARDOWN_FAILURES: list[tuple[str, object, int, str | dict[str, str]]] = [
         {
             "delete_session": f"Nothing deleted: positions still open: {_SHORT}, {_LONG}",
             "liquidate_session": f"{_KEPT} Also still held: {_SHORT} -1.",
+        },
+    ),
+    # A position whose close is working at the broker is marked wherever it is named.
+    (
+        "kept-and-buy-back-working",
+        _torn_down(closed=0, held=(_LONG,), left_open={_SHORT: "-1"}, left_working=(_SHORT,)),
+        409,
+        {
+            "delete_session": (
+                f"Nothing deleted: positions still open: {_SHORT}{_PLACED}, {_LONG}"
+            ),
+            "liquidate_session": f"{_KEPT} Also still held: {_SHORT} -1{_PLACED}.",
         },
     ),
     (
@@ -1488,7 +1547,7 @@ _MANAGER_ACTIONS = [
             ("POST", "/api/sessions/s1/liquidate", {}),
             (200, _ok_toast(toast)),
             ("POST", "/api/ctl/sessions/s1/liquidate", {}),
-            (200, {"closed": closed, "left_open": {}, "label": toast}),
+            (200, {"closed": closed, "left_open": {}, "left_working": [], "label": toast}),
             id=f"liquidate-{closed}",
         )
         for closed, toast in [(1, "Sent 1 closing order"), (2, "Sent 2 closing orders")]
@@ -1501,8 +1560,37 @@ _MANAGER_ACTIONS = [
         ("POST", "/api/sessions/s1/liquidate", {}),
         (200, _fail_toast(_LEFT_OPEN) + _REFRESH),
         ("POST", "/api/ctl/sessions/s1/liquidate", {}),
-        (200, {"closed": 2, "left_open": {"AAPL": "10", _YES: "1"}, "label": _LEFT_OPEN}),
+        (
+            200,
+            {
+                "closed": 2,
+                "left_open": {"AAPL": "10", _YES: "1"},
+                "left_working": [],
+                "label": _LEFT_OPEN,
+            },
+        ),
         id="liquidate-left-open",
+    ),
+    # A position whose close is still working at the broker says so; only that one.
+    pytest.param(
+        "liquidate_session",
+        _torn_down(closed=2, left_open={"AAPL": "10", "MSFT": "5"}, left_working=("AAPL",)),
+        ("POST", "/api/sessions/s1/liquidate", {}),
+        (
+            200,
+            _fail_toast(f"Sent 2 closing orders; still held: AAPL 10{_PLACED}, MSFT 5") + _REFRESH,
+        ),
+        ("POST", "/api/ctl/sessions/s1/liquidate", {}),
+        (
+            200,
+            {
+                "closed": 2,
+                "left_open": {"AAPL": "10", "MSFT": "5"},
+                "left_working": ["AAPL"],
+                "label": f"Sent 2 closing orders; still held: AAPL 10{_PLACED}, MSFT 5",
+            },
+        ),
+        id="liquidate-one-left-working",
     ),
     # A long kept to cover a short fails the liquidation.
     pytest.param(
