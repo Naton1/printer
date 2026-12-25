@@ -30,7 +30,7 @@ from typing import TYPE_CHECKING
 
 import structlog
 
-from printer.brokers.alpaca.broker import AlpacaBroker
+from printer.brokers.alpaca.broker import AlpacaBroker, order_info
 from printer.brokers.alpaca.client import AlpacaAPIError
 from printer.brokers.alpaca.corporate_actions import CorporateAction, plan_split_adjustments
 from printer.brokers.alpaca.fees import estimate_alpaca_order_fee
@@ -386,31 +386,7 @@ def _build_orphan_broker_infos(all_orders: list[Order]) -> list[BrokerOrderInfo]
                 spread = [i._replace(risk_price=p) for i, p in zip(spread, prices, strict=True)]
             infos.extend(spread)
             continue
-        # Non-mleg single-leg orders always populate symbol/side.
-        if o.symbol is None or o.side is None:
-            raise RuntimeError("Non-mleg order missing symbol/side")
-        infos.append(
-            BrokerOrderInfo(
-                order_id=o.id,
-                client_order_id=o.client_order_id,
-                symbol=o.symbol,
-                side=o.side,
-                qty=o.qty or ZERO,  # a notional order reports none
-                filled_qty=o.filled_qty,
-                filled_avg_price=o.filled_avg_price,
-                status=o.status.value,
-                total_fees=estimate_alpaca_order_fee(o),
-                order_type=o.order_type.value,
-                limit_price=position_unit_price(o.symbol, o.limit_price) if o.limit_price else None,
-                stop_price=position_unit_price(o.symbol, o.stop_price) if o.stop_price else None,
-                trail_percent=o.trail_percent or None,
-                time_in_force=o.time_in_force.value,
-                expires_at=o.expires_at,
-                extended_hours=o.extended_hours,
-                order_class=o.order_class.value if o.order_class else "simple",
-                created_time=o.submitted_at,
-            )
-        )
+        infos.append(order_info(o))
     return infos
 
 

@@ -16,6 +16,7 @@ from fastmcp.server.context import Context
 from pydantic import Field
 
 from printer.brokers.base import PredictionBroker
+from printer.core.order_recording import record_vbook_order_and_fill
 from printer.core.risk import ContractEventContext
 from printer.mcp.auth import CORE_TAG, MARKET_READ, TRADE, tool_spec
 from printer.mcp.errors import BenignToolError
@@ -40,7 +41,6 @@ from printer.mcp.tools.market.execution import (
     execute_broker_call,
     no_position_error,
     raise_on_risk_failure,
-    record_vbook_order_and_fill,
 )
 from printer.mcp.tools.market.risk_context import (
     account_drawdown_value,
@@ -930,8 +930,11 @@ async def place_prediction_order(
         )
 
         await record_vbook_order_and_fill(
-            state,
+            state.virtual_book,
+            state.broker,
+            state.alert_manager,
             log,
+            cycle_id=state.cycle_id,
             order_id=order.order_id,
             client_order_id=client_order_id,
             session_id=session_id,

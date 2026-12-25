@@ -124,9 +124,9 @@ _MEMORY_CRITICAL_FRACTION = 0.08
 # orchestrator's finally.
 _FORCE_STOP_SECONDS = 5.0
 
-# How long a liquidation waits for a short option's buy-back to be booked before
-# selling the long that covers it. A buy-back with an offer books within a pass or two.
-_COVER_WAIT_SECONDS = 10.0
+# How long a liquidation waits for its closes to fill, and a long option for its side's
+# short to be bought back, before it answers. A close with a bid books within a pass or two.
+_SETTLE_SECONDS = 10.0
 
 
 def _gb(value: int) -> str:
@@ -679,12 +679,13 @@ class StrategyManager:
 
         Cancels the session's open orders, then closes every open position via
         the symbol-routed broker (operator teardown — risk checks bypassed),
-        tagging each close so the follow-up reconciliation records it (and any
-        fill) back into the virtual book, and snapshots the result.  A long option
-        beside a short of its side is sold only once that reconciliation books the
-        short bought back, within ``_COVER_WAIT_SECONDS``; one it doesn't stays held
-        and is listed in ``held``.  The session stays STOPPED and resumable with
-        intact history.
+        recording each close, and any fill its receipt carries, in the virtual
+        book. It then waits, booking fills, until no order of the session is still
+        working or ``_SETTLE_SECONDS`` have passed, runs a full reconcile when the book
+        held positions, and snapshots the result. A long option beside a short of its
+        side is sold only once the book shows that short gone; one still covering when
+        the wait ends stays held and is listed in ``held``.  The session stays STOPPED
+        and resumable with intact history.
 
         Returns the outcome, or None if the session isn't found or isn't stopped.
         Raises :class:`LiquidationInProgressError` while another liquidation of
@@ -796,42 +797,39 @@ class StrategyManager:
             await reconcile(full=False, failed_event="liquidate_pre_close_reconcile_failed")
 
         positions = await vbook.get_positions(session_id)
-        close_failed: list[str] = []
-        held: set[str] = set()
-        if positions:
-            held = longs_covering_shorts(positions)
-            close_failed = await close_session_positions(
-                session, [p for p in positions if p.symbol not in held], brokers, vbook
-            )
-
-            # Record the tagged closes' fills so the session reads flat immediately.
-            # Runs even if every close failed: one may have failed because its market
-            # settled, which this books.
-            await reconcile(full=True, failed_event="liquidate_reconcile_failed")
-            if held:
-                # The full pass recorded the buy-backs; a fast pass books their fills.
-                sent_late = False
-                deadline = time.monotonic() + _COVER_WAIT_SECONDS
-                while True:
+        held = longs_covering_shorts(positions)
+        close_failed = await close_session_positions(
+            session,
+            [p for p in positions if p.symbol not in held],
+            brokers,
+            vbook,
+            self.alert_manager,
+        )
+        if positions or open_orders:
+            deadline = time.monotonic() + _SETTLE_SECONDS
+            while True:
+                if held:
                     book = await vbook.get_positions(session_id)
                     covering = longs_covering_shorts(book)
                     freed = [p for p in book if p.symbol in held and p.symbol not in covering]
                     if freed:
                         close_failed += await close_session_positions(
-                            session, freed, brokers, vbook
+                            session, freed, brokers, vbook, self.alert_manager
                         )
-                        sent_late = True
                     held &= covering
-                    remaining = deadline - time.monotonic()
-                    if not held or remaining <= 0:
-                        break
-                    await asyncio.sleep(min(1.0, remaining))
-                    await reconcile(full=False, failed_event="liquidate_cover_reconcile_failed")
-                if sent_late:
-                    await reconcile(full=True, failed_event="liquidate_reconcile_failed")
-            if close_failed:
-                still_held = {p.symbol for p in await vbook.get_positions(session_id)}
-                close_failed = [s for s in close_failed if s in still_held]
+                working = await vbook.count_session_orders(session_id, open_only=True)
+                remaining = deadline - time.monotonic()
+                if not working or remaining <= 0:
+                    break
+                await asyncio.sleep(min(1.0, remaining))
+                await reconcile(full=False, failed_event="liquidate_settle_reconcile_failed")
+        if positions:
+            # Settles, adopts a close whose save failed, and checks drift. Runs even if
+            # every close failed: one may have failed because its market settled.
+            await reconcile(full=True, failed_event="liquidate_reconcile_failed")
+            still_held = {p.symbol for p in await vbook.get_positions(session_id)}
+            close_failed = [s for s in close_failed if s in still_held]
+            held &= still_held
         if final_snapshot:
             await self._snapshot_stopped(session, log, final_exit=bool(positions))
 
@@ -869,8 +867,8 @@ class StrategyManager:
             if result is None or result.cancel_failed or result.close_failed:
                 return result
 
-            # liquidate_session reports whether close_position *raised*, not whether
-            # it filled. An accepted-but-unfilled market order — outside RTH, or an
+            # liquidate_session reports a close that failed, not whether an accepted one
+            # filled. An accepted-but-unfilled market order — outside RTH, or an
             # illiquid option — looks identical to success. Since deleting wipes the
             # rows that record the position, confirm it's really gone first.
             remaining = await self._store.virtual_book.get_positions(session_id)

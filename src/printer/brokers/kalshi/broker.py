@@ -27,6 +27,7 @@ from printer.brokers.kalshi.client import (
 from printer.brokers.kalshi.enrichment import enrich_contract_positions
 from printer.brokers.names import BrokerName
 from printer.config import Settings
+from printer.core.virtual_book import BrokerOrderInfo
 from printer.support.retry import TRANSIENT_NETWORK_ERRORS
 from printer.support.types import MarketType
 from printer.support.utils import ZERO, error_text, symbols_list
@@ -176,6 +177,27 @@ placing orders on thin books. Price orders off the orderbook; summary \
 quotes in market details can lag the live book"""
 
 
+def contract_order_info(o: ContractOrder, symbol: str, side: OrderSide) -> BrokerOrderInfo:
+    """Order *o* as the book records it, under the composite *symbol* and the *side*
+    it took on that contract, which a read of the order can't tell."""
+    return BrokerOrderInfo(
+        order_id=o.order_id,
+        client_order_id=o.client_order_id,
+        symbol=symbol,
+        side=side,
+        qty=o.count,
+        filled_qty=o.filled_count,
+        filled_avg_price=o.fill_price_for(parse_vbook_symbol(symbol)[1]),
+        status=o.status.value,
+        total_fees=o.total_fees if o.filled_count > 0 else None,
+        order_type=o.type.value,
+        # YES-equivalent, as a placed order stores it.
+        limit_price=o.yes_price or None,
+        expires_at=o.expiration_time,
+        created_time=o.created_time,
+    )
+
+
 class KalshiBroker:
     """PredictionBroker adapter over KalshiClient."""
 
@@ -256,12 +278,11 @@ class KalshiBroker:
         *,
         is_long: bool,
         client_order_id: str,
-    ) -> None:
+    ) -> BrokerOrderInfo:
         """Sell ``qty`` of the composite ``symbol`` immediate-or-cancel at an aggressive price.
 
         The sell is reduce-only at the exchange, so it never sells more of the
-        contract than the account holds. A partial fill counts as a close; a
-        close that fills nothing raises.
+        contract than the account holds; what it can't fill at once is canceled.
         """
         del is_long  # prediction contracts close via opposite-side IOC regardless.
         qty = abs(qty)
@@ -281,13 +302,12 @@ class KalshiBroker:
                 client_order_id=client_order_id,
             )
         )
-        if order.status != ContractOrderStatus.CANCELED:
-            return
-        if order.filled_count == 0:
-            raise RuntimeError(f"Close of {symbol} filled nothing — none held, or no bids")
-        logger.warning(
-            "kalshi_close_partial", symbol=symbol, requested=str(qty), filled=order.filled_count
-        )
+        if order.status == ContractOrderStatus.CANCELED and order.filled_count > 0:
+            logger.warning(
+                "kalshi_close_partial", symbol=symbol, requested=str(qty), filled=order.filled_count
+            )
+        info = contract_order_info(order, symbol, OrderSide.SELL)
+        return info._replace(time_in_force=ContractTimeInForce.IOC.value)
 
     # ── Orders ────────────────────────────────────────────────────────────
 

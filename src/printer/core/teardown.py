@@ -3,13 +3,12 @@
 Both flows cancel a session's open orders and close its positions via the
 symbol-routed broker (risk checks bypassed — this is operator action, not an
 agent trade), but a long option beside a short of its side is sold only once the
-book shows that short bought back (``longs_covering_shorts``).  They differ in
-what happens to the virtual book afterward:
+book shows that short bought back (``longs_covering_shorts``).
 
-Each close is tagged with a session-prefixed ``client_order_id``; reconciliation
-then attributes it to the session and records it (and its fill) in the virtual
-book, flattening the position cleanly. Delete runs the same teardown and only
-wipes the rows once the book actually reads flat.
+Each close is recorded in the virtual book from the broker's receipt, with any
+fill it came back with, as an agent's order is. Its session-prefixed
+``client_order_id`` lets reconciliation adopt a close whose save failed. Delete
+runs the same teardown and only wipes the rows once the book actually reads flat.
 
 Each helper returns the symbols that failed rather than raising, so callers can
 report a partial teardown without one unroutable symbol short-circuiting the
@@ -24,13 +23,15 @@ from typing import TYPE_CHECKING
 import structlog
 
 from printer.brokers import BrokerName, broker_for_market, classify_symbol
+from printer.core.order_recording import record_vbook_order_and_fill
 from printer.support.retry import ORDER_GONE_STATUSES
 from printer.support.utils import ZERO, gather_bounded, is_options_symbol
-from printer.trading.models import option_side_legs
+from printer.trading.models import FINAL_ORDER_STATUSES, option_side_legs
 
 if TYPE_CHECKING:
     from printer.brokers.base import Broker
     from printer.core.virtual_book import VirtualBook
+    from printer.support.alerts import AlertManager
     from printer.tracking.models import OrderLog, Session
     from printer.trading.models import Position
 
@@ -111,17 +112,18 @@ async def close_session_positions(
     positions: list[Position],
     brokers: Mapping[BrokerName, Broker],
     vbook: VirtualBook,
+    alert_manager: AlertManager,
 ) -> list[str]:
     """Close open positions via the symbol-routed broker.
 
     Submits sized close orders (not account-level close) so only this session's
-    portion is unwound.  Each close carries a session-prefixed
-    ``client_order_id`` so reconciliation can record it back into the virtual
-    book.
+    portion is unwound, and records each from its receipt
+    (``record_vbook_order_and_fill``), so the book shows the close and any fill
+    the moment the broker accepts it.
 
-    Returns the symbols whose close raised (see ``Broker.close_position``). A
-    close that didn't raise may still not fill, so callers that need the book
-    actually flat must re-read it.
+    Returns the symbols whose close raised (see ``Broker.close_position``) or came
+    back final with nothing filled. Any other close may still not fill, so callers
+    that need the book actually flat must re-read it.
     """
     failed: list[str] = []
 
@@ -133,15 +135,52 @@ async def close_session_positions(
             return
         coid = vbook.generate_client_order_id(session.id)
         try:
-            await broker.close_position(
+            receipt = await broker.close_position(
                 pos.symbol, abs(pos.qty), is_long=pos.qty > 0, client_order_id=coid
             )
         except ValueError:
             # malformed symbol (e.g. prediction vbook symbol shape violation)
             logger.warning("malformed_symbol", symbol=pos.symbol, session_id=session.id)
             failed.append(pos.symbol)
+            return
         except Exception:
             logger.warning("position_close_failed", symbol=pos.symbol, exc_info=True)
+            failed.append(pos.symbol)
+            return
+        await record_vbook_order_and_fill(
+            vbook,
+            broker,
+            alert_manager,
+            logger,
+            cycle_id=None,
+            order_id=receipt.order_id,
+            client_order_id=coid,
+            session_id=session.id,
+            strategy_name=session.strategy_name,
+            symbol=receipt.symbol,
+            side=receipt.side,
+            qty=receipt.qty,
+            filled_qty=receipt.filled_qty,
+            filled_avg_price=receipt.filled_avg_price,
+            fee=receipt.total_fees or ZERO,
+            order_type=receipt.order_type,
+            limit_price=receipt.limit_price,
+            stop_price=receipt.stop_price,
+            trail_percent=receipt.trail_percent,
+            time_in_force=receipt.time_in_force,
+            expires_at=receipt.expires_at,
+            extended_hours=receipt.extended_hours,
+            order_class=receipt.order_class,
+            status=receipt.status,
+            risk_price=None,
+        )
+        if receipt.status in FINAL_ORDER_STATUSES and receipt.filled_qty == ZERO:
+            logger.warning(
+                "position_close_unfilled",
+                symbol=pos.symbol,
+                order_id=receipt.order_id,
+                status=receipt.status,
+            )
             failed.append(pos.symbol)
 
     await gather_bounded(_close(p) for p in positions)

@@ -23,6 +23,7 @@ from printer.support.types import MarketType
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, Sequence
 
+    from printer.core.virtual_book import BrokerOrderInfo
     from printer.trading.models import (
         AccountSummary,
         AssetInfo,
@@ -138,8 +139,9 @@ class Broker(Protocol):
         *,
         is_long: bool,
         client_order_id: str,
-    ) -> None:
-        """Submit a close order that unwinds ``qty`` of ``symbol``.
+    ) -> BrokerOrderInfo:
+        """Submit a close order that unwinds ``qty`` of ``symbol``, and return the
+        order as the broker's receipt reports it.
 
         Admin-initiated teardown path (used by the dashboard session-delete
         and liquidate flows).  Spot brokers sell-to-close longs / buy-to-close
@@ -150,10 +152,9 @@ class Broker(Protocol):
         not an agent trade.
 
         ``client_order_id`` is session-prefixed, so reconciliation attributes
-        the close (and its fill) to the session and the book flattens cleanly.
+        the close (and its fill) to the session if the receipt isn't recorded.
 
-        Raises when the close can't be placed, or when an immediate-or-cancel
-        close fills none of the position.
+        Raises when the close can't be placed.
         """
         ...
 

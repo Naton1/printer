@@ -31,10 +31,10 @@ if TYPE_CHECKING:
     from printer.config import Settings
     from printer.tracking.models import OrderLog, Session
 
+from printer.brokers.kalshi.broker import contract_order_info
 from printer.brokers.kalshi.client import KalshiAPIError
 from printer.brokers.kalshi.settlement import settlement_price
 from printer.core.virtual_book import (
-    BrokerOrderInfo,
     VirtualBook,
     alert_persistent_drift,
     session_order_prefix,
@@ -159,27 +159,7 @@ async def reconcile_orphaned_kalshi_orders(
     if not orphans:
         return 0
     held = {p.symbol: p.qty for p in await vbook.get_positions(session_id)}
-    broker_infos: list[BrokerOrderInfo] = []
-    for o in orphans:
-        symbol, side = resolve_orphan_intent(o, held)
-        broker_infos.append(
-            BrokerOrderInfo(
-                order_id=o.order_id,
-                client_order_id=o.client_order_id,
-                symbol=symbol,
-                side=side,
-                qty=o.count,
-                filled_qty=o.filled_count,
-                filled_avg_price=o.fill_price_for(parse_vbook_symbol(symbol)[1]),
-                status=o.status.value,
-                total_fees=o.total_fees if o.filled_count > 0 else None,
-                order_type=o.type.value,
-                # YES-equivalent, as a placed order stores it.
-                limit_price=o.yes_price or None,
-                expires_at=o.expiration_time,
-                created_time=o.created_time,
-            )
-        )
+    broker_infos = [contract_order_info(o, *resolve_orphan_intent(o, held)) for o in orphans]
     return await vbook.reconcile_orphaned_orders(
         session_id, strategy_name, broker_infos, broker=broker
     )

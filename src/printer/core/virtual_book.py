@@ -321,7 +321,7 @@ class BookedFill(NamedTuple):
 
 
 class BrokerOrderInfo(NamedTuple):
-    """Broker-agnostic order fields needed for orphaned order recovery."""
+    """An order as the broker reports it, in the book's terms."""
 
     order_id: str
     client_order_id: str | None
@@ -1211,7 +1211,7 @@ class VirtualBook:
         cycle_id: str | None = None,
         symbols: list[str] | None = None,
     ) -> int:
-        """Count orders for a session (for pagination metadata)."""
+        """Count a session's orders."""
         return await self._store.count_session_orders(
             session_id,
             open_only=open_only,

@@ -628,9 +628,10 @@ def liquidate(
     Not every close fills at once: outside regular hours, stock closes wait for the open
     and option closes are refused; a Kalshi close fills what it can at once and leaves
     the rest held.
-    A long option covering a short is sold only once the short is bought back; one still
-    covering after 10 seconds is kept, and the command fails naming it. The session
-    stays stopped and resumable.
+    The command waits up to 10 seconds for its closes to fill. A long option covering a
+    short is sold only once the short is bought back; one still covering when the command
+    answers is kept, and the command fails naming it. The session stays stopped and
+    resumable.
     """
     cfg: CtlConfig = ctx.obj
     session_id = _resolve_target(cfg, target, _EXACT)

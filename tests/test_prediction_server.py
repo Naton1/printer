@@ -1184,6 +1184,24 @@ class TestPlaceOrder:
         )
         assert result.order_id == "kord-123"
 
+    async def test_a_placed_order_row_carries_its_cycle(
+        self, tracking_store: TrackingStore
+    ) -> None:
+        state = await _make_prediction_state(tracking_store)
+        state.broker.submit_order.return_value = _sample_contract_order()
+
+        await place_prediction_order(
+            ticker="PRES-2024-DEM",
+            action="buy",
+            side="yes",
+            count=10,
+            yes_price=0.45,
+            ctx=make_ctx(state),
+        )
+
+        row = await tracking_store.get_session_order("kord-123")
+        assert row is not None and state.cycle_id and row.cycle_id == state.cycle_id
+
     async def test_canceled_ioc_stored_as_canceled(self, tracking_store: TrackingStore) -> None:
         """IOC order immediately canceled by Kalshi stores 'canceled' status in DB."""
         state = await _make_prediction_state(tracking_store)

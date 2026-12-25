@@ -49,7 +49,7 @@ from printer.core.risk import RiskManager
 from printer.core.services import SessionServices
 from printer.core.sleep_phase import RoleHarnesses, SleepDeps
 from printer.core.strategy import Strategy
-from printer.core.virtual_book import VirtualBook
+from printer.core.virtual_book import BrokerOrderInfo, VirtualBook
 from printer.dashboard.deps import DashboardServices
 from printer.harnesses.base import AgentResult
 from printer.harnesses.claude_agent_sdk import ClaudeAgentSdkHarness
@@ -108,7 +108,10 @@ from printer.trading.models import (
     MarketClock,
     MarketSnapshot,
     NewsArticle,
+    Order,
+    OrderRequest,
     OrderSide,
+    OrderStatus,
 )
 from printer.trading.sessions import ET
 from tests.agent_fakes import (
@@ -1000,6 +1003,45 @@ def mock_mcp_host(
     return host
 
 
+def alpaca_receipt(request: OrderRequest) -> Order:
+    """Alpaca's answer to a fresh *request*: accepted, nothing filled."""
+    return Order(
+        id=f"order-{request.client_order_id}",
+        client_order_id=request.client_order_id,
+        symbol=request.symbol,
+        qty=request.qty,
+        filled_qty=Decimal("0"),
+        side=request.side,
+        order_type=request.order_type,
+        time_in_force=request.time_in_force,
+        status=OrderStatus.PENDING_NEW,
+        position_intent=request.position_intent,
+    )
+
+
+def close_receipt(
+    symbol: str,
+    qty: Decimal,
+    *,
+    is_long: bool,
+    client_order_id: str,
+    filled: bool = True,
+) -> BrokerOrderInfo:
+    """A broker's receipt for a teardown close: filled whole at $100, or accepted with
+    nothing filled."""
+    return BrokerOrderInfo(
+        order_id=f"close-{client_order_id}",
+        client_order_id=client_order_id,
+        symbol=symbol,
+        side=OrderSide.SELL if is_long else OrderSide.BUY,
+        qty=qty,
+        filled_qty=qty if filled else Decimal("0"),
+        filled_avg_price=Decimal("100") if filled else None,
+        status="filled" if filled else "accepted",
+        order_type="market",
+    )
+
+
 def mock_alpaca_client() -> AsyncMock:
     """Create a mock AlpacaClient with valid responses for all common methods.
 
@@ -1033,6 +1075,7 @@ def mock_alpaca_client() -> AsyncMock:
     mock.get_positions.return_value = []
     mock.get_orders_since.return_value = []
     mock.cancel_order.return_value = None
+    mock.close_position.side_effect = close_receipt
     # estimate_fee_in_base is sync — AsyncMock would return a coroutine.
     mock.estimate_fee_in_base = Mock(return_value=Decimal("0"))
     mock.__aenter__.return_value = mock
@@ -1103,6 +1146,7 @@ def mock_kalshi_client() -> AsyncMock:
     mock.get_positions.return_value = []
     mock.submit_order.return_value = None
     mock.cancel_order.return_value = None
+    mock.close_position.side_effect = close_receipt
     mock.__aenter__.return_value = mock
     return mock
 
@@ -1556,18 +1600,10 @@ async def backdate_session_end(
     await store._conn.commit()
 
 
-async def seed_recorded_close(
-    store: TrackingStore,
-    session_id: str,
-    symbol: str,
-    qty: str,
-    entry: str,
-    price: str,
-    *,
-    note: str | None = None,
+async def seed_bought(
+    store: TrackingStore, session_id: str, symbol: str, qty: str, entry: str
 ) -> None:
-    """A position the session bought through the journal, then closed outside
-    Printer and recorded by the operator at *price*."""
+    """A position the session bought at *entry*, booked through the journal."""
     order_id = f"open-{symbol}"
     await store.virtual_book.record_order(
         order_id=order_id,
@@ -1583,6 +1619,21 @@ async def seed_recorded_close(
     await store.virtual_book.record_fill_and_status(
         order_id, Decimal(qty), Decimal(entry), "filled"
     )
+
+
+async def seed_recorded_close(
+    store: TrackingStore,
+    session_id: str,
+    symbol: str,
+    qty: str,
+    entry: str,
+    price: str,
+    *,
+    note: str | None = None,
+) -> None:
+    """A position the session bought through the journal, then closed outside
+    Printer and recorded by the operator at *price*."""
+    await seed_bought(store, session_id, symbol, qty, entry)
     await store.virtual_book.record_settlement(
         session_id, symbol, Decimal(price), source=SettlementSource.OPERATOR, note=note
     )

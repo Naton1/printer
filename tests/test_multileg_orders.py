@@ -67,7 +67,7 @@ from printer.trading.models import (
     spread_order_max_loss,
     worst_intrinsic,
 )
-from tests.helpers import make_base_state_kwargs, make_ctx, make_settings
+from tests.helpers import alpaca_receipt, make_base_state_kwargs, make_ctx, make_settings
 
 
 @pytest.fixture
@@ -1020,7 +1020,7 @@ class TestAlpacaBrokerClosePosition:
     @pytest.fixture
     def broker(self) -> AlpacaBroker:
         b = AlpacaBroker(make_settings())
-        b._client = AsyncMock()  # type: ignore[assignment]
+        b._client = AsyncMock(**{"submit_order.side_effect": alpaca_receipt})  # type: ignore[assignment]
         return b
 
     async def test_long_option_close(self, broker: AlpacaBroker) -> None:

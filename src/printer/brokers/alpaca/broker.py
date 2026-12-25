@@ -18,13 +18,15 @@ from printer.brokers.alpaca.fees import (
     CRYPTO_FEE_RATE,
     CRYPTO_QTY_QUANTUM,
     classify_alpaca_symbol,
+    estimate_alpaca_order_fee,
     estimate_usd_fee,
 )
 from printer.brokers.names import BrokerName
 from printer.config import Settings
+from printer.core.virtual_book import BrokerOrderInfo
 from printer.support.retry import TRANSIENT_NETWORK_ERRORS
 from printer.support.types import MarketType
-from printer.support.utils import ZERO, error_text
+from printer.support.utils import ZERO, error_text, position_unit_price
 from printer.trading.models import (
     AccountSummary,
     AssetInfo,
@@ -134,6 +136,33 @@ _ORDER_CLASS_CLASSIFICATION_HINT = (
     "order, then protect the fill with a standalone stop (order_type='stop'), which carries no "
     f"entry/exit classification. {_RESTING_SELL_NOTE}."
 )
+
+
+def order_info(o: Order) -> BrokerOrderInfo:
+    """Single-leg order *o* as the book records it: limit and stop per position unit
+    (premium notional for options), the fee estimated from its fill."""
+    if o.symbol is None or o.side is None:
+        raise RuntimeError("Non-mleg order missing symbol/side")
+    return BrokerOrderInfo(
+        order_id=o.id,
+        client_order_id=o.client_order_id,
+        symbol=o.symbol,
+        side=o.side,
+        qty=o.qty or ZERO,  # a notional order reports none
+        filled_qty=o.filled_qty,
+        filled_avg_price=o.filled_avg_price,
+        status=o.status.value,
+        total_fees=estimate_alpaca_order_fee(o),
+        order_type=o.order_type.value,
+        limit_price=position_unit_price(o.symbol, o.limit_price) if o.limit_price else None,
+        stop_price=position_unit_price(o.symbol, o.stop_price) if o.stop_price else None,
+        trail_percent=o.trail_percent or None,
+        time_in_force=o.time_in_force.value,
+        expires_at=o.expires_at,
+        extended_hours=o.extended_hours,
+        order_class=o.order_class.value if o.order_class else "simple",
+        created_time=o.submitted_at,
+    )
 
 
 class AlpacaBroker:
@@ -256,12 +285,12 @@ class AlpacaBroker:
         *,
         is_long: bool,
         client_order_id: str,
-    ) -> None:
+    ) -> BrokerOrderInfo:
         if AlpacaBroker.classify_market(symbol) is None:
             msg = f"AlpacaBroker cannot close {symbol!r} — unknown symbol"
             raise ValueError(msg)
         close_side = OrderSide.SELL if is_long else OrderSide.BUY
-        await self._client.submit_order(
+        receipt = await self._client.submit_order(
             OrderRequest(
                 symbol=symbol,
                 qty=abs(qty),
@@ -272,6 +301,7 @@ class AlpacaBroker:
                 position_intent=options_close_intent(symbol, close_side),
             ),
         )
+        return order_info(receipt)
 
     # ── Trade operations (forwarded to the HTTP client) ──────────────────────
 

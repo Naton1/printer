@@ -25,7 +25,8 @@ from printer.brokers.alpaca.broker import AlpacaBroker
 from printer.brokers.alpaca.client import AlpacaAPIError
 from printer.brokers.alpaca.fees import estimate_alpaca_order_fee
 from printer.brokers.kalshi.broker import KalshiBroker
-from printer.brokers.kalshi.client import KalshiAPIError
+from printer.brokers.kalshi.client import KalshiAPIError, _order_from_v2_receipt
+from printer.core.virtual_book import BrokerOrderInfo
 from printer.support.types import MarketType
 from printer.support.utils import ZERO
 from printer.trading.models import (
@@ -43,14 +44,13 @@ from printer.trading.prediction import (
     ContractAction,
     ContractOrder,
     ContractOrderRequest,
-    ContractOrderStatus,
     ContractSide,
     ContractTimeInForce,
     Event,
     Market,
     MarketStatus,
 )
-from tests.helpers import kalshi_test_pem, make_kalshi_settings, make_settings
+from tests.helpers import alpaca_receipt, kalshi_test_pem, make_kalshi_settings, make_settings
 
 
 @pytest.fixture
@@ -71,6 +71,10 @@ def kalshi() -> KalshiBroker:
 
 
 class TestAlpacaCloseLong:
+    @pytest.fixture(autouse=True)
+    def _accepted(self, alpaca: AlpacaBroker) -> None:
+        alpaca._client.submit_order.side_effect = alpaca_receipt  # type: ignore[attr-defined]
+
     async def test_stock_long_submits_sell_day_market(self, alpaca: AlpacaBroker) -> None:
         await alpaca.close_position(
             "AAPL", Decimal("10"), is_long=True, client_order_id="ptr-test-c"
@@ -123,6 +127,51 @@ class TestAlpacaCloseLong:
         )
         request = alpaca._client.submit_order.call_args.args[0]  # type: ignore[attr-defined]
         assert request.client_order_id == "ptr-abc12345-x"
+
+    @pytest.mark.parametrize(
+        ("symbol", "tif"), [("AAPL", "day"), ("BTC/USD", "gtc")], ids=["stock", "crypto"]
+    )
+    async def test_returns_the_receipt(self, alpaca: AlpacaBroker, symbol: str, tif: str) -> None:
+        info = await alpaca.close_position(
+            symbol, Decimal("2"), is_long=True, client_order_id="ptr-abc12345-x"
+        )
+        assert info == BrokerOrderInfo(
+            order_id="order-ptr-abc12345-x",
+            client_order_id="ptr-abc12345-x",
+            symbol=symbol,
+            side=OrderSide.SELL,
+            qty=Decimal("2"),
+            filled_qty=ZERO,
+            filled_avg_price=None,
+            status="pending_new",
+            order_type="market",
+            time_in_force=tif,
+            extended_hours=False,
+        )
+
+    async def test_a_filled_receipt_carries_its_estimated_fee(self, alpaca: AlpacaBroker) -> None:
+        receipt = alpaca_receipt(
+            OrderRequest(symbol="SPY260529C00800000", qty=Decimal("2"), side=OrderSide.SELL)
+        ).model_copy(
+            update={
+                "status": OrderStatus.FILLED,
+                "filled_qty": Decimal("2"),
+                "filled_avg_price": Decimal("2.50"),
+            }
+        )
+        alpaca._client.submit_order.side_effect = None  # type: ignore[attr-defined]
+        alpaca._client.submit_order.return_value = receipt  # type: ignore[attr-defined]
+
+        info = await alpaca.close_position(
+            "SPY260529C00800000", Decimal("2"), is_long=True, client_order_id="ptr-test-c"
+        )
+
+        assert (info.status, info.filled_qty, info.filled_avg_price) == (
+            "filled",
+            Decimal("2"),
+            Decimal("2.50"),
+        )
+        assert info.total_fees == Decimal("0.20")
 
 
 class TestAlpacaSubmitOrderCryptoQuote:
@@ -419,12 +468,27 @@ class TestKalshiResolveCategory:
         )
 
 
+def _close_receipt(kalshi: KalshiBroker, **fields: str) -> None:
+    """Answer each submit with a create receipt of *fields* (filled whole at a YES
+    price of 0.40 by default), parsed as the client parses one."""
+
+    def submit(request: ContractOrderRequest) -> ContractOrder:
+        data = {
+            "order_id": "close-1",
+            "fill_count": str(request.count),
+            "remaining_count": "0",
+            "average_fill_price": "0.40",
+            "average_fee_paid": "0.0100",
+        }
+        return _order_from_v2_receipt(request, data | fields)
+
+    kalshi._client.submit_order.side_effect = submit  # type: ignore[attr-defined]
+
+
 class TestKalshiClosePosition:
     @pytest.fixture(autouse=True)
     def _filled(self, kalshi: KalshiBroker) -> None:
-        kalshi._client.submit_order.return_value = ContractOrder(  # type: ignore[attr-defined]
-            order_id="close-1", status=ContractOrderStatus.EXECUTED, filled_count=1
-        )
+        _close_receipt(kalshi)
 
     async def test_submits_aggressive_sell_ioc_on_yes_side(self, kalshi: KalshiBroker) -> None:
         await kalshi.close_position(
@@ -483,19 +547,64 @@ class TestKalshiClosePosition:
         kalshi._client.submit_order.assert_not_called()  # type: ignore[attr-defined]
 
     @pytest.mark.parametrize(
-        ("status", "filled"),
-        [(ContractOrderStatus.CANCELED, 3), (ContractOrderStatus.RESTING, 0)],
-        ids=["partial", "awaiting-pricing"],
+        ("symbol", "receipt", "expected"),
+        [
+            pytest.param(
+                "T:yes",
+                {},
+                ("executed", Decimal("5"), Decimal("0.40"), Decimal("0.0500")),
+                id="filled",
+            ),
+            pytest.param(
+                "T:no",
+                {},
+                ("executed", Decimal("5"), Decimal("0.60"), Decimal("0.0500")),
+                id="no-side-complement",
+            ),
+            pytest.param(
+                "T:yes",
+                {"fill_count": "3", "remaining_count": "2"},
+                ("canceled", Decimal("3"), Decimal("0.40"), Decimal("0.0300")),
+                id="part-filled",
+            ),
+            # Final with nothing filled: the teardown counts it a failed close.
+            pytest.param(
+                "T:yes",
+                {"fill_count": "0", "remaining_count": "5"},
+                ("canceled", ZERO, None, None),
+                id="nothing-filled",
+            ),
+            # The fill is priced by a later read: the order stays working until then.
+            pytest.param(
+                "T:yes",
+                {"average_fill_price": None, "average_fee_paid": None},
+                ("resting", ZERO, None, None),
+                id="unpriced",
+            ),
+        ],
     )
-    async def test_close_that_filled_some_returns(
-        self, kalshi: KalshiBroker, status: ContractOrderStatus, filled: int
+    async def test_returns_the_receipt(
+        self,
+        kalshi: KalshiBroker,
+        symbol: str,
+        receipt: dict[str, str],
+        expected: tuple[str, Decimal, Decimal | None, Decimal | None],
     ) -> None:
-        kalshi._client.submit_order.return_value = ContractOrder(  # type: ignore[attr-defined]
-            order_id="close-1", status=status, filled_count=filled
+        _close_receipt(kalshi, **receipt)
+
+        info = await kalshi.close_position(
+            symbol, Decimal("5"), is_long=True, client_order_id="ptr-test-c"
         )
-        await kalshi.close_position(
-            "T:yes", Decimal("5"), is_long=True, client_order_id="ptr-test-c"
+
+        assert (info.status, info.filled_qty, info.filled_avg_price, info.total_fees) == expected
+        assert (info.order_id, info.client_order_id, info.symbol, info.side) == (
+            "close-1",
+            "ptr-test-c",
+            symbol,
+            OrderSide.SELL,
         )
+        assert (info.qty, info.order_type, info.time_in_force) == (Decimal("5"), "limit", "ioc")
+        assert info.limit_price == (Decimal("0.01") if symbol.endswith(":yes") else Decimal("0.99"))
 
     async def test_zero_qty_raises(self, kalshi: KalshiBroker) -> None:
         with pytest.raises(ValueError, match="qty must be positive"):
@@ -510,16 +619,6 @@ class TestKalshiClosePosition:
         with pytest.raises(KalshiAPIError):
             await kalshi.close_position(
                 "T:yes", Decimal("5"), is_long=True, client_order_id="ptr-test-c"
-            )
-
-    async def test_close_that_fills_nothing_raises(self, kalshi: KalshiBroker) -> None:
-        """Liquidation must count an IOC close that filled nothing as a failed close."""
-        kalshi._client.submit_order.return_value = ContractOrder(  # type: ignore[attr-defined]
-            order_id="close-1", status=ContractOrderStatus.CANCELED, filled_count=0
-        )
-        with pytest.raises(RuntimeError, match="filled nothing"):
-            await kalshi.close_position(
-                "T:yes", Decimal("3"), is_long=True, client_order_id="ptr-test-c"
             )
 
     async def test_client_order_id_tags_the_close(self, kalshi: KalshiBroker) -> None:
