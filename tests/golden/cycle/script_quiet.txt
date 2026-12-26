@@ -1,6 +1,6 @@
 ## Session Context
 Cycle started: Tuesday, 2026-09-22 15:30 UTC | Cycle: 62 | Session duration: 2w 2d
-Watch script `watch.py`: 147 runs over 3h 0m, no wake; 2 failed (last: exited 1, KeyError: 'bars'). Last output (60s ago):
+Watch script `watch.py`: 147 runs over 3h 0m, none woke you; 2 failed (last: exited 1, KeyError: 'bars'). Last output (60s ago):
   SPY 5m closes: 15:15 598.40, 15:20 598.90, 15:25 599.10
   no close above 600
 

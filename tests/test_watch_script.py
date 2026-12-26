@@ -6,6 +6,7 @@ import asyncio
 import contextlib
 import itertools
 import json
+import re
 import subprocess
 import textwrap
 import time
@@ -17,8 +18,8 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from printer.agents.sleep.numeric_triggers import OptimizedWatcher
-from printer.agents.sleep.trigger_eval import StockSessionState
+from printer.agents.sleep.numeric_triggers import OptimizedWatcher, TruthSocialFeedTrigger
+from printer.agents.sleep.trigger_eval import StockSessionState, TierOneClients
 from printer.agents.sleep.watcher import WatcherConfig, sleep_with_watcher
 from printer.agents.sleep.watcher_spec import (
     ScriptSkip,
@@ -29,8 +30,11 @@ from printer.agents.sleep.watcher_spec import (
 from printer.config import RiskLimits, Settings
 from printer.harnesses.noop import NoOpHarness
 from printer.mcp.run_context import RunContextRegistry, build_watcher_context
+from printer.mcp.tools.research.truth_social import TruthSocialPost
+from printer.prompts.builder import _format_watch_script
 from printer.support.paths import ensure_session_workspace, seed_mcp_tools
 from printer.support.types import AgentRole
+from printer.support.utils import ensure_utc
 from printer.tracking.models import AgentRunRow, WatcherStatus
 from printer.tracking.store import TrackingStore
 from tests.helpers import (
@@ -197,6 +201,8 @@ async def test_wake_line_fires_with_reason_and_output(
         "SPY 5m close 601\nWAKE: SPY closed above 600\n"
         "mcp_tools: 1 of 3 tool calls failed (first: x)"
     )
+    # Its own output is the wake, so no summary of its runs rides along.
+    assert fire.script is None
     [watcher] = await session_watchers(tracking_store, SESSION)
     assert watcher["status"] == WatcherStatus.TRIGGERED
     assert watcher["trigger_details"] == fire.trigger_reason
@@ -215,6 +221,35 @@ async def test_first_run_wake_fires_and_says_so(
     assert isinstance(fire, WatcherTriggerContext)
     assert fire.trigger_reason == (
         "`watch.py` printed on its first run, as you fell asleep: WAKE: SPY closed above 600"
+    )
+
+
+async def test_a_manual_wake_beside_the_scripts_own_fire_carries_its_runs(
+    tracking_store: TrackingStore, registry: MagicMock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The manual wake lands as the script's fire commits, and wins: the script
+    asked for a wake but this isn't it, so its runs ride along."""
+    cycle_id = await _cycle(tracking_store)
+    _write(_WAKE_ON_RUN.format(n=1))
+    wake = asyncio.Event()
+    trigger_watcher = tracking_store.trigger_watcher
+
+    async def wake_on_the_fires_commit(watcher_id: str, trigger_details: str) -> None:
+        await trigger_watcher(watcher_id, trigger_details)
+        wake.set()
+
+    monkeypatch.setattr(tracking_store, "trigger_watcher", wake_on_the_fires_commit)
+
+    fire = await _sleep(tracking_store, cycle_id, _spec(), 30, registry, wake=wake)
+
+    assert isinstance(fire, WatcherTriggerContext)
+    assert fire.trigger_reason == "Manual wake requested"
+    [watcher] = await session_watchers(tracking_store, SESSION)
+    assert (watcher["trigger_details"] or "").endswith("WAKE: SPY closed above 600")
+    assert fire.script is not None and fire.script.completed == 1
+    assert fire.script.last_output == (
+        "SPY 5m close 599\nWAKE: SPY closed above 600\n"
+        "mcp_tools: 1 of 3 tool calls failed (first: x)"
     )
 
 
@@ -341,6 +376,8 @@ async def test_wake_mid_run_kills_the_group_and_records_cancelled(
             result = await asyncio.wait_for(sleeping, 10)
             assert isinstance(result, WatcherTriggerContext)
             assert result.trigger_reason == "Manual wake requested"
+            assert result.script is not None
+            assert (result.script.completed, result.script.failed) == (0, 0)
         case "shutdown":
             sleeping.cancel()
             with pytest.raises(asyncio.CancelledError):
@@ -351,6 +388,262 @@ async def test_wake_mid_run_kills_the_group_and_records_cancelled(
     await _until(lambda: not _alive(script_pid) and not _alive(child_pid))
     [run] = await _runs(tracking_store, cycle_id)
     assert run["status"] == "cancelled"
+
+
+_FAILED_CALL = "mcp_tools: 1 of 3 tool calls failed (first: x)"
+# Counts its runs; the first two print *output* and the tool client's failed-call
+# line and fail when listed in *failing*, and the third outwaits any test.
+_THIRD_RUN_LINGERS = """
+    import pathlib, sys, time
+    counter = pathlib.Path("runs.txt")
+    run = int(counter.read_text()) + 1 if counter.exists() else 1
+    counter.write_text(str(run))
+    if run == 3:
+        pathlib.Path("third").touch()
+        time.sleep(300)
+    print({output!r})
+    print({failed_call!r}, file=sys.stderr)
+    if run in {failing}:
+        raise KeyError("bars")
+"""
+
+
+@pytest.mark.parametrize(
+    ("output", "failing"),
+    [
+        pytest.param("ERR HTTP Error 429: Too Many Requests", (), id="healthy"),
+        pytest.param("SPY 5m close 599.10", (2,), id="one-failed"),
+        pytest.param("SPY 5m close 599.10", (1, 2), id="all-failed"),
+    ],
+)
+async def test_an_early_wake_carries_the_scripts_runs(
+    tracking_store: TrackingStore, registry: MagicMock, output: str, failing: tuple[int, ...]
+) -> None:
+    """Something else wakes the agent mid-run: the wake carries the runs that
+    finished and the last completed one's closing output, failed-call line
+    included, and the run it cut short is cancelled and counted as neither.
+    Each finished run's row keeps its own closing output."""
+    cycle_id = await _cycle(tracking_store)
+    _write(_THIRD_RUN_LINGERS.format(output=output, failed_call=_FAILED_CALL, failing=failing))
+    wake = asyncio.Event()
+    sleeping = asyncio.create_task(
+        _sleep(tracking_store, cycle_id, _spec(prompt="Wake on Fed news"), 120, registry, wake=wake)
+    )
+    await _until((ensure_session_workspace(SESSION) / "third").exists)
+    wake.set()
+    fire = await asyncio.wait_for(sleeping, 10)
+
+    assert isinstance(fire, WatcherTriggerContext)
+    assert fire.trigger_reason == "Manual wake requested"
+    script = fire.script
+    assert script is not None and script.name == "watch.py"
+    assert (script.completed, script.failed) == (2 - len(failing), len(failing))
+    assert script.last_error == ("exited 1\nKeyError: 'bars'" if failing else None)
+    closing = f"{output}\n{_FAILED_CALL}"
+    assert script.last_output == (closing if len(failing) < 2 else None)
+    assert (script.last_output_at is not None) == (len(failing) < 2)
+    assert 0 <= script.duration_seconds < 120
+    runs = await _runs(tracking_store, cycle_id)
+    assert [r["status"] for r in runs] == [
+        *("failed" if n in failing else "completed" for n in (1, 2)),
+        "cancelled",
+    ]
+    for n, run in enumerate(runs[:2], start=1):
+        assert json.loads(run["result_json"] or "") == {
+            "exit_code": 1 if n in failing else 0,
+            "timed_out": False,
+            "stdout_chars": len(output),
+            "wake": False,
+            "output_tail": closing,
+        }
+    assert runs[2]["result_json"] is None
+
+
+# Runs 1 and 2 complete and the runs in *failing* fail, each printing its number;
+# any other run touches a file named for its number, then outwaits any test.
+_NUMBERED_RUNS = """
+    import pathlib, time
+    counter = pathlib.Path("runs.txt")
+    run = int(counter.read_text()) + 1 if counter.exists() else 1
+    counter.write_text(str(run))
+    if run > 2 and run not in {failing}:
+        pathlib.Path(str(run)).touch()
+        time.sleep(300)
+    print(f"run {{run}}\\n  SPY 5m close 599.10")
+    if run in {failing}:
+        raise KeyError("bars")
+"""
+
+
+def _script_line(result: WatcherTriggerContext | WatcherSleepSummary | None) -> str:
+    """The script's line as the woken agent reads it, its durations as ``Ns``."""
+    assert result is not None and result.script is not None
+    return re.sub(r"\b\d+s\b", "Ns", _format_watch_script(result.script, prompt_watched=False))
+
+
+async def _sleep_until_run(
+    store: TrackingStore, cycle_id: str, registry: MagicMock, run: int, *, restart: bool
+) -> WatcherTriggerContext | WatcherSleepSummary | None:
+    """Sleep on ``_NUMBERED_RUNS`` until *run* is in flight, then end the sleep:
+    with a manual wake, or with a restart's cancel, which returns None."""
+    wake = asyncio.Event()
+    sleeping = asyncio.create_task(_sleep(store, cycle_id, _spec(), 120, registry, wake=wake))
+    await _until((ensure_session_workspace(SESSION) / str(run)).exists)
+    if not restart:
+        wake.set()
+        return await asyncio.wait_for(sleeping, 10)
+    sleeping.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await sleeping
+    return None
+
+
+async def test_a_wake_shows_the_last_completed_runs_output(
+    tracking_store: TrackingStore, registry: MagicMock
+) -> None:
+    """The last run to complete, not the failed one after it or the one cut short."""
+    cycle_id = await _cycle(tracking_store)
+    _write(_NUMBERED_RUNS.format(failing=(3,)))
+
+    fire = await _sleep_until_run(tracking_store, cycle_id, registry, 4, restart=False)
+
+    assert _script_line(fire) == (
+        "\nWatch script `watch.py`: 3 runs over Ns, none woke you;"
+        " 1 failed (last: exited 1, KeyError: 'bars'). Last output (Ns ago):"
+        "\n  run 2\n    SPY 5m close 599.10"
+    )
+
+
+@pytest.mark.parametrize(
+    ("failing", "resumed_until", "tally"),
+    [
+        pytest.param((3,), None, "3 runs over Ns, none woke you; 1 failed", id="window-over"),
+        pytest.param((3,), 5, "3 runs over Ns, none woke you; 1 failed", id="none-finished"),
+        pytest.param((3, 5), 6, "4 runs over Ns, none woke you; 2 failed", id="all-failed"),
+    ],
+)
+async def test_a_wake_after_a_restart_shows_the_output_from_before_it(
+    tracking_store: TrackingStore,
+    registry: MagicMock,
+    failing: tuple[int, ...],
+    resumed_until: int | None,
+    tally: str,
+) -> None:
+    """No run completes between the restart and the wake: the last completed run
+    is still the one before it, and the run the restart cut short counts as neither."""
+    cycle_id = await _cycle(tracking_store)
+    _write(_NUMBERED_RUNS.format(failing=failing))
+    await _sleep_until_run(tracking_store, cycle_id, registry, 4, restart=True)
+
+    if resumed_until is None:
+        woken = await _sleep(tracking_store, cycle_id, _spec(), 0, registry)
+    else:
+        woken = await _sleep_until_run(
+            tracking_store, cycle_id, registry, resumed_until, restart=False
+        )
+
+    runs = await _runs(tracking_store, cycle_id)
+    assert runs[3]["status"] == "cancelled"
+    assert woken is not None and woken.script is not None
+    assert woken.script.last_output_at == ensure_utc(runs[1]["ended_at"] or "")
+    assert _script_line(woken) == (
+        f"\nWatch script `watch.py`: {tally} (last: exited 1, KeyError: 'bars')."
+        " Last output (Ns ago):\n  run 2\n    SPY 5m close 599.10"
+    )
+
+
+async def test_a_run_stored_without_its_output_shows_only_the_counts(
+    tracking_store: TrackingStore, registry: MagicMock
+) -> None:
+    """An upgrade mid-sleep leaves completed rows from before they kept their output."""
+    cycle_id = await _cycle(tracking_store)
+    _write(_NUMBERED_RUNS.format(failing=()))
+    await _sleep_until_run(tracking_store, cycle_id, registry, 3, restart=True)
+    for run in (await _runs(tracking_store, cycle_id))[:2]:
+        await tracking_store.update_agent_run(run["id"], result_json='{"exit_code": 0}')
+
+    summary = await _sleep(tracking_store, cycle_id, _spec(), 0, registry)
+
+    assert _script_line(summary) == "\nWatch script `watch.py`: 2 runs over Ns, none woke you"
+
+
+async def test_a_wake_reads_only_its_own_sleeps_runs(
+    tracking_store: TrackingStore, registry: MagicMock
+) -> None:
+    """Not the run of an earlier sleep, nor another session's later one."""
+    earlier = await _cycle(tracking_store)
+    await tracking_store.create_session("s2", "other", "claude_agent_sdk", "opus")
+    cycle_id, other = [
+        await tracking_store.create_cycle(
+            harness="claude_agent_sdk", model="opus", agent_role=AgentRole.AGENT, session_id=session
+        )
+        for session in (SESSION, "s2")
+    ]
+
+    async def stored_run(session: str, cycle: str) -> None:
+        async with tracking_store.agent_run(
+            agent_type=AgentRole.WATCH_SCRIPT, session_id=session, cycle_id=cycle
+        ) as run:
+            run.result_json = json.dumps({"output_tail": f"{session}'s other run"})
+
+    await stored_run(SESSION, earlier)
+    _write(_NUMBERED_RUNS.format(failing=()))
+    await _sleep_until_run(tracking_store, cycle_id, registry, 3, restart=True)
+    await stored_run("s2", other)
+
+    summary = await _sleep(tracking_store, cycle_id, _spec(), 0, registry)
+
+    assert _script_line(summary) == (
+        "\nWatch script `watch.py`: 2 runs over Ns, none woke you. Last output (Ns ago):"
+        "\n  run 2\n    SPY 5m close 599.10"
+    )
+
+
+async def test_a_feed_wake_carries_the_scripts_runs(
+    tracking_store: TrackingStore, registry: MagicMock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A feed fire, like the script's own, wakes through the loops' shared fire;
+    unlike it, it carries the script's runs."""
+    third = ensure_session_workspace(SESSION) / "third"
+    post = TruthSocialPost(
+        id="1",
+        created_at=datetime(2025, 5, 22, 18, 30, tzinfo=UTC),
+        content_text="tariff announcement",
+        url="https://truthsocial.com/...",
+        is_reblog=False,
+        media_urls=[],
+    )
+
+    async def optimize(**_: Any) -> tuple[OptimizedWatcher, str | None]:
+        return OptimizedWatcher(feed_poll_triggers=[TruthSocialFeedTrigger(acct="x")]), None
+
+    @contextlib.asynccontextmanager
+    async def clients(_settings: object, _feeds: object) -> AsyncIterator[AsyncMock]:
+        stream = AsyncMock()
+        # The post lands once the third run is in flight.
+        stream.get_posts_since.side_effect = lambda *_: [post] if third.exists() else []
+        fake = AsyncMock(spec=TierOneClients)
+        fake.get_truth_social_stream.return_value = stream
+        yield fake
+
+    monkeypatch.setattr("printer.agents.sleep.watcher.optimize_watcher", optimize)
+    monkeypatch.setattr("printer.agents.sleep.watcher.tier_one_clients", clients)
+    monkeypatch.setattr(
+        "printer.agents.sleep.watcher._NON_PRICE_TIER1_INTERVAL", timedelta(seconds=0.1)
+    )
+    cycle_id = await _cycle(tracking_store)
+    _write(
+        _THIRD_RUN_LINGERS.format(
+            output="SPY 5m close 599.10", failed_call=_FAILED_CALL, failing=()
+        )
+    )
+
+    fire = await _sleep(
+        tracking_store, cycle_id, _spec(prompt="Wake on tariff posts"), 120, registry
+    )
+
+    assert isinstance(fire, WatcherTriggerContext) and "tariff announcement" in fire.trigger_reason
+    assert fire.script is not None and (fire.script.completed, fire.script.failed) == (2, 0)
 
 
 async def test_window_end_stops_the_loop(
@@ -498,16 +791,23 @@ async def test_summary_keeps_the_last_output_in_whole_lines(
     tracking_store: TrackingStore, registry: MagicMock
 ) -> None:
     """A script that exits 0 while wrong still shows the agent what it printed:
-    the closing whole lines, up to 2,000 chars."""
+    the closing whole lines and the failed-call line, up to 2,000 chars."""
     cycle_id = await _cycle(tracking_store)
-    _write('for i in range(300):\n    print(f"bar {i:03d} close 599.{i % 100:02d}")')
+    _write(
+        f"""
+        import sys
+        for i in range(300):
+            print(f"bar {{i:03d}} close 599.{{i % 100:02d}}")
+        print({_FAILED_CALL!r}, file=sys.stderr)
+        """
+    )
 
     summary = await _sleep(tracking_store, cycle_id, _spec(seconds=60), 2, registry)
 
     assert isinstance(summary, WatcherSleepSummary) and summary.script is not None
     kept = summary.script.last_output
-    assert kept is not None and len(kept) <= 2000
-    lines = kept.splitlines()
-    assert lines[-1] == "bar 299 close 599.99"
-    assert len(lines) == 2001 // len("bar 000 close 599.00\n")
-    assert lines[0] == f"bar {300 - len(lines):03d} close 599.{(300 - len(lines)) % 100:02d}"
+    assert kept is not None and len(kept) <= 2000 < len(kept) + len("bar 000 close 599.00\n")
+    *bars, failed_call = kept.splitlines()
+    assert failed_call == _FAILED_CALL
+    assert bars[-1] == "bar 299 close 599.99"
+    assert bars[0] == f"bar {300 - len(bars):03d} close 599.{(300 - len(bars)) % 100:02d}"

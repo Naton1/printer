@@ -55,9 +55,11 @@
     {% endif %}
     <small class="dim">
         {{- w.symbols | join(', ') }}
+        {%- if w.prompt | trim %}
         &bull; every {{ w.poll_seconds | duration }}
         &bull; {{ latest_watcher_check_count }} check{{ 's' if latest_watcher_check_count != 1 else '' }}
         {%- if latest_watcher_error_count %} <span class="negative">({{ latest_watcher_error_count }} failed)</span>{% endif -%}
+        {%- endif -%}
     </small>
     {% if w.status == 'triggered' and w.trigger_details %}
     <div class="watcher-trigger" style="margin-top:0.5rem;">

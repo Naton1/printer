@@ -8,6 +8,8 @@
     </h1>
 </hgroup>
 <div class="summary-bar">
+    {# A script-only watch runs no judgment checks. #}
+    {% if watcher.prompt | trim %}
     <article data-tooltip="Checks attempted, and how many did not complete">
         <strong>Checks</strong><br>
         {% if watcher_stats and watcher.id in watcher_stats %}
@@ -24,14 +26,17 @@
     <article data-tooltip="Polling interval between checks">
         <strong>Interval</strong><br>{{ watcher.poll_seconds | duration }}
     </article>
+    {% endif %}
     <article data-tooltip="Symbols being monitored">
         <strong>Symbols</strong><br>{{ watcher.symbols | join(', ') }}
     </article>
 </div>
+{% if watcher.prompt | trim %}
 <div class="sidebar-card">
     <h4>Condition</h4>
     <pre class="prewrap">{{ watcher.prompt }}</pre>
 </div>
+{% endif %}
 {% if watcher.baseline %}
 <div class="sidebar-card">
     <h4>Baseline</h4>

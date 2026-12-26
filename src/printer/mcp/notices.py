@@ -31,10 +31,9 @@ ledger), so ``due()`` is pull-only — there is no queue to coordinate.
 
 Gating semantics:
 
-- Scripted strategies get no notices at all: they ``json.loads`` result text,
-  and an injected block would corrupt the parse. (Budget *enforcement* for
-  scripted runs is separately bypassed in ``ToolBudgetMiddleware`` —
-  deterministic code's call volume is by construction.)
+- Scripted runs get no notices at all: they ``json.loads`` result text,
+  and an injected block would corrupt the parse. A budget set on one still
+  binds (a watch script's call limit).
 - The status line's *clock* goes only to roles that act on wall-clock-now
   (trading agent, watcher, their subagents); review/background roles work over
   historical state, where live time is noise. Its *time left* needs a run long
@@ -189,7 +188,7 @@ class RunNotices:
     clock: bool
     time_left_from: datetime | None
     capacity_from: float
-    # False for scripted strategies: no notices of any kind.
+    # False for scripted runs: no notices of any kind.
     deliver: bool
     # Seeded at construction so the first status interval is quiet.
     last_status_at: datetime = field(default_factory=lambda: datetime.now(UTC))

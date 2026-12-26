@@ -912,13 +912,13 @@ def _resumed_quiet() -> CycleFixture:
     )
 
 
-def _script_watch_report() -> CycleReport:
+def _script_watch_report(prompt: str = "") -> CycleReport:
     return CycleReport(
         summary="Flat; waiting for SPY to close a 5-minute bar above 600.",
         next_cycle_plan="Buy the breakout if the close holds.",
         wait_seconds=10800,
         watcher=WatcherSpec(
-            prompt="", symbols=[], baseline="", script="watch.py", script_seconds=60
+            prompt=prompt, symbols=[], baseline="", script="watch.py", script_seconds=60
         ),
     )
 
@@ -981,10 +981,51 @@ def _script_quiet() -> CycleFixture:
                     prompt_watched=False,
                     script=WatchScriptSummary(
                         name="watch.py",
+                        duration_seconds=10800,
                         completed=145,
                         failed=2,
                         last_error="exited 1\nKeyError: 'bars'",
                         last_output="SPY 5m closes: 15:15 598.40, 15:20 598.90, 15:25 599.10\n"
+                        "no close above 600",
+                        last_output_at=NOW - timedelta(minutes=1),
+                    ),
+                ),
+            ),
+            "risk": _NO_LIMITS,
+            "memory": _MEMORY,
+        },
+    )
+
+
+def _script_beside_wake() -> CycleFixture:
+    """A price trigger woke the agent while its watch script was quiet."""
+    live = LiveCycleState(
+        account=_account([]),
+        market_clock=_clock(),
+        positions=[],
+        open_orders=[],
+        notes=_notes(),
+        previous_report_at=NOW - timedelta(minutes=25),
+        session_orders=[],
+    )
+    return CycleFixture(
+        name="script_beside_wake",
+        live=live,
+        kwargs={
+            "arrival": CycleArrival(
+                previous_report=_script_watch_report(prompt="Wake if SPY trades below 597"),
+                cycle_number=63,
+                session_started_at=NOW - timedelta(days=16),
+                trigger_context=WatcherTriggerContext(
+                    watcher_label="Wake if SPY trades below 597",
+                    trigger_reason="stock:SPY mid 596.80 below 597",
+                    market_summary="stock:SPY mid 596.80 below 597",
+                    triggered_at=NOW - timedelta(minutes=1),
+                    script=WatchScriptSummary(
+                        name="watch.py",
+                        duration_seconds=1500,
+                        completed=5,
+                        last_output="SPY 5m closes: 15:15 599.10, 15:20 599.80, 15:25 599.40\n"
                         "no close above 600",
                         last_output_at=NOW - timedelta(minutes=1),
                     ),
@@ -1067,6 +1108,7 @@ CYCLE_FIXTURES: tuple[Callable[[], CycleFixture], ...] = (
     _resumed_quiet,
     _script_wake,
     _script_quiet,
+    _script_beside_wake,
     _held_restricted,
     _multi_market,
 )

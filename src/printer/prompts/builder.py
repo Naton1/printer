@@ -1395,11 +1395,7 @@ def _format_watcher_summary(summary: WatcherSleepSummary) -> str:
     speaks for its own source: a script that ran watched the window even when
     the prompt went unchecked.
     """
-    script = (
-        _format_watch_script(summary.script, summary.duration_seconds, summary.prompt_watched)
-        if summary.script
-        else ""
-    )
+    script = _format_watch_script(summary.script, summary.prompt_watched) if summary.script else ""
     if not summary.prompt_watched:
         return script
     dur = format_duration(summary.duration_seconds, suffix="")
@@ -1496,16 +1492,14 @@ def _format_watcher_summary(summary: WatcherSleepSummary) -> str:
     return line + script
 
 
-def _format_watch_script(
-    script: WatchScriptSummary, duration_seconds: int, prompt_watched: bool
-) -> str:
-    """The watch script's line in a no-wake summary. With no run completed the
-    script observed nothing: alone, the window reads as unwatched; beside a
+def _format_watch_script(script: WatchScriptSummary, prompt_watched: bool) -> str:
+    """The watch script's line on a wake it didn't cause. With no run completed
+    the script observed nothing: alone, the window reads as unwatched; beside a
     watched prompt, only the script's conditions do."""
     name = f"Watch script `{truncate(_one_line(script.name), _SCRIPT_NAME_CLIP)}`"
     if script.skipped is not None:
         return f"\n{name} didn't run: {_SCRIPT_SKIPPED[script.skipped]}"
-    dur = format_duration(duration_seconds, suffix="")
+    dur = format_duration(script.duration_seconds, suffix="")
     runs = pluralize(script.completed + script.failed, "run")
     last = ""
     if script.last_error:
@@ -1520,7 +1514,7 @@ def _format_watch_script(
         unwatched = "its conditions" if prompt_watched else "the window"
         return f"\n{name}: {tally}; treat {unwatched} as unwatched"
     failed = f"; {script.failed} failed{last}" if script.failed else ""
-    line = f"\n{name}: {runs} over {dur}, no wake{failed}"
+    line = f"\n{name}: {runs} over {dur}, none woke you{failed}"
     if script.last_output_at is None:
         return line
     age = format_age(script.last_output_at)
@@ -1857,6 +1851,9 @@ def build_cycle_prompt(
     session_ctx = _format_session_context(arrival.cycle_number, arrival.session_started_at)
     if arrival.watcher_summary is not None:
         session_ctx += _format_watcher_summary(arrival.watcher_summary)
+    if arrival.trigger_context is not None and arrival.trigger_context.script is not None:
+        # Something else woke the agent, so a blind script leaves only its own conditions unwatched.
+        session_ctx += _format_watch_script(arrival.trigger_context.script, prompt_watched=True)
     sections.append(("Session Context", session_ctx))
     # Title covers both carriers — the body labels operator vs system per block.
     _add(

@@ -15,7 +15,8 @@ from pydantic import BaseModel, ConfigDict, Field
 # Seconds between fast-path checks while markets trade. Agent-facing text quotes it.
 FAST_PATH_CHECK_SECONDS = 30
 
-# Tool calls a watch-script run may make. Agent-facing text quotes it.
+# Tool calls a watch-script run may make: it runs on a timer and shares the broker's
+# data allowance with every session. Agent-facing text quotes it.
 WATCH_SCRIPT_CALL_LIMIT = 20
 
 # WatcherSpec's fields that only a deployment running scripts shows its agents.
@@ -109,6 +110,31 @@ class WatcherCheckResult(BaseModel):
     )
 
 
+class WatchScriptSummary(BaseModel):
+    """The watch script's runs, as every wake but the script's own reports them.
+
+    Read from the stored runs, so it spans a restart; a run cut short (by the
+    window's end, a wake or a restart) counts as neither completed nor failed.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    name: str = Field(description="The script as the watcher named it.")
+    duration_seconds: int = Field(description="Seconds since the window's first watcher started.")
+    skipped: ScriptSkip | None = Field(
+        default=None, description="Why the script never ran: the deployment, or its name."
+    )
+    completed: int = Field(default=0, description="Runs that exited 0.")
+    failed: int = Field(default=0, description="Runs that exited nonzero or timed out.")
+    last_error: str | None = Field(default=None, description="The latest failed run's error.")
+    last_output: str | None = Field(
+        default=None, description="The last completed run's closing output."
+    )
+    last_output_at: datetime | None = Field(
+        default=None, description="When the run behind last_output ended."
+    )
+
+
 class WatcherTriggerContext(BaseModel):
     """Injected into the next cycle's prompt when a watcher fires.
 
@@ -122,6 +148,9 @@ class WatcherTriggerContext(BaseModel):
     trigger_reason: str = Field(description="Why the watcher triggered (from WatcherCheckResult).")
     market_summary: str = Field(description="Market snapshot at trigger time.")
     triggered_at: datetime = Field(description="UTC timestamp when the watcher fired.")
+    script: WatchScriptSummary | None = Field(
+        default=None, description="The watch script's runs, when something else woke the agent."
+    )
 
 
 class VetoedFire(BaseModel):
@@ -147,32 +176,6 @@ class AdvisorConsult(BaseModel):
     question: str = Field(description="What the watcher asked.")
     advice: str = Field(description="The advisor's reasoning.")
     at: datetime = Field(description="When the consult completed.")
-
-
-class WatchScriptSummary(BaseModel):
-    """The watch script's part of a no-fire summary.
-
-    Run counts and the last error are read from the stored runs, so they span
-    a restart; a run cut short (by the window's end or a restart) counts as
-    neither completed nor failed. The last output is held in memory, so after
-    a restart it waits for a resumed run to complete.
-    """
-
-    model_config = ConfigDict(frozen=True)
-
-    name: str = Field(description="The script as the watcher named it.")
-    skipped: ScriptSkip | None = Field(
-        default=None, description="Why the script never ran: the deployment, or its name."
-    )
-    completed: int = Field(default=0, description="Runs that exited 0.")
-    failed: int = Field(default=0, description="Runs that exited nonzero or timed out.")
-    last_error: str | None = Field(default=None, description="The latest failed run's error.")
-    last_output: str | None = Field(
-        default=None, description="The last completed run's stdout, its final lines."
-    )
-    last_output_at: datetime | None = Field(
-        default=None, description="When the run behind last_output ended."
-    )
 
 
 class WatcherSleepSummary(BaseModel):

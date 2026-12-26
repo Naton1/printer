@@ -19,9 +19,11 @@
 </section>
 
 {# Checks table (primary content, like cycles table on session page) #}
+{% if watcher.prompt | trim %}
 <section>
     <h3>Checks ({{ watcher_checks|length }})</h3>
     {% include "_watcher/checks_table.html" %}
 </section>
+{% endif %}
 
 {% endblock %}

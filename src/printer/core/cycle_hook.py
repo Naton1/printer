@@ -90,6 +90,12 @@ class ScriptRun:
         ]
 
     @property
+    def failed_calls(self) -> list[str]:
+        """The tool client's failed-call lines from stderr: a clean exit can
+        still carry one, and the output beside it is partial without it."""
+        return [ln for ln in self.stderr.splitlines() if ln.startswith(SCRIPT_FAILURE_PREFIX)]
+
+    @property
     def error(self) -> str | None:
         """Why the run failed, as its row records it; None when it didn't."""
         if self.killed:
@@ -274,7 +280,4 @@ def _format(run: ScriptRun) -> str:
         if stderr_tail := stderr[-_MAX_STDERR_CHARS:]:
             parts.append(stderr_tail)
         return "\n".join(parts)
-    # A clean exit can still carry the script client's failed-call count, and the
-    # output above it is partial without it.
-    failures = [line for line in stderr.splitlines() if line.startswith(SCRIPT_FAILURE_PREFIX)]
-    return "\n".join([output or f"({HOOK_FILENAME} ran and printed nothing)", *failures])
+    return "\n".join([output or f"({HOOK_FILENAME} ran and printed nothing)", *run.failed_calls])

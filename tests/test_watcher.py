@@ -1357,6 +1357,7 @@ class TestSleepWithWatcher:
 
         assert isinstance(result, WatcherTriggerContext)
         assert result.trigger_reason == "Manual wake requested"
+        assert result.script is None
         assert not wake.is_set()
 
     async def test_non_expected_exception_records_error_and_continues(
@@ -3922,7 +3923,8 @@ class TestFeedLoopCursor:
 class TestCommitFire:
     async def test_the_first_fire_stands_and_a_stop_writes_nothing(self) -> None:
         """Two loops firing at once both write the row, and the first one's wake
-        stands; a later fire, or one after a stop, writes nothing and sets nothing."""
+        stands and is returned; a later fire, or one after a stop, writes nothing
+        and sets nothing."""
         writes: list[str] = []
         release = asyncio.Event()
 
@@ -3940,13 +3942,14 @@ class TestCommitFire:
             await asyncio.sleep(0)
         release.set()
 
-        assert await asyncio.gather(*fires) == [True, True]
+        first, second = await asyncio.gather(*fires)
+        assert first is session.fire_ctx and second is None
         assert session.fire_ctx is not None and session.fire_ctx.trigger_reason == "first"
-        assert not await session._commit_fire(label="late", reason="late", summary="late")
+        assert await session._commit_fire(label="late", reason="late", summary="late") is None
         stop = asyncio.Event()
         stop.set()
         stopped = _watcher_session(store, stop_requested=stop)
-        assert not await stopped._commit_fire(label="s", reason="stopped", summary="s")
+        assert await stopped._commit_fire(label="s", reason="stopped", summary="s") is None
         assert writes == ["first", "second"]
         assert stopped.fire_ctx is None and not stopped.fire_event.is_set()
 

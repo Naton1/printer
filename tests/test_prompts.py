@@ -846,13 +846,14 @@ class TestBuildCyclePrompt:
                     "last_error": "exited 1\nKeyError: 'bars'",
                     "last_output": "SPY 10:30 599.40\nno close above 600",
                 },
-                ": 47 runs over 3h 10m, no wake; 2 failed (last: exited 1, KeyError: 'bars')."
-                " Last output (2m ago):\n  SPY 10:30 599.40\n  no close above 600",
+                ": 47 runs over 3h 10m, none woke you; 2 failed (last: exited 1,"
+                " KeyError: 'bars'). Last output (2m ago):\n  SPY 10:30 599.40\n"
+                "  no close above 600",
                 id="quiet",
             ),
             pytest.param(
                 {"completed": 3, "last_output": ""},
-                ": 3 runs over 3h 10m, no wake. Last completed run printed nothing (2m ago)",
+                ": 3 runs over 3h 10m, none woke you. Last completed run printed nothing (2m ago)",
                 id="printed-nothing",
             ),
             pytest.param(
@@ -885,7 +886,9 @@ class TestBuildCyclePrompt:
             duration_seconds=11400,
             symbols=[],
             prompt_watched=False,
-            script=WatchScriptSummary(name="watch.py", last_output_at=output_at, **script),
+            script=WatchScriptSummary(
+                name="watch.py", duration_seconds=11400, last_output_at=output_at, **script
+            ),
         )
         assert _format_watcher_summary(summary) == f"\nWatch script `watch.py`{line}"
 
@@ -898,7 +901,8 @@ class TestBuildCyclePrompt:
                 "Watcher: armed, but the window (15m) ended before the first judgment check came"
                 " due (poll interval 30m). Your watch prompt went unchecked (intended: SPY). Size"
                 " poll_seconds comfortably within your sleep if you want judgment checks\n"
-                "Watch script `watch.py`: 3 runs over 15m, no wake. Last output (60s ago):\n"
+                "Watch script `watch.py`: 3 runs over 15m, none woke you."
+                " Last output (60s ago):\n"
                 "  SPY 5m close 599.10",
                 id="script-ran-prompt-unchecked",
             ),
@@ -907,7 +911,8 @@ class TestBuildCyclePrompt:
                 {"completed": 3, "last_output": "SPY 5m close 599.10"},
                 "Watcher: 2 checks attempted over 15m — none completed. Your watch prompt went"
                 " unchecked (intended: SPY)\n"
-                "Watch script `watch.py`: 3 runs over 15m, no wake. Last output (60s ago):\n"
+                "Watch script `watch.py`: 3 runs over 15m, none woke you."
+                " Last output (60s ago):\n"
                 "  SPY 5m close 599.10",
                 id="script-ran-checks-failed",
             ),
@@ -942,10 +947,37 @@ class TestBuildCyclePrompt:
             duration_seconds=900,
             symbols=["SPY"],
             poll_seconds=1800,
-            script=WatchScriptSummary(name="watch.py", last_output_at=output_at, **script),
+            script=WatchScriptSummary(
+                name="watch.py", duration_seconds=900, last_output_at=output_at, **script
+            ),
             **judgment,
         )
         assert _format_watcher_summary(summary) == f"\n{lines}"
+
+    def test_an_early_wake_shows_the_script_line_in_session_context(self) -> None:
+        """Something else woke the agent: its script's line sits in Session Context,
+        and a blind script leaves only its own conditions unwatched."""
+        trigger = WatcherTriggerContext(
+            watcher_label="Wake if SPY trades below 597",
+            trigger_reason="stock:SPY mid 596.80 below 597",
+            market_summary="",
+            triggered_at=datetime.now(UTC),
+            script=WatchScriptSummary(
+                name="watch.py",
+                duration_seconds=2400,
+                failed=5,
+                last_error="exited 1\nKeyError: 'bars'",
+            ),
+        )
+        ctx = cycle_prompt(
+            live=LiveCycleState(market_clock=None, account=self._make_account()),
+            arrival=make_arrival(trigger_context=trigger),
+        )
+        line = (
+            "\nWatch script `watch.py`: 5 runs over 40m, all failed (last: exited 1,"
+            " KeyError: 'bars'); treat its conditions as unwatched\n"
+        )
+        assert ctx.index("## Session Context") < ctx.index(line) < ctx.index("## Early Wake")
 
     def test_portfolio_state_shown_when_empty(self) -> None:
         ctx = cycle_prompt(

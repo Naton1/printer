@@ -22,11 +22,13 @@
     {% if w_spec.get('script') %}<p class="dim" style="margin:0.5rem 0;">Script <code>{{ w_spec.script }}</code> every {{ w_spec.script_seconds | duration }}</p>{% endif %}
     <small class="dim">
         {{- watcher.symbols | join(', ') }}
+        {%- if watcher.prompt | trim %}
         &bull; every {{ watcher.poll_seconds | duration }}
         {%- if watcher.id in watcher_stats %}
         {%- set ws = watcher_stats[watcher.id] %}
         &bull; {{ ws.check_count }} check{{ 's' if ws.check_count != 1 else '' }}
         {%- if ws.error_count %} <span class="negative">({{ ws.error_count }} failed)</span>{% endif -%}
+        {%- endif -%}
         {%- endif -%}
     </small>
     {% if watcher.status == 'triggered' and watcher.trigger_details %}

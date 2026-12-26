@@ -155,7 +155,8 @@ def _pause_item(events: list[SessionLifecycleEvent], now: datetime) -> LinkedTex
 
 
 async def _watcher_item(store: TrackingStore, session: Session, now: datetime) -> LinkedText | None:
-    """Whether a watcher guards the sleeping session, with its checks so far."""
+    """Whether a watcher guards the sleeping session, with its checks so far (a
+    script-only watch runs none)."""
     if session.status is not SessionStatus.SLEEPING:
         return None
     active = await store.get_active_watchers(session.id)
@@ -163,6 +164,8 @@ async def _watcher_item(store: TrackingStore, session: Session, now: datetime) -
         return None
     watcher = active[0]
     watcher_id = str(watcher["id"])
+    if not watcher["prompt"].strip():
+        return LinkedText("watching", f"/watchers/{watcher_id}")
     stats, check = await asyncio.gather(
         store.get_watcher_check_stats([watcher_id]), store.get_latest_watcher_check(watcher_id)
     )

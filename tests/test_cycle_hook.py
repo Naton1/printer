@@ -123,7 +123,11 @@ class TestRunCycleStartHook:
         assert run["status"] == "completed"
         assert run["error"] is None
         assert run["result_json"] is not None
-        assert json.loads(run["result_json"])["exit_code"] == 0
+        assert json.loads(run["result_json"]) == {
+            "exit_code": 0,
+            "timed_out": False,
+            "stdout_chars": 2,
+        }
 
     async def test_nonzero_exit_records_failed_run(
         self, tmp_path: Path, registry: MagicMock, tracking_store: TrackingStore

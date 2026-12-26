@@ -2306,18 +2306,24 @@ class TestSessionDetailPage:
         self, tracking_store: TrackingStore, make_app: Callable[..., FastAPI]
     ):
         """The watchers row doesn't store the script; both cards read it from the
-        report that set the watcher."""
+        report that set the watcher. A script-only watch runs no judgment checks,
+        so neither card, nor the header's watcher line, shows their interval or count."""
         sid = await seed_session(tracking_store)
         spec = {"prompt": "", "symbols": [], "baseline": "", "script": "watch.py"}
         cid = await seed_report_cycle(tracking_store, sid, watcher={**spec, "script_seconds": 90})
-        await tracking_store.create_watcher(
+        wid = await tracking_store.create_watcher(
             sid, cid, _FakeWatcher(prompt="", symbols=[]), triggers_json=EMPTY_TRIGGERS_JSON
         )
+        await tracking_store.set_next_wake_at(sid, cid, datetime.now(UTC) + timedelta(hours=1))
         app = make_app()
         async with _client(app) as client:
             for url in (f"/partials/sessions/{sid}/output", f"/cycles/{cid}"):
                 html = (await client.get(url)).text
                 assert "Script <code>watch.py</code> every 90s" in html, url
+                assert "every 60s" not in html, url
+                assert "0 checks" not in html, url
+            header = (await client.get(f"/partials/sessions/{sid}/header")).text
+        assert f'<a href="/watchers/{wid}">watching</a>' in header
 
     async def test_restart_gap_is_not_shown_as_an_operator_pause(
         self, tracking_store: TrackingStore, make_app: Callable[..., FastAPI]
@@ -5794,6 +5800,30 @@ class TestWatcherDetailPage:
             assert resp.status_code == 200
             assert "Watch for SPY drop" in resp.text
             assert "Checks" in resp.text
+
+    @pytest.mark.parametrize("prompt", ["Watch for SPY drop > 1%", ""], ids=["prompt", "script"])
+    async def test_shows_judgment_checks_only_when_the_watch_has_a_prompt(
+        self, tracking_store: TrackingStore, make_app: Callable[..., FastAPI], prompt: str
+    ):
+        """A script-only watch runs no judgment checks: its page shows no check count,
+        interval, condition or checks table, and keeps its symbols."""
+        sid = await seed_session(tracking_store)
+        cid = await seed_cycle(tracking_store, sid)
+        wid = await tracking_store.create_watcher(
+            sid, cid, _FakeWatcher(prompt=prompt), triggers_json=EMPTY_TRIGGERS_JSON
+        )
+        app = make_app()
+        async with _client(app) as client:
+            html = (await client.get(f"/watchers/{wid}")).text
+        judged = [
+            "<strong>Checks</strong>",
+            "<strong>Avg Duration</strong>",
+            "<strong>Interval</strong><br>60s",
+            "<h4>Condition</h4>",
+            "<h3>Checks (0)</h3>",
+        ]
+        assert [s for s in judged if s in html] == (judged if prompt else [])
+        assert "<strong>Symbols</strong><br>SPY, QQQ" in html
 
     async def test_404(self, make_app: Callable[..., FastAPI]):
         app = make_app()

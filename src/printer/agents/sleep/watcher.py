@@ -13,6 +13,7 @@ Public API (used by the sleep phase / prompts / models):
 """
 
 import asyncio
+import json
 from collections import deque
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
@@ -80,18 +81,25 @@ from printer.mcp.tools.meta.advisor import (
 from printer.prompts.template import render
 from printer.support.alerts import AlertEvent, AlertManager
 from printer.support.backoff import exponential_backoff
-from printer.support.paths import SCRIPT_FAILURE_PREFIX, ensure_session_workspace
+from printer.support.paths import ensure_session_workspace
 from printer.support.text import truncate
 from printer.support.types import AgentHarnessType, AgentRole, FeedSource
 from printer.support.utils import (
     DATETIME_FORMAT_FULL,
     cancel_and_gather,
+    ensure_utc,
     error_text,
     format_duration,
     generate_id,
     pluralize,
 )
-from printer.tracking.models import AgentRunStatus, ToolCallRecord, WatcherCheckStatus
+from printer.tracking.models import (
+    AgentRunRow,
+    AgentRunStatus,
+    ToolCallRecord,
+    WatcherCheckStatus,
+    WatchWindow,
+)
 from printer.tracking.store import TrackingStore
 from printer.trading.models import Quote
 
@@ -157,7 +165,8 @@ _TIER1_VETO_HISTORY_SHOWN = 8
 # A watch script's stdout line that asks for a wake.
 _WAKE_PREFIX = "WAKE:"
 # Bounds on what a watch-script run hands on: its wake line and stderr's last
-# line, the wake's output snapshot, and the output a quiet window's summary keeps.
+# line, its own wake's output snapshot, and the closing output other wakes show
+# and its row keeps.
 _SCRIPT_LINE_CHARS = 300
 _SCRIPT_WAKE_OUTPUT_CHARS = 4_000
 _SCRIPT_LAST_OUTPUT_CHARS = 2_000
@@ -243,16 +252,35 @@ def _wake_line(run: ScriptRun) -> str | None:
     return None if line is None else truncate(line, _SCRIPT_LINE_CHARS)
 
 
+def _closing_output(run: ScriptRun) -> str:
+    """The run's closing output as a wake shows it and its row keeps it: the
+    whole lines that end stdout, then the failed-call lines, within
+    _SCRIPT_LAST_OUTPUT_CHARS."""
+    lines = [*run.stdout.splitlines(), *run.failed_calls]
+    return _last_lines("\n".join(lines), _SCRIPT_LAST_OUTPUT_CHARS)
+
+
 def _watch_run_record(run: ScriptRun) -> RunRecord:
-    """A watch run's row: whether it asked for a wake, and a failure's error with
-    any output cap it passed and stderr's last line (a traceback's exception)
-    added."""
-    result_json = run.result_json(wake=_wake_line(run) is not None)
+    """A watch run's row: whether it asked for a wake, its closing output, and a
+    failure's error with any output cap it passed and stderr's last line (a
+    traceback's exception) added."""
+    result_json = run.result_json(
+        wake=_wake_line(run) is not None, output_tail=_closing_output(run)
+    )
     if run.error is None:
         return result_json, None
     lines = [*run.error.splitlines(), *run.overflows]
     last = truncate(run.stderr.splitlines()[-1], _SCRIPT_LINE_CHARS) if run.stderr else ""
     return result_json, "\n".join([*lines, last] if last and last not in lines else lines)
+
+
+def _stored_output(row: AgentRunRow) -> tuple[str, datetime] | tuple[None, None]:
+    """The closing output a finished run's *row* keeps, and when the run ended;
+    None for both on a row from before runs kept it."""
+    output, ended_at = json.loads(row["result_json"] or "{}").get("output_tail"), row["ended_at"]
+    if output is None or ended_at is None:
+        return None, None
+    return output, ensure_utc(ended_at)
 
 
 def _last_lines(text: str, limit: int) -> str:
@@ -445,9 +473,8 @@ class _WatcherSession:
     feed_seen_candidates: set[str] = dataclass_field(default_factory=set)
     # False for a script-only watch: no judgment checks run.
     prompt_watched: bool = True
-    # The last completed watch-script run's closing output, and when it ended.
-    script_output: str | None = None
-    script_output_at: datetime | None = None
+    # The script's own fire, once it won.
+    script_fire: WatcherTriggerContext | None = None
 
     async def run_llm_check(self, remaining: float) -> WatcherTriggerContext | None:
         """Run one LLM watcher check; persist it; return a trigger iff it fired.
@@ -764,9 +791,11 @@ class _WatcherSession:
     def has_numeric_tier1_triggers(self) -> bool:
         return bool(self.price_triggers or self.order_fill_triggers or self.order_terminal_triggers)
 
-    async def _commit_fire(self, *, label: str, reason: str, summary: str) -> bool:
+    async def _commit_fire(
+        self, *, label: str, reason: str, summary: str
+    ) -> WatcherTriggerContext | None:
         """Wake on a loop's fire unless a stop or an earlier fire came first;
-        returns whether this fire's watcher row was written.
+        returns the context this fire published, None when one came first.
 
         Another loop's earlier fire stands, as trigger_watcher only updates an
         active row. A Tier-1 or judgment fire can still race this one: if this
@@ -774,21 +803,22 @@ class _WatcherSession:
         the agent wakes on theirs.
         """
         if self.stop_requested.is_set() or self.fire_event.is_set():
-            return False
+            return None
         # Commit the DB row BEFORE setting the fire event. Otherwise the
         # coordinator can return + run expire_session_watchers while our
         # trigger_watcher is still in flight, racing on WHERE status='active'
         # and leaving the row EXPIRED despite the agent waking on this fire.
         await self.store.trigger_watcher(self.watcher_id, reason)
-        if not self.fire_event.is_set():
-            self.fire_ctx = WatcherTriggerContext(
-                watcher_label=label,
-                trigger_reason=reason,
-                market_summary=summary,
-                triggered_at=datetime.now(UTC),
-            )
-            self.fire_event.set()
-        return True
+        if self.fire_event.is_set():
+            return None
+        self.fire_ctx = WatcherTriggerContext(
+            watcher_label=label,
+            trigger_reason=reason,
+            market_summary=summary,
+            triggered_at=datetime.now(UTC),
+        )
+        self.fire_event.set()
+        return self.fire_ctx
 
     async def setup_triggers(
         self,
@@ -1116,9 +1146,10 @@ class _WatcherSession:
                         feed_log.info("feed_item_dropped_unchecked", candidate_id=candidate.id)
                     continue
                 label = (trigger.relevance_query or candidate.reason)[:100]
-                if await self._commit_fire(
+                fired = await self._commit_fire(
                     label=label, reason=candidate.reason, summary=candidate.summary
-                ):
+                )
+                if fired is not None:
                     feed_log.info("feed_fire", candidate_id=candidate.id, reason=candidate.reason)
                 return
 
@@ -1144,7 +1175,10 @@ class _WatcherSession:
             first = False
             if wake is not None:
                 reason, output = wake
-                if await self._commit_fire(label=spec.script[:100], reason=reason, summary=output):
+                self.script_fire = await self._commit_fire(
+                    label=spec.script[:100], reason=reason, summary=output
+                )
+                if self.script_fire is not None:
                     self.log.info("watch_script_fire", watcher_id=self.watcher_id, reason=reason)
                 return
             next_run = datetime.now(UTC) + timedelta(seconds=spec.script_seconds)
@@ -1178,15 +1212,10 @@ class _WatcherSession:
             store=self.store,
             record=_watch_run_record,
         )
-        if run.failed:
-            return None
-        self.script_output = _last_lines(run.stdout, _SCRIPT_LAST_OUTPUT_CHARS)
-        self.script_output_at = datetime.now(UTC)
         if (wake := _wake_line(run)) is None:
             return None
         printed = "printed on its first run, as you fell asleep" if first else "printed"
-        failures = [ln for ln in run.stderr.splitlines() if ln.startswith(SCRIPT_FAILURE_PREFIX)]
-        output = "\n".join([truncate(run.stdout, _SCRIPT_WAKE_OUTPUT_CHARS), *failures])
+        output = "\n".join([truncate(run.stdout, _SCRIPT_WAKE_OUTPUT_CHARS), *run.failed_calls])
         return f"`{spec.script}` {printed}: {wake}", output
 
     async def build_summary(self) -> WatcherSleepSummary:
@@ -1206,7 +1235,7 @@ class _WatcherSession:
         failed = [c for c in checks if c.error]
         completed = [c for c in checks if not c.error]
         completed_ids = {c.id for c in completed}
-        opened = min(self.wall_start, window.first_armed_at or self.wall_start)
+        opened = self._opened(window)
         summary = WatcherSleepSummary(
             check_count=len(checks),
             duration_seconds=int((datetime.now(UTC) - opened).total_seconds()),
@@ -1253,26 +1282,43 @@ class _WatcherSession:
             )
         return summary
 
+    async def wake_report(self, trigger: WatcherTriggerContext) -> WatcherTriggerContext:
+        """*trigger* with the watch script's runs, unless the script fired it.
+        Call once the script's loop has ended, so a run cut short is recorded."""
+        if not self.config.spec.script or trigger is self.script_fire:
+            return trigger
+        window = await self.store.get_watch_window(self.config.session_id, self.config.cycle_id)
+        return trigger.model_copy(
+            update={"script": await self._script_summary(self._opened(window))}
+        )
+
+    def _opened(self, window: WatchWindow) -> datetime:
+        """When the sleep's watch began: its first watcher's arming, or this
+        watcher's start if earlier."""
+        return min(self.wall_start, window.first_armed_at or self.wall_start)
+
     async def _script_summary(self, opened: datetime) -> WatchScriptSummary:
         """The watch script's runs since *opened*, the window's first arming."""
-        name = self.config.spec.script
+        name, now = self.config.spec.script, datetime.now(UTC)
+        duration_seconds = int((now - opened).total_seconds())
         if (skip := _script_skip(name, self.settings)) is not None:
-            return WatchScriptSummary(name=name, skipped=skip)
+            return WatchScriptSummary(name=name, duration_seconds=duration_seconds, skipped=skip)
         runs = [
             r
-            for r in await self.store.list_agent_runs_started(
-                AgentRole.WATCH_SCRIPT, opened, datetime.now(UTC)
-            )
+            for r in await self.store.list_agent_runs_started(AgentRole.WATCH_SCRIPT, opened, now)
             if r["session_id"] == self.config.session_id and r["cycle_id"] == self.config.cycle_id
         ]
+        completed = [r for r in runs if r["status"] == AgentRunStatus.COMPLETED]
         failed = [r for r in runs if r["status"] == AgentRunStatus.FAILED]
+        last_output, last_output_at = _stored_output(completed[-1]) if completed else (None, None)
         return WatchScriptSummary(
             name=name,
-            completed=sum(r["status"] == AgentRunStatus.COMPLETED for r in runs),
+            duration_seconds=duration_seconds,
+            completed=len(completed),
             failed=len(failed),
             last_error=failed[-1]["error"] if failed else None,
-            last_output=self.script_output,
-            last_output_at=self.script_output_at,
+            last_output=last_output,
+            last_output_at=last_output_at,
         )
 
     async def _persist_check(
@@ -1353,7 +1399,8 @@ async def sleep_with_watcher(
     prompt it runs alone, with no optimizer pass and no judgment checks.
 
     Returns:
-        WatcherTriggerContext — watcher triggered or manual wake requested
+        WatcherTriggerContext — watcher triggered or manual wake requested,
+            with the watch script's runs unless the script fired
         WatcherSleepSummary — watcher window completed without a trigger
             (including windows that ended before the first check came due)
         None — the window ran out under a no-op harness, or a stop interrupted
@@ -1457,7 +1504,7 @@ async def sleep_with_watcher(
                 # Before the clients close, so no feed task polls a closed one.
                 await cancel_and_gather(*feed_tasks, script_task)
             if trigger is not None:
-                return trigger
+                return await sess.wake_report(trigger)
     finally:
         await store.expire_session_watchers(session_id)
 
