@@ -47,7 +47,7 @@ class WorldHeadline(BaseModel):
     title: str
 
 
-# ── Feed fetcher ───────────────────────────────────────────────────────────
+# ── Feed fetcher ─────────────────────────────────────────────────────────────
 
 
 class _RssClient(AsyncHttpClient):
@@ -77,7 +77,7 @@ def _parse_rss(data: bytes) -> list[WorldHeadline]:
             continue
         try:
             published_at = parsedate_to_datetime(pub_raw)
-        except TypeError, ValueError:
+        except (TypeError, ValueError):
             continue
         if published_at.tzinfo is None:
             published_at = published_at.replace(tzinfo=UTC)
@@ -118,7 +118,7 @@ def _merge_and_rank(
 _cache: TtlCache[list[WorldHeadline]] = TtlCache(_CACHE_TTL_SECONDS, name="world_news")
 
 
-# ── Top-level fetcher ──────────────────────────────────────────────────────
+# ── Top-level fetcher ────────────────────────────────────────────────────────
 
 
 async def fetch_world_headlines() -> list[WorldHeadline] | None:
