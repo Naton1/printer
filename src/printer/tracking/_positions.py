@@ -28,6 +28,7 @@ from printer.tracking._helpers import (
 from printer.tracking._orders import OrderVersionsMixin
 from printer.tracking.models import (
     FINISHED_CYCLE_STATUSES,
+    BookedCoinFee,
     FeeCorrection,
     FillEvent,
     IncomeCredit,
@@ -207,19 +208,115 @@ class PositionsMixin(OrderVersionsMixin):
                 "WHERE session_id = ? AND symbol = ?",
                 (str(new_realized), now, session_id, symbol),
             )
-            await self._conn.execute(
-                "INSERT INTO fee_corrections (id, session_id, order_id, symbol, fees_before, "
-                "fees_after, corrected_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (
-                    generate_id(),
-                    session_id,
-                    order_id,
-                    symbol,
-                    str(fees_before),
-                    str(total_fees),
-                    now,
-                ),
+            await self._journal_fee_correction(
+                now, session_id, symbol, order_id, fees_before, total_fees
             )
+
+    async def record_coin_fee_correction(
+        self,
+        *,
+        session_id: str,
+        symbol: str,
+        order_id: str,
+        fees: Decimal,
+        qty: Decimal,
+        avg_entry_price: Decimal,
+        fee_in_base_before: Decimal,
+        fee_in_base_after: Decimal,
+    ) -> None:
+        """Set a crypto buy's position to *qty* at *avg_entry_price* for a true-up of
+        its coin fee, and journal it with the order's dollar *fees* unchanged.
+
+        One transaction and one timestamp. Raises RuntimeError when the position
+        row is missing.
+        """
+        now = _now_iso()
+        async with self._transaction():
+            cursor = await self._conn.execute(
+                "UPDATE session_positions SET qty = ?, avg_entry_price = ?, updated_at = ? "
+                "WHERE session_id = ? AND symbol = ?",
+                (str(qty), str(avg_entry_price), now, session_id, symbol),
+            )
+            if cursor.rowcount != 1:
+                raise RuntimeError(f"No {symbol} position in session {session_id} to correct")
+            await self._journal_fee_correction(
+                now,
+                session_id,
+                symbol,
+                order_id,
+                fees,
+                fees,
+                fee_in_base_before=fee_in_base_before,
+                fee_in_base_after=fee_in_base_after,
+            )
+
+    async def _journal_fee_correction(
+        self,
+        now: str,
+        session_id: str,
+        symbol: str,
+        order_id: str,
+        fees_before: Decimal,
+        fees_after: Decimal,
+        *,
+        fee_in_base_before: Decimal | None = None,
+        fee_in_base_after: Decimal | None = None,
+    ) -> None:
+        await self._conn.execute(
+            "INSERT INTO fee_corrections (id, session_id, order_id, symbol, fees_before, "
+            "fees_after, fee_in_base_before, fee_in_base_after, corrected_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                generate_id(),
+                session_id,
+                order_id,
+                symbol,
+                str(fees_before),
+                str(fees_after),
+                _opt_str(fee_in_base_before),
+                _opt_str(fee_in_base_after),
+                now,
+            ),
+        )
+
+    async def get_booked_coin_fee(self, session_id: str, order_id: str) -> BookedCoinFee | None:
+        """An order's coin fee as booked: its latest coin correction's figure, else
+        the sum of its fills' — and when it first filled. None while unfilled or
+        when a fill predates the fee journal."""
+        cursor = await self._conn.execute(
+            "SELECT fee_in_base_after FROM fee_corrections WHERE session_id = ? "
+            "AND order_id = ? AND fee_in_base_after IS NOT NULL "
+            "ORDER BY corrected_at DESC, rowid DESC LIMIT 1",
+            (session_id, order_id),
+        )
+        corrected = await cursor.fetchone()
+        cursor = await self._conn.execute(
+            "SELECT fee_in_base, timestamp FROM fill_events "
+            "WHERE session_id = ? AND order_id = ? ORDER BY timestamp",
+            (session_id, order_id),
+        )
+        fills = list(await cursor.fetchall())
+        if not fills:
+            return None
+        first_fill = _parse_dt(fills[0]["timestamp"])
+        if corrected is not None:
+            return BookedCoinFee(Decimal(corrected["fee_in_base_after"]), first_fill)
+        if any(f["fee_in_base"] is None for f in fills):
+            return None
+        return BookedCoinFee(sum((Decimal(f["fee_in_base"]) for f in fills), ZERO), first_fill)
+
+    async def adjusted_or_settled_since(
+        self, session_id: str, symbol: str, since: datetime
+    ) -> bool:
+        """Whether the session's *symbol* position took a position adjustment or a
+        settlement after *since*."""
+        params = (session_id, symbol, _ts(since))
+        return await self._exists(
+            "SELECT 1 FROM position_adjustments WHERE session_id = ? AND symbol = ? "
+            "AND adjusted_at > ? UNION ALL SELECT 1 FROM settlements "
+            "WHERE session_id = ? AND symbol = ? AND settled_at > ?",
+            params + params,
+        )
 
     async def record_settlement(
         self,
@@ -536,9 +633,13 @@ class PositionsMixin(OrderVersionsMixin):
             raise RuntimeError(f"No order {order_id}")
         return Decimal(row[0])
 
-    async def get_fee_corrections_for_replay(self, session_id: str) -> list[FeeCorrection]:
-        """All fee corrections for a session in application order."""
-        rows = await self._journal_for_replay("fee_corrections", "corrected_at", session_id, None)
+    async def get_fee_corrections_for_replay(
+        self, session_id: str, *, symbols: list[str] | None = None
+    ) -> list[FeeCorrection]:
+        """A session's fee corrections — all, or *symbols*' — in application order."""
+        rows = await self._journal_for_replay(
+            "fee_corrections", "corrected_at", session_id, symbols
+        )
         return [row_to_fee_correction(r) for r in rows]
 
     async def count_fill_events_for_symbol_since(self, symbol: str, since: datetime) -> int:

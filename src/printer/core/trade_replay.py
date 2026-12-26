@@ -1,9 +1,9 @@
 """Round trips and position-effect labels replayed from a session's fill journal.
 
-The book applies fills, settlements and split adjustments in journal order
-(``ledger_check.in_application_order``), so trips are matched in that order
-rather than order placement, and each lot opens through the book's own fill
-math. Matching is FIFO per symbol, which keeps each trip tied to the entry
+The book applies fills, settlements, split adjustments and coin fee corrections
+in journal order (``ledger_check.in_application_order``), so trips are matched in
+that order rather than order placement, and each lot opens and moves through the
+book's own math. Matching is FIFO per symbol, which keeps each trip tied to the entry
 order it closed; the ledger is average-cost, so a symbol's trips sum to its
 realized P&L once it is flat, excluding dividend credits, which reach realized
 P&L but not trips.
@@ -19,10 +19,16 @@ from decimal import Decimal
 from typing import TYPE_CHECKING, NamedTuple
 
 from printer.core.ledger_check import in_application_order
-from printer.core.virtual_book import apply_buy_fill, apply_position_adjustment, apply_sell_fill
+from printer.core.virtual_book import (
+    apply_buy_fill,
+    apply_coin_fee_correction,
+    apply_position_adjustment,
+    apply_sell_fill,
+)
 from printer.support.utils import ZERO, is_options_symbol, parse_occ
 from printer.tracking.metrics import RoundTrip, is_equity_symbol
 from printer.tracking.models import (
+    FeeCorrection,
     FillEvent,
     OrderFee,
     OrderLog,
@@ -42,6 +48,7 @@ class TradeJournal(NamedTuple):
     fills: list[FillEvent]  # application order
     settlements: list[SettlementRecord]  # application order
     adjustments: list[PositionAdjustment]  # application order
+    corrections: list[FeeCorrection]  # application order
     fees: list[OrderFee]  # the orders' own fees
 
 
@@ -50,10 +57,11 @@ async def load_trade_journal(
 ) -> TradeJournal:
     """A session's trade journal: all of it, or *symbols*' under the store's
     symbol filter (a bare prediction ticker covers both of its books)."""
-    fills, settlements, adjustments = await asyncio.gather(
+    fills, settlements, adjustments, corrections = await asyncio.gather(
         store.get_fill_events_for_replay(session_id, symbols=symbols),
         store.get_settlements_for_replay(session_id, symbols=symbols),
         store.get_position_adjustments_for_replay(session_id, symbols=symbols),
+        store.get_fee_corrections_for_replay(session_id, symbols=symbols),
     )
     # Orders last: a fill is journaled only after its order row exists, so every
     # fill read above has its order in this read, even with writes in between.
@@ -61,7 +69,7 @@ async def load_trade_journal(
         store.get_session_orders(session_id, symbols=symbols),
         store.get_order_fees_for_replay(session_id, symbols=symbols),
     )
-    return TradeJournal(orders, fills, settlements, adjustments, fees)
+    return TradeJournal(orders, fills, settlements, adjustments, corrections, fees)
 
 
 class TradeReplay(NamedTuple):
@@ -174,6 +182,27 @@ class _SymbolBook:
             lot.qty, lot.price = apply_position_adjustment(lot.qty, lot.price, old_rate, new_rate)
         self.lots[-1].qty += target - self.open_qty
 
+    def correct_coin(self, order_id: str, delta: Decimal) -> None:
+        """Apply a coin fee correction of *delta* to the open lots at kept cost: an
+        addition to *order_id*'s newest open lot, else the newest; a removal from
+        that lot, then the others newest first, dropping each it empties. Raises
+        ValueError with no open lot or for a removal beyond the open quantity."""
+        if not self.lots or self.open_qty + delta < ZERO:
+            raise ValueError(f"{self.symbol}: a coin fee correction of {delta} past its open lots")
+        newest = reversed(self.lots)
+        first = next((lot for lot in newest if lot.order_id == order_id), self.lots[-1])
+        if delta > ZERO:
+            first.qty, first.price = apply_coin_fee_correction(first.qty, first.price, delta)
+            return
+        remaining = -delta
+        for lot in (first, *(lot for lot in reversed(self.lots) if lot is not first)):
+            piece = min(lot.qty, remaining)
+            lot.qty, lot.price = apply_coin_fee_correction(lot.qty, lot.price, -piece)
+            remaining -= piece
+            if remaining == ZERO:
+                break
+        self.lots = deque(lot for lot in self.lots if lot.qty > ZERO)
+
 
 def _fee_per_unit(
     order: OrderLog, own_fees: dict[str, Decimal], own_qty: dict[str, Decimal]
@@ -195,8 +224,9 @@ def replay_trades(journal: TradeJournal) -> TradeReplay:
 
     Each fill first closes opposite-side lots FIFO, then opens its remainder;
     a settlement closes its qty of open lots FIFO at the settlement price; a split
-    rescales the open lots. Fees are each order's own fees spread over its
-    fills, so fee corrections (already folded into them) need no replay. A
+    rescales the open lots; a coin fee correction moves them
+    (``_SymbolBook.correct_coin``). Fees are each order's own fees spread over its
+    fills, so dollar fee corrections (already folded into them) need no replay. A
     trip is one entry order matched against one exit order or one settlement.
     Equity orders are labelled by the strict majority of their fills: a buy
     that mostly closed short lots is ``cover``, a sell that mostly opened
@@ -217,7 +247,9 @@ def replay_trades(journal: TradeJournal) -> TradeReplay:
             book = books[symbol] = _SymbolBook(symbol)
         return book
 
-    for event in in_application_order(journal.fills, journal.settlements, journal.adjustments):
+    for event in in_application_order(
+        journal.fills, journal.settlements, journal.adjustments, journal.corrections
+    ):
         match event:
             case FillEvent():
                 book = book_for(event.symbol)
@@ -251,6 +283,9 @@ def replay_trades(journal: TradeJournal) -> TradeReplay:
                 )
             case PositionAdjustment():
                 book_for(event.symbol).rescale(event.old_rate, event.new_rate)
+            case FeeCorrection():
+                if event.coin_delta:
+                    book_for(event.symbol).correct_coin(event.order_id, event.coin_delta)
             case _:
                 raise ValueError(f"Unexpected trade journal event: {type(event).__name__}")
 

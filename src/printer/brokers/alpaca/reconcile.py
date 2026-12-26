@@ -10,8 +10,8 @@ broker. A pass covers every session at once, in this order:
 
 A full pass goes on to:
 
-3. Crypto fees: sell fees, charged in dollars, trued up to the broker's
-   actuals; buy fees, taken in the coin, keep the taker-rate estimate.
+3. Crypto fees, trued up to the broker's fee records: a sell's, charged in
+   dollars, in its fees; a buy's, taken in the coin, in the position it filled.
 4. Orphans: a session's orders the broker has and its book doesn't.
 5. Expired options: settled at intrinsic value once the broker drops them.
 6. Drift: books against broker positions, announced splits applied.
@@ -87,10 +87,10 @@ _CA_LOOKBACK = timedelta(days=30)
 # wide enough to bridge a holiday-shifted OCC expiry date.
 _EXPIRY_BAR_LOOKBACK_DAYS = 5
 
-# CFEE activities land same-day, so this only needs to cover downtime and
-# stop/resume gaps before the next full pass corrects the fills; the bound
-# keeps old high-volume sessions under the activities page cap. Fills whose
-# sessions get no full pass within the window keep their estimated fee.
+# CFEE records post seconds after their fills, so this only needs to cover
+# downtime, stop/resume gaps and a coin correction held back while a sell of the
+# coin works; the bound keeps the read under the activities page cap for longer.
+# An order whose records age out of it keeps its estimated fee.
 _FEE_LOOKBACK = timedelta(days=30)
 
 # Orphans are recovered within one full pass of creation, so the order fetch
@@ -277,7 +277,7 @@ async def _reconcile_alpaca_sessions(
     if not full:
         return
 
-    await _true_up_crypto_fees(vbook, broker, sessions, oldest_start, log)
+    await _true_up_crypto_fees(vbook, broker, sessions, oldest_start, all_orders, log)
 
     broker_infos = _build_orphan_broker_infos(all_orders)
     for sid, session in sessions.items():
@@ -301,32 +301,47 @@ async def _true_up_crypto_fees(
     broker: AlpacaBroker,
     sessions: dict[str, Session],
     oldest_start: datetime,
+    all_orders: list[Order],
     log: structlog.stdlib.BoundLogger,
 ) -> None:
-    """True up crypto fees from actual CFEE activities, when a session trades crypto.
+    """True up crypto fees to the broker's fee records, when a session trades crypto.
 
     Alpaca doesn't report fees on orders, so every crypto fill books the taker-rate
-    estimate; the activities feed attributes actual USD fees per order_id
-    (live-verified; equity FEE rows are daily aggregates and stay estimated).
-    Full passes only — fee bookkeeping doesn't need the fast-tick cadence.
+    estimate; the fee records carry each execution's actual per order_id
+    (live-verified; equity FEE rows are daily aggregates and stay estimated). A
+    sell's dollars true up its fees, a buy's coin its position. From a read the
+    page cap cut, only the orders of this pass's batch submitted from its cut are
+    trued. Full passes only — fee bookkeeping doesn't need the fast-tick cadence.
     """
-    if any(MarketType.CRYPTO in s.market_types for s in sessions.values()):
-        fee_after = max(oldest_start, datetime.now(UTC) - _FEE_LOOKBACK)
-        try:
-            actual_fees = await broker.get_crypto_fee_activities(fee_after.isoformat())
-        except Exception as e:
-            log.warning("crypto_fee_activities_failed", error=error_text(e))
-            actual_fees = {}
-        corrected = 0
-        for order_id, actual in actual_fees.items():
+    if not any(MarketType.CRYPTO in s.market_types for s in sessions.values()):
+        return
+    fee_after = max(oldest_start, datetime.now(UTC) - _FEE_LOOKBACK)
+    try:
+        fees = await broker.get_crypto_fee_activities(fee_after.isoformat())
+    except Exception as e:
+        log.warning("crypto_fee_activities_failed", error=error_text(e))
+        return
+    usd, coin = fees.usd, fees.coin
+    if (cut := fees.complete_after) is not None:
+        # An order's records are all dated after its submission, so from the cut
+        # on they were read whole. An order not in the batch has no submission
+        # time to go by (orders.created_at is an orphan's recovery time).
+        whole = {o.id for o in all_orders if o.submitted_at is not None and o.submitted_at >= cut}
+        usd = {k: v for k, v in usd.items() if k in whole}
+        coin = {k: v for k, v in coin.items() if k in whole}
+        if not usd and not coin:
+            log.warning("crypto_fee_activities_page_cap", complete_after=cut.isoformat())
+    corrected = 0
+    for correct, actuals in ((vbook.correct_fill_fee, usd), (vbook.correct_coin_fee, coin)):
+        for order_id, actual in actuals.items():
             # One order's broken ledger state mustn't hold back the others' true-ups.
             try:
-                if await vbook.correct_fill_fee(order_id, actual):
+                if await correct(order_id, actual):
                     corrected += 1
             except Exception:
                 log.error("crypto_fee_correction_failed", order_id=order_id, exc_info=True)
-        if corrected:
-            log.info("crypto_fees_corrected", count=corrected)
+    if corrected:
+        log.info("crypto_fees_corrected", count=corrected)
 
 
 def _build_orphan_broker_infos(all_orders: list[Order]) -> list[BrokerOrderInfo]:

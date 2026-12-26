@@ -86,7 +86,7 @@ def _journal(*orders: OrderLog, settlements: tuple[SettlementRecord, ...] = ()) 
         if o.filled_qty and o.filled_avg_price is not None
     ]
     newest_first = sorted(orders, key=lambda o: o.created_at, reverse=True)
-    return TradeJournal(newest_first, fills, list(settlements), [], [])
+    return TradeJournal(newest_first, fills, list(settlements), [], [], [])
 
 
 def _trips(*orders: OrderLog, settlements: tuple[SettlementRecord, ...] = ()) -> list[RoundTrip]:

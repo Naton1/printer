@@ -42,6 +42,7 @@ from printer.agents.sleep.health import SleepAgentHealth
 from printer.agents.sleep.numeric_triggers import OptimizedWatcher
 from printer.agents.sleep.relevance import EmbeddingGate
 from printer.brokers import SessionBrokers
+from printer.brokers.alpaca.client import CryptoFees
 from printer.brokers.kalshi.broker import KalshiBroker
 from printer.config import RiskLimits, Settings
 from printer.core.manager import StrategyManager
@@ -1053,7 +1054,7 @@ def mock_alpaca_client() -> AsyncMock:
     mock = AsyncMock()
     mock.name = BrokerName.ALPACA
     now = datetime.now(UTC)
-    mock.get_crypto_fee_activities.return_value = {}
+    mock.get_crypto_fee_activities.return_value = CryptoFees({}, {}, None)
     mock.get_corporate_actions.return_value = []
     mock.get_income_activities.return_value = []
     mock.get_clock.return_value = MarketClock(

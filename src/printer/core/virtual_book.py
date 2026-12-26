@@ -26,6 +26,7 @@ from printer.support.utils import (
     position_unit_price,
 )
 from printer.tracking.models import (
+    IN_CYCLE_SESSION_STATUSES,
     AdjustmentKind,
     AdjustmentSource,
     IncomeCredit,
@@ -154,6 +155,23 @@ def apply_buy_fill(
     return new_qty, new_avg, new_realized
 
 
+def apply_coin_fee_correction(
+    qty: Decimal, avg: Decimal, delta: Decimal
+) -> tuple[Decimal, Decimal]:
+    """Move a long position by *delta* coin at kept cost basis: a crypto buy's coin
+    fee as booked less the broker's (positive adds coin, negative removes it).
+
+    Returns the new ``(qty, avg)``, the avg rounded to 8 places and kept when the
+    qty is 0. Raises ValueError below 0.
+    """
+    new_qty = qty + delta
+    if new_qty < ZERO:
+        raise ValueError(f"A coin fee correction of {delta} takes {qty} below zero")
+    if new_qty == ZERO:
+        return new_qty, avg
+    return new_qty, (qty * avg / new_qty).quantize(_PRICE_QUANT)
+
+
 def apply_sell_fill(
     old_qty: Decimal,
     old_avg: Decimal,
@@ -183,6 +201,12 @@ def apply_sell_fill(
     # Extending an existing short — weight the short entry like a long add.
     new_avg = ((-old_qty * old_avg + open_qty * price) / -new_qty).quantize(_PRICE_QUANT)
     return new_qty, new_avg, new_realized
+
+
+def _fees_final(order: OrderLog) -> bool:
+    """Whether *order*'s fees can no longer accrue: it is terminal and, if it was
+    replaced, its final fills are settled (a late fill books its estimate)."""
+    return order.status in TERMINAL_ORDER_STATUSES and order.replacement_fill_checked != 0
 
 
 def drift_holders(drift: ReconciliationDrift) -> str:
@@ -960,16 +984,12 @@ class VirtualBook:
         """
         # Read outside the lock only to identify the position key.
         order = await self._store.get_session_order(order_id)
-        if order is None or order.status not in TERMINAL_ORDER_STATUSES:
+        if order is None or not _fees_final(order):
             return False
         async with self._fill_locks[(order.session_id, order.symbol)]:
             # Re-read under lock so the check runs against fresh state (mirrors record_fill).
             order = await self._store.get_session_order(order_id)
-            if (
-                order is None
-                or order.status not in TERMINAL_ORDER_STATUSES
-                or order.replacement_fill_checked == 0
-            ):
+            if order is None or not _fees_final(order):
                 return False
             recorded = order.total_fees
             corrected = actual_fee + await self._store.get_opening_fees(order_id)
@@ -985,6 +1005,93 @@ class VirtualBook:
             corrected=str(corrected),
         )
         return True
+
+    async def correct_coin_fee(self, order_id: str, actual: Decimal) -> bool:
+        """True up a crypto buy's coin fee to *actual*, the sum of the broker's
+        per-execution records of it: the position the buy filled into moves by
+        the coin fee booked less *actual*, at kept cost basis, and the correction
+        is journaled, so later passes no-op. Returns whether it wrote.
+
+        Checked on fresh reads under the position's fill lock. Waits while the
+        order's fees can still accrue (``_fees_final``) or a cycle is in flight (an
+        exit could be sized on the old quantity, or be at the broker and not yet
+        recorded); for coin it adds, also until its last fill is
+        ``_DRIFT_PERSISTENCE`` old (records can post in parts) and while a sell of
+        the coin works; for coin it removes, while it would leave less than the
+        session's working sells need, or less than nothing (the broker fills them
+        from the account, which can hold more than the book). Never
+        applies once the position is not the one the buy's fills left: open,
+        opened no later than its first fill, neither adjusted nor settled since.
+        A missing order (its session deleted) or a fill from before the fee
+        journal is a no-op; a sell raises, since only a buy's fee is taken in
+        the coin.
+        """
+        # Read outside the lock only to identify the position key.
+        order = await self._store.get_session_order(order_id)
+        if order is None or not _fees_final(order):
+            return False
+        session_id, symbol = order.session_id, order.symbol
+        async with self._fill_locks[(session_id, symbol)]:
+            order = await self._store.get_session_order(order_id)
+            if order is None or not _fees_final(order):
+                return False
+            if order.side != OrderSide.BUY:
+                raise ValueError(f"Coin fee records for sell order {order_id}")
+            booked = await self._store.get_booked_coin_fee(session_id, order_id)
+            if booked is None or booked.fee == actual:
+                return False
+            delta = booked.fee - actual
+            first_fill = booked.first_fill
+            row = await self._store.get_session_position(session_id, symbol)
+            if (
+                row is None
+                or row["qty"] <= ZERO
+                or row["opened_at"] is None
+                or row["opened_at"] > first_fill
+                or await self._store.adjusted_or_settled_since(session_id, symbol, first_fill)
+            ):
+                return False
+            session = await self._store.get_session(session_id)
+            if session is None or session.status in IN_CYCLE_SESSION_STATUSES:
+                return False
+            if delta > ZERO and not await self._coin_may_be_added(order):
+                return False
+            if delta < ZERO and row["qty"] + delta < await self._store.get_pending_sell_qty(
+                session_id, symbol
+            ):
+                return False
+            qty, avg = apply_coin_fee_correction(row["qty"], row["avg_entry_price"], delta)
+            await self._store.record_coin_fee_correction(
+                session_id=session_id,
+                symbol=symbol,
+                order_id=order_id,
+                fees=order.total_fees,
+                qty=qty,
+                avg_entry_price=avg,
+                fee_in_base_before=booked.fee,
+                fee_in_base_after=actual,
+            )
+        self._log.info(
+            "coin_fee_corrected",
+            order_id=order_id,
+            session_id=session_id,
+            symbol=symbol,
+            booked=str(booked.fee),
+            actual=str(actual),
+            qty_before=str(row["qty"]),
+            qty_after=str(qty),
+        )
+        return True
+
+    async def _coin_may_be_added(self, order: OrderLog) -> bool:
+        """Whether coin may be added to *order*'s position now: its last fill is
+        ``_DRIFT_PERSISTENCE`` old and no sell of the coin works."""
+        if order.filled_at is None:
+            raise RuntimeError(f"Order {order.order_id} has fills but no filled_at")
+        if datetime.now(UTC) - order.filled_at < _DRIFT_PERSISTENCE:
+            return False
+        working = await self._store.get_open_symbol_orders(order.session_id, order.symbol)
+        return all(o.side != OrderSide.SELL for o in working)
 
     async def record_settlement(
         self,

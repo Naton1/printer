@@ -11,7 +11,8 @@ other. Mismatches are logged and alerted, never auto-corrected.
 This deliberately reuses ``apply_buy_fill``/``apply_sell_fill``: it verifies
 journal↔ledger *integrity*, not the fill formulas — those have their own unit
 tests. Each fill applies the USD fee and base-asset fee it journaled, and each
-fee correction moves realized by the fees it replaced minus the new ones.
+fee correction moves realized by the fees it replaced minus the new ones, and a
+crypto buy's position by its coin delta (``apply_coin_fee_correction``).
 Fills recorded before fees were journaled carry none: the part of an order's
 ``total_fees`` the journals don't account for is its residual, subtracted from
 realized as a lump. A replacement's own fees leave out those of the fills it
@@ -40,7 +41,12 @@ from typing import NamedTuple
 
 import structlog
 
-from printer.core.virtual_book import apply_buy_fill, apply_position_adjustment, apply_sell_fill
+from printer.core.virtual_book import (
+    apply_buy_fill,
+    apply_coin_fee_correction,
+    apply_position_adjustment,
+    apply_sell_fill,
+)
 from printer.support.alerts import AlertEvent, AlertManager
 from printer.support.utils import ZERO, is_crypto_symbol
 from printer.tracking.models import (
@@ -179,6 +185,8 @@ def replay_position(
                 qty, avg = apply_position_adjustment(qty, avg, event.old_rate, event.new_rate)
             case FeeCorrection():
                 realized += event.fees_before - event.fees_after
+                if event.coin_delta:
+                    qty, avg = apply_coin_fee_correction(qty, avg, event.coin_delta)
             case IncomeCredit():
                 realized += event.amount
             case _:

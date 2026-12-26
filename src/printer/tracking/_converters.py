@@ -204,6 +204,8 @@ def row_to_fee_correction(row: aiosqlite.Row) -> FeeCorrection:
         fees_before=Decimal(row["fees_before"]),
         fees_after=Decimal(row["fees_after"]),
         corrected_at=_parse_dt(row["corrected_at"]),
+        fee_in_base_before=opt_decimal(row["fee_in_base_before"]),
+        fee_in_base_after=opt_decimal(row["fee_in_base_after"]),
     )
 
 

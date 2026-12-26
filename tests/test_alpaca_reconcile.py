@@ -135,7 +135,7 @@ class TestReconcileAlpacaPhaseGating:
     async def test_full_pass_with_sessions_runs_drift_exactly_once(
         self, tracking_store: TrackingStore
     ) -> None:
-        """The session path runs phase 3 itself; the global fallback must not double-run it."""
+        """The session path runs drift itself; the global fallback must not run it again."""
         vbook = VirtualBook(tracking_store)
         broker = mock_alpaca_client()
         await reconcile_alpaca(
@@ -151,7 +151,8 @@ class TestReconcileAlpacaPhaseGating:
     async def test_failed_pending_reconcile_skips_drift(
         self, tracking_store: TrackingStore
     ) -> None:
-        """A failed phase 1 leaves the book stale, so unbooked fills would read as drift."""
+        """A failed pending reconcile leaves the book stale, so unbooked fills would read
+        as drift."""
         vbook = VirtualBook(tracking_store)
         vbook.reconcile_pending_orders = AsyncMock(  # type: ignore[method-assign]
             side_effect=RuntimeError("db unavailable")

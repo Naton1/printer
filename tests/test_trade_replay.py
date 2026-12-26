@@ -20,10 +20,10 @@ from printer.core.trade_replay import (
 )
 from printer.core.virtual_book import AdjustmentPlan, VirtualBook
 from printer.dashboard.routes._data import fetch_cycle_realized_pnl
-from printer.support.types import AgentRole
+from printer.support.types import AgentRole, MarketType
 from printer.support.utils import ZERO
 from printer.tracking.metrics import RoundTrip
-from printer.tracking.models import FillEvent, OrderLog
+from printer.tracking.models import FeeCorrection, FillEvent, OrderLog
 from printer.tracking.store import TrackingStore
 from printer.trading.models import OrderSide
 from tests.helpers import store_clock
@@ -279,7 +279,7 @@ class TestFillOrder:
             total_qty=Decimal("1"),
         )
         with pytest.raises(KeyError):
-            replay_trades(TradeJournal([], [fill], [], [], []))
+            replay_trades(TradeJournal([], [fill], [], [], [], []))
 
 
 class TestSplits:
@@ -497,6 +497,107 @@ class TestBookBasis:
         await _order(vbook, "t1", "TSLA", SELL, "7")
         await _fill(vbook, "t1", "7", "130", "0.07")  # short
         await check("TSLA")
+
+
+class TestCoinFeeCorrections:
+    """A crypto buy's coin fee true-up moves its open lots at kept cost, as it
+    moves the book. Each fill books 0.000025 of coin fee; lots open one per fill."""
+
+    @pytest.fixture
+    def broker(self) -> Mock:
+        return Mock(estimate_fee_in_base=Mock(return_value=Decimal("0.000025")))
+
+    @staticmethod
+    async def _buys(
+        store: TrackingStore, vbook: VirtualBook, broker: Mock, *buys: tuple[str, str, str]
+    ) -> None:
+        """Filled buys of (order, cumulative qty per fill, price), booked minutes ago
+        in a session now asleep."""
+        await store.create_session(_SID, "strat", "t", "m", MarketType.CRYPTO)
+        await store.mark_session_sleeping(_SID)
+        with store_clock(datetime.now(UTC) - timedelta(minutes=10)):
+            for order_id, fills, price in buys:
+                cumulative = fills.split(",")
+                await _order(vbook, order_id, "BTC/USD", BUY, cumulative[-1])
+                for total in cumulative:
+                    await _fill(vbook, order_id, total, price, broker=broker)
+                await vbook.record_order_status(order_id, "filled")
+
+    async def test_an_addition_goes_to_its_orders_newest_lot(
+        self, tracking_store: TrackingStore, vbook: VirtualBook, broker: Mock
+    ) -> None:
+        await self._buys(
+            tracking_store, vbook, broker, ("b1", "0.01,0.02", "100"), ("b2", "0.01", "110")
+        )
+        assert await vbook.correct_coin_fee("b1", Decimal("0.00003"))
+        for exit_id, sold in (("s1", "0.009975"), ("s2", "0.009995"), ("s3", "0.009975")):
+            await _trade(vbook, exit_id, "BTC/USD", SELL, sold, "120")
+
+        rts = (await _replay(tracking_store)).round_trips
+        assert [(rt.entry_order_id, rt.exit_order_id, rt.qty) for rt in rts] == [
+            ("b1", "s1", Decimal("0.009975")),
+            ("b1", "s2", Decimal("0.009995")),
+            ("b2", "s3", Decimal("0.009975")),
+        ]
+        qty, _, realized = await _ledger(tracking_store, "BTC/USD")
+        assert qty == ZERO
+        assert abs(_pnl(rts) - realized) <= _TOL
+
+    async def test_a_removal_spills_to_the_newest_lots_dropping_the_one_it_empties(
+        self, tracking_store: TrackingStore, vbook: VirtualBook, broker: Mock
+    ) -> None:
+        """A sale leaves b1 a billionth; its records take two billionths more."""
+        await self._buys(
+            tracking_store,
+            vbook,
+            broker,
+            ("b1", "0.01", "100"),
+            ("b2", "0.01", "105"),
+            ("b3", "0.01", "110"),
+        )
+        await _trade(vbook, "s1", "BTC/USD", SELL, "0.009974999", "120")
+        assert await vbook.correct_coin_fee("b1", Decimal("0.000025002"))
+        await _trade(vbook, "s2", "BTC/USD", SELL, "0.019949999", "120")
+
+        rts = (await _replay(tracking_store)).round_trips
+        assert [(rt.entry_order_id, rt.exit_order_id, rt.qty) for rt in rts] == [
+            ("b1", "s1", Decimal("0.009974999")),
+            ("b2", "s2", Decimal("0.009975")),
+            ("b3", "s2", Decimal("0.009974999")),
+        ]
+        qty, _, realized = await _ledger(tracking_store, "BTC/USD")
+        assert qty == ZERO
+        assert abs(_pnl(rts) - realized) <= _TOL
+
+    async def test_a_correction_past_the_open_lots_raises(
+        self, tracking_store: TrackingStore, vbook: VirtualBook, broker: Mock
+    ) -> None:
+        """Only a journal that disagrees with itself can hold one."""
+        await self._buys(tracking_store, vbook, broker, ("b1", "0.01", "100"))
+        await _trade(vbook, "s1", "BTC/USD", SELL, "0.009974999", "120")
+        journal = await load_trade_journal(tracking_store, _SID)
+
+        def corrected(booked: str, actual: str) -> TradeJournal:
+            correction = FeeCorrection(
+                id="c1",
+                session_id=_SID,
+                order_id="b1",
+                symbol="BTC/USD",
+                fees_before=ZERO,
+                fees_after=ZERO,
+                fee_in_base_before=Decimal(booked),
+                fee_in_base_after=Decimal(actual),
+                corrected_at=datetime.now(UTC) + timedelta(seconds=1),
+            )
+            return journal._replace(corrections=[correction])
+
+        assert len(replay_trades(corrected("0.000025", "0.000025001")).round_trips) == 1
+        with pytest.raises(ValueError, match="past its open lots"):
+            replay_trades(corrected("0.000025", "0.000025002"))
+        await _trade(vbook, "s2", "BTC/USD", SELL, "0.000000001", "120")
+        journal = await load_trade_journal(tracking_store, _SID)
+        with pytest.raises(ValueError, match="past its open lots"):
+            replay_trades(corrected("0.000025", "0.000015"))
 
 
 class TestLoadTradeJournal:

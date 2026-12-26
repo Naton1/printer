@@ -619,6 +619,9 @@ class SessionStatus(StrEnum):
 LIVE_SESSION_STATUSES = frozenset(
     {SessionStatus.RUNNING, SessionStatus.SLEEPING, SessionStatus.STOPPING}
 )
+# Running from a cycle's start until the session goes to sleep; stopping while a stop
+# waits for the cycle to end.
+IN_CYCLE_SESSION_STATUSES = frozenset({SessionStatus.RUNNING, SessionStatus.STOPPING})
 
 
 class LifecycleEvent(StrEnum):
@@ -1006,10 +1009,18 @@ class OrderFee(NamedTuple):
     filled_at: datetime | None
 
 
+class BookedCoinFee(NamedTuple):
+    """A crypto buy's coin fee as the book holds it, and when the buy first filled."""
+
+    fee: Decimal
+    first_fill: datetime
+
+
 class FeeCorrection(BaseModel):
     """A journaled true-up of an order's fees to the broker-reported actual.
 
-    Realized P&L moved by ``fees_before - fees_after`` at ``corrected_at``.
+    Realized P&L moved by ``fees_before - fees_after`` at ``corrected_at``, and a
+    crypto buy's position by ``coin_delta`` at kept cost basis.
     """
 
     id: str
@@ -1019,6 +1030,17 @@ class FeeCorrection(BaseModel):
     fees_before: Decimal
     fees_after: Decimal
     corrected_at: datetime
+    # A crypto buy's coin fee as booked and as the broker's records have it; None
+    # on a dollar correction.
+    fee_in_base_before: Decimal | None = None
+    fee_in_base_after: Decimal | None = None
+
+    @property
+    def coin_delta(self) -> Decimal:
+        """The coin the correction added to the position (negative: removed)."""
+        if self.fee_in_base_before is None or self.fee_in_base_after is None:
+            return ZERO
+        return self.fee_in_base_before - self.fee_in_base_after
 
 
 class IncomeCredit(BaseModel):

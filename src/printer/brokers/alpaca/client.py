@@ -5,9 +5,9 @@ Live read-only probe: ``uv run s probe_clients``
 """
 
 import re
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
-from typing import Any
+from typing import Any, NamedTuple
 
 import httpx
 import structlog
@@ -76,6 +76,16 @@ _REC_DATE = re.compile(r"Rec Date:\s*(\d{4}-\d{2}-\d{2})")
 _CORPORATE_ACTIONS_URL = "https://data.alpaca.markets/v1/corporate-actions"
 _TRADING_BASE_PAPER = "https://paper-api.alpaca.markets"
 _TRADING_BASE_LIVE = "https://api.alpaca.markets"
+
+
+class CryptoFees(NamedTuple):
+    """The account's crypto fee records (CFEE), summed per order_id."""
+
+    usd: dict[str, Decimal]  # charged in dollars: a sell's
+    coin: dict[str, Decimal]  # taken in the coin: a buy's
+    # None for a whole read. When the page cap cut it: from when every order's
+    # records are in it whole (see get_crypto_fee_activities).
+    complete_after: datetime | None
 
 
 class AlpacaAPIError(BrokerAPIError):
@@ -397,8 +407,7 @@ class AlpacaClient(AsyncHttpClient):
         """All orders submitted after *after* (ISO timestamp), following
         ``until`` pagination past the per-request row cap.
 
-        Unlike ``get_crypto_fee_activities`` (partial sums are wrong), a
-        capped or stalled fetch returns the partial set — consumers treat a
+        A capped or stalled fetch returns the partial set — consumers treat a
         missing order as unrecovered, never as evidence of absence. For the same
         reason an order that won't parse (a time in force or status the model
         lacks, e.g. one placed outside Printer) is logged and left out, so it
@@ -472,30 +481,37 @@ class AlpacaClient(AsyncHttpClient):
             params["page_token"] = data[-1]["id"]
         return rows, True
 
-    async def get_crypto_fee_activities(self, after: str) -> dict[str, Decimal]:
-        """Actual USD crypto fees (CFEE) per order_id since *after* (ISO date), summed.
+    async def get_crypto_fee_activities(self, after: str) -> CryptoFees:
+        """Actual crypto fees (CFEE) per order_id since *after* (ISO date), summed.
 
-        Returns empty when the page cap is hit — rows come newest-first, so no
-        per-order sum from a capped fetch is provably complete.
+        The broker files one record per execution under the order that took it. A
+        coin record (``symbol`` set) takes its fee in the coin as a negative
+        ``qty``; any other carries it in dollars as a negative ``net_amount``.
+        Rows without an ``order_id`` are skipped.
 
-        Only USD-denominated entries carry the fee in ``net_amount`` (negative);
-        base-asset entries (``symbol`` set, fee taken in crypto qty) and rows
-        without an ``order_id`` are skipped — they can't be attributed to an
-        order's USD fee total.
+        Rows page newest day first, by an id that leads with the record's date
+        (``YYYYMMDD``) but in no time order within a day. So a read the page cap
+        cut holds every day after the date in its last row's id whole:
+        ``complete_after`` is 00:00 UTC two days after that date (the record date
+        may be New York's), and only an order submitted from then has its sums
+        complete.
         """
         rows, capped = await self._get_activities("CFEE", after)
-        if capped:
-            logger.warning("crypto_fee_activities_page_cap", pages=_ACTIVITIES_MAX_PAGES)
-            return {}
-        fees: dict[str, Decimal] = {}
+        usd: dict[str, Decimal] = {}
+        coin: dict[str, Decimal] = {}
         for item in rows:
             order_id = item.get("order_id")
-            if not order_id or item.get("symbol"):
+            if not order_id:
                 continue
-            amount = -to_decimal(item.get("net_amount") or 0)
-            if amount > 0:
-                fees[order_id] = fees.get(order_id, ZERO) + amount
-        return fees
+            if item.get("symbol"):
+                coin[order_id] = coin.get(order_id, ZERO) - to_decimal(item["qty"])
+            elif (amount := -to_decimal(item.get("net_amount") or 0)) > 0:
+                usd[order_id] = usd.get(order_id, ZERO) + amount
+        complete_after = None
+        if capped:
+            last_day = datetime.strptime(rows[-1]["id"][:8], "%Y%m%d").replace(tzinfo=UTC)
+            complete_after = last_day + timedelta(days=2)
+        return CryptoFees(usd, coin, complete_after)
 
     async def get_income_activities(self, after: str) -> list[IncomeActivity]:
         """Executed DIV-family activities since *after* (ISO date), newest first.

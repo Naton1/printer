@@ -10,6 +10,7 @@ import pytest
 import structlog.testing
 
 from printer.support.types import AgentRole
+from printer.support.utils import ZERO
 from printer.tracking.migrate import (
     MigrationError,
     SchemaVersionError,
@@ -18,6 +19,7 @@ from printer.tracking.migrate import (
     user_version,
 )
 from printer.tracking.migrations import Migration, get_migrations
+from printer.tracking.models import FeeCorrection
 from printer.tracking.store import TrackingStore
 
 
@@ -1751,3 +1753,49 @@ class TestMigration0106SessionsFailingReason:
                 assert [tuple(r) for r in await cursor.fetchall()] == [
                     ("s1", "2026-12-18T01:00:00+00:00", None)
                 ]
+
+
+class TestMigration0107CoinFeeCorrections:
+    """m0107 adds fee_corrections' coin columns as DDL only: a correction from
+    before reads with them NULL and moves no coin. It also indexes both journals
+    by order."""
+
+    async def test_an_earlier_correction_reads_as_a_dollar_one(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        db = tmp_path / "earlier.db"
+        async with aiosqlite.connect(db) as conn:
+            import printer.tracking.migrate as mod
+
+            earlier = [m for m in get_migrations() if m.version <= 106]
+            monkeypatch.setattr(mod, "get_migrations", lambda: earlier)
+            await apply_migrations(conn)
+            await conn.execute(
+                "INSERT INTO fee_corrections (id, session_id, order_id, symbol, fees_before, "
+                "fees_after, corrected_at) VALUES ('c1', 's1', 'o1', 'BTC/USD', '2.50', "
+                "'1.50', '2026-12-01T14:00:00+00:00')"
+            )
+            await conn.commit()
+            monkeypatch.undo()
+
+        async with await TrackingStore.create(db_path=db) as store:
+            [correction] = await store.get_fee_corrections_for_replay("s1")
+            cursor = await store._conn.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'index' "
+                "AND tbl_name IN ('fill_events', 'fee_corrections')"
+            )
+            indexes = {row[0] for row in await cursor.fetchall()}
+
+        assert correction == FeeCorrection.model_validate(
+            {
+                "id": "c1",
+                "session_id": "s1",
+                "order_id": "o1",
+                "symbol": "BTC/USD",
+                "fees_before": "2.50",
+                "fees_after": "1.50",
+                "corrected_at": "2026-12-01T14:00:00+00:00",
+            }
+        )
+        assert correction.coin_delta == ZERO
+        assert {"idx_fill_events_session_order", "idx_fee_corrections_session_order"} <= indexes

@@ -1,5 +1,6 @@
 """Tests for AlpacaClient conversion functions and retry logic."""
 
+import uuid
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from typing import Any, ClassVar
@@ -14,6 +15,7 @@ from printer.brokers.alpaca.client import (
     _ORDERS_MAX_PAGES,
     AlpacaAPIError,
     AlpacaClient,
+    CryptoFees,
     _build_order_body,
     _position_side,
     parse_order,
@@ -489,33 +491,60 @@ class TestAlpacaClientSubmitOrder:
         assert result.symbol == "AAPL"
 
 
+def _cfee_row(order_id: str | None, day: str = "20261103", **fields: str) -> dict[str, Any]:
+    """A CFEE activity row as Alpaca returns it, dated *day* (``YYYYMMDD``): a dollar
+    record, or a coin one given a ``symbol`` and ``qty``."""
+    iso_day = f"{day[:4]}-{day[4:6]}-{day[6:]}"
+    return {
+        "id": f"{day}000000000::{uuid.uuid4()}",
+        "activity_type": "CFEE",
+        "order_id": order_id,
+        "date": iso_day,
+        "created_at": f"{iso_day}T14:05:41.208113Z",
+        "net_amount": "0",
+        "description": "Coin Pair Transaction Fee (USD)",
+        "status": "executed",
+        "currency": "USD",
+        **fields,
+    }
+
+
+def _coin_row(order_id: str | None, qty: str) -> dict[str, Any]:
+    return _cfee_row(
+        order_id,
+        symbol="BTCUSD",
+        qty=qty,
+        price="61000.5",
+        description="Coin Pair Transaction Fee (Non USD)",
+    )
+
+
 class TestAlpacaClientCryptoFeeActivities:
-    async def test_sums_usd_fees_per_order_skipping_unattributable(self) -> None:
-        """Shapes observed live: USD CFEE rows carry order_id + negative
-        net_amount; base-asset rows have symbol/qty; equity-style rows lack
-        order_id entirely."""
+    async def test_sums_each_orders_dollar_and_coin_records(self) -> None:
+        """One record per execution: a buy's in the coin (a negative qty rounded up
+        at 9 places), a sell's in dollars (a negative net_amount); rows without an
+        order_id are skipped."""
         client = _make_client()
         client._http.request = AsyncMock(
             return_value=_mock_response(
                 json_data=[
-                    {"activity_type": "CFEE", "order_id": "o1", "net_amount": "-2.13"},
-                    {"activity_type": "CFEE", "order_id": "o1", "net_amount": "-0.50"},
-                    {"activity_type": "CFEE", "order_id": "o2", "net_amount": "-1.00"},
-                    # Base-asset fee (symbol set) — taken in crypto qty, skip.
-                    {
-                        "activity_type": "CFEE",
-                        "order_id": "o3",
-                        "symbol": "ETHUSD",
-                        "qty": "-0.0007",
-                        "net_amount": "0",
-                    },
-                    # Unattributed — skip.
-                    {"activity_type": "CFEE", "order_id": None, "net_amount": "-9.99"},
+                    _coin_row("b1", "-0.00000504"),  # a taker execution
+                    _coin_row("b1", "-0.000000401"),  # and a resting one
+                    _coin_row("b2", "-0.000025"),
+                    _cfee_row("s1", net_amount="-0.23"),
+                    _cfee_row("s1", net_amount="-0.04"),
+                    _cfee_row("s2", net_amount="0"),
+                    _coin_row(None, "-0.000001"),
+                    _cfee_row(None, net_amount="-9.99"),
                 ]
             )
         )
-        fees = await client.get_crypto_fee_activities("2026-01-01")
-        assert fees == {"o1": Decimal("2.63"), "o2": Decimal("1.00")}
+        fees = await client.get_crypto_fee_activities("2026-10-22")
+        assert fees == CryptoFees(
+            usd={"s1": Decimal("0.27")},
+            coin={"b1": Decimal("0.000005441"), "b2": Decimal("0.000025")},
+            complete_after=None,
+        )
 
 
 class TestAlpacaClientCancelOrder:
@@ -1027,34 +1056,37 @@ class TestAlpacaClientCryptoFeeActivitiesPagination:
 
         fees = await client.get_crypto_fee_activities("2026-01-01")
 
-        assert fees == {"o1": Decimal("101.00"), "o2": Decimal("3.00")}
+        assert fees == CryptoFees({"o1": Decimal("101.00"), "o2": Decimal("3.00")}, {}, None)
         assert client._http.request.await_count == 2
         second_params = client._http.request.await_args_list[1].kwargs["params"]
         assert second_params["page_token"] == "row-99"
 
-    async def test_page_cap_returns_no_fees(self) -> None:
-        """A capped fetch may have cut any order's row set mid-sum — no
-        partial sums are returned for correction."""
+    async def test_page_cap_returns_its_sums_complete_from_two_days_after_its_last_day(
+        self,
+    ) -> None:
+        """A capped read holds every day after its last row's whole: the record date
+        may be New York's, so its sums are complete for orders submitted from 00:00
+        UTC two days after that day."""
         client = _make_client()
+        # The id is the key the rows page by, so it decides, not the date field.
         pages = [
             _mock_response(
                 json_data=[
-                    {
-                        "activity_type": "CFEE",
-                        "order_id": "o1",
-                        "net_amount": "-1.00",
-                        "id": f"row-{p}-{i}",
-                    }
-                    for i in range(100)
+                    _cfee_row(f"o{p}", f"202611{20 - p}", net_amount="-1.00", date="2026-11-01")
                 ]
+                * 100
             )
             for p in range(10)
         ]
         client._http.request = AsyncMock(side_effect=pages)
 
-        fees = await client.get_crypto_fee_activities("2026-01-01")
+        fees = await client.get_crypto_fee_activities("2026-10-22")
 
-        assert fees == {}
+        assert fees == CryptoFees(
+            {f"o{p}": Decimal("100.00") for p in range(10)},
+            {},
+            datetime(2026, 11, 13, tzinfo=UTC),
+        )
         assert client._http.request.await_count == 10
 
 

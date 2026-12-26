@@ -12,7 +12,7 @@ from __future__ import annotations
 from decimal import ROUND_DOWN, Decimal
 from typing import Any
 
-from printer.brokers.alpaca.client import AlpacaAPIError, AlpacaClient
+from printer.brokers.alpaca.client import AlpacaAPIError, AlpacaClient, CryptoFees
 from printer.brokers.alpaca.corporate_actions import CorporateAction
 from printer.brokers.alpaca.fees import (
     CRYPTO_FEE_RATE,
@@ -328,8 +328,8 @@ class AlpacaBroker:
         del symbol
         await self._client.cancel_order(order_id)
 
-    async def get_crypto_fee_activities(self, after: str) -> dict[str, Decimal]:
-        """Actual USD crypto fees per order_id since *after* — see the client."""
+    async def get_crypto_fee_activities(self, after: str) -> CryptoFees:
+        """Actual crypto fees per order_id since *after* — see the client."""
         return await self._client.get_crypto_fee_activities(after)
 
     async def get_income_activities(self, after: str) -> list[IncomeActivity]:

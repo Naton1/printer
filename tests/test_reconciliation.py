@@ -6,8 +6,11 @@ tested in test_virtual_book.py — here we verify the orchestration layer.
 """
 
 import asyncio
+from collections import defaultdict
+from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
-from decimal import Decimal
+from decimal import ROUND_UP, Decimal
+from functools import partial
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -17,13 +20,23 @@ import structlog
 import structlog.testing
 
 from printer.brokers import BrokerName
+from printer.brokers.alpaca.broker import AlpacaBroker
+from printer.brokers.alpaca.client import CryptoFees
+from printer.brokers.alpaca.fees import CRYPTO_FEE_RATE, CRYPTO_QTY_QUANTUM
 from printer.brokers.alpaca.reconcile import _reconcile_alpaca_drift, _reconcile_alpaca_sessions
 from printer.core.ledger_check import verify_session_ledger
 from printer.core.reconciliation import ReconciliationError, run_reconciliation
-from printer.core.virtual_book import VirtualBook
+from printer.core.trade_replay import load_trade_journal, replay_trades
+from printer.core.virtual_book import AdjustmentPlan, VirtualBook
 from printer.support.types import AgentRole, MarketType
 from printer.support.utils import ZERO
-from printer.tracking.models import Session
+from printer.tracking.models import (
+    AdjustmentKind,
+    AdjustmentSource,
+    FeeCorrection,
+    Session,
+    SessionStatus,
+)
 from printer.tracking.store import TrackingStore
 from printer.trading.models import (
     Bar,
@@ -43,6 +56,7 @@ from tests.helpers import (
     mock_kalshi_client,
     mock_response,
     seed_position,
+    ticking_datetime,
     unguarded,
 )
 
@@ -155,7 +169,7 @@ class TestRunReconciliation:
     async def test_discovers_sessions_from_pending_orders(
         self, tracking_store: TrackingStore
     ) -> None:
-        """A pending order in the DB → session discovered → Phase 1 runs."""
+        """A pending order in the DB → session discovered → its orders reconcile."""
         session_id = "sess-pending"
         await tracking_store.create_session(
             session_id, "test-strategy", "test", "test", MarketType.STOCKS
@@ -181,7 +195,7 @@ class TestRunReconciliation:
         settings = make_settings()
         log = structlog.get_logger()
         alpaca = mock_alpaca_client()
-        # Return the order as filled so Phase 1 can reconcile
+        # Return the order as filled so the pass can reconcile it
         alpaca.get_orders_since.return_value = [
             _make_broker_order("ord-1", "AAPL", OrderStatus.FILLED)
         ]
@@ -448,7 +462,7 @@ class TestReconciliationHeartbeat:
         assert await self._pass_events(tracking_store, full=False) == []
 
 
-# ── Alpaca Phase 1 ───────────────────────────────────────────────────────
+# ── Crypto sell fees: the dollar true-up ─────────────────────────────────
 
 
 async def _booked_crypto_sell(tracking_store: TrackingStore) -> str:
@@ -490,15 +504,17 @@ class TestCryptoFeeTrueUp:
     async def test_reconcile_pass_corrects_fees_from_activities(
         self, tracking_store: TrackingStore
     ) -> None:
-        """Phase 1.7 end-to-end: a CFEE activity for a terminal crypto sell
-        replaces the estimated fee and returns the overage to realized P&L."""
+        """End to end: a CFEE activity for a terminal crypto sell replaces the
+        estimated fee and returns the overage to realized P&L."""
         session_id = await _booked_crypto_sell(tracking_store)
 
         settings = make_settings()
         alpaca = mock_alpaca_client()
         alpaca.get_positions.return_value = []
         alpaca.get_orders_since.return_value = []
-        alpaca.get_crypto_fee_activities.return_value = {"ord-cfee": Decimal("1.50")}
+        alpaca.get_crypto_fee_activities.return_value = CryptoFees(
+            {"ord-cfee": Decimal("1.50")}, {}, None
+        )
 
         # Explicit session_ids mirrors the pre-cycle reconcile path — a flat
         # session isn't auto-discovered but is always passed for the live one.
@@ -530,10 +546,9 @@ class TestCryptoFeeTrueUp:
         alpaca = mock_alpaca_client()
         alpaca.get_positions.return_value = []
         alpaca.get_orders_since.return_value = []
-        alpaca.get_crypto_fee_activities.return_value = {
-            "ord-broken": Decimal("9"),
-            "ord-cfee": Decimal("1.50"),
-        }
+        alpaca.get_crypto_fee_activities.return_value = CryptoFees(
+            {"ord-broken": Decimal("9"), "ord-cfee": Decimal("1.50")}, {}, None
+        )
 
         await run_reconciliation(
             tracking_store,
@@ -633,7 +648,9 @@ class TestCryptoFeeTrueUpOfReplacements:
         store: TrackingStore, alpaca: AsyncMock, orders: list[Order], fees: dict[str, str]
     ) -> None:
         alpaca.get_orders_since.return_value = [_BOUGHT, *orders]
-        alpaca.get_crypto_fee_activities.return_value = {k: Decimal(v) for k, v in fees.items()}
+        alpaca.get_crypto_fee_activities.return_value = CryptoFees(
+            {k: Decimal(v) for k, v in fees.items()}, {}, None
+        )
         await run_reconciliation(
             store,
             make_settings(),
@@ -812,11 +829,645 @@ class TestCryptoFeeTrueUpOfReplacements:
             )
 
 
-class TestAlpacaPhase1:
-    async def test_phase1_failure_skips_orphan_recovery(
+# ── Crypto buy fees: the coin true-up ────────────────────────────────────
+
+_MAKER = Decimal("0.0015")
+
+
+@dataclass(frozen=True)
+class _Execution:
+    qty: Decimal
+    price: Decimal
+    rate: Decimal  # the fee rate the broker charged it
+
+
+class _Venue:
+    """The broker and its account in a coin true-up test.
+
+    Orders are recorded in the book as the order tools record them and fill at
+    the broker in executions. Each execution posts one fee record, its rate on
+    its size rounded up: a buy's in the coin, at 9 places, a sell's in dollars,
+    to the cent. The account holds every buy execution less its record, less
+    every sell and what was swept. *clock* is the store's and the book's, each
+    reading a microsecond after the last so writes keep their order.
+    """
+
+    def __init__(self, store: TrackingStore, alpaca: AsyncMock, clock: Any) -> None:
+        self.store = store
+        self.alpaca = alpaca
+        self.clock = clock
+        self.sessions: set[str] = set()
+        self.reports: dict[str, Order] = {}
+        self.executions: defaultdict[str, list[_Execution]] = defaultdict(list)
+        self.posted: set[str] = set()  # orders whose records have posted
+        self.unlisted: set[str] = set()  # orders the pass's batch leaves out
+        self.stray_coin: dict[str, Decimal] = {}  # coin records no buy explains
+        self.complete_after: datetime | None = None
+        self.swept = ZERO
+        alpaca.estimate_fee_in_base = partial(AlpacaBroker.estimate_fee_in_base, alpaca)
+        alpaca.get_orders_since.side_effect = lambda *_a, **_k: [
+            o for o in self.reports.values() if o.id not in self.unlisted
+        ]
+        alpaca.get_crypto_fee_activities.side_effect = lambda _after: self.fees()
+
+    async def session(self, sid: str) -> None:
+        """A crypto session, asleep between cycles."""
+        await self.store.create_session(sid, "test-strategy", "test", "test", MarketType.CRYPTO)
+        await self.store.mark_session_sleeping(sid)
+        self.sessions.add(sid)
+
+    async def place(
+        self, sid: str, order_id: str, side: OrderSide, qty: str, *, recorded: bool = True
+    ) -> None:
+        """An order working at the broker, which the order tools recorded unless not
+        *recorded*: still on its way to the book."""
+        self.reports[order_id] = Order(
+            id=order_id,
+            symbol="BTC/USD",
+            qty=Decimal(qty),
+            filled_qty=ZERO,
+            side=side,
+            order_type=OrderType.LIMIT,
+            time_in_force=TimeInForce.GTC,
+            status=OrderStatus.ACCEPTED,
+            submitted_at=self.clock.last,
+        )
+        if recorded:
+            await self.record(sid, order_id)
+
+    async def record(self, sid: str, order_id: str) -> None:
+        """Record a placed order in the book, as the order tools do."""
+        report = self.reports[order_id]
+        await self.store.virtual_book.record_order(
+            order_id=order_id,
+            client_order_id=f"ptr-{order_id}",
+            session_id=sid,
+            strategy_name="test-strategy",
+            symbol="BTC/USD",
+            side=report.side or OrderSide.BUY,
+            qty=report.qty or ZERO,
+            order_type="limit",
+        )
+
+    async def replace(self, order_id: str, new_id: str, *, carried: str) -> None:
+        """Replace a working buy, the broker's answer carrying *carried* of its fills."""
+        original = await self.store.get_session_order(order_id)
+        assert original is not None
+        old = self.reports[order_id]
+        await self.store.virtual_book.record_replacement(
+            original, new_id, f"ptr-{new_id}", qty=old.qty or ZERO, order_type="limit",
+            limit_price=None, stop_price=None, trail_percent=None, time_in_force="gtc",
+            expires_at=None, extended_hours=None, cycle_id=None, risk_price=None,
+            filled_qty=Decimal(carried), filled_avg_price=old.filled_avg_price,
+            total_fees=ZERO,
+        )  # fmt: skip
+        self.reports[order_id] = old.model_copy(update={"status": OrderStatus.REPLACED})
+        self.reports[new_id] = old.model_copy(
+            update={"id": new_id, "status": OrderStatus.ACCEPTED, "replaces": order_id}
+        )
+
+    def execute(self, order_id: str, qty: str, price: str, rate: Decimal = CRYPTO_FEE_RATE) -> None:
+        """The broker fills *qty* of the order at *price*, charging *rate*."""
+        execution = _Execution(Decimal(qty), Decimal(price), rate)
+        self.executions[order_id].append(execution)
+        report = self.reports[order_id]
+        filled = report.filled_qty + execution.qty
+        cost = (
+            report.filled_qty * (report.filled_avg_price or ZERO) + execution.qty * execution.price
+        )
+        status = OrderStatus.FILLED if filled == report.qty else OrderStatus.PARTIALLY_FILLED
+        self.reports[order_id] = report.model_copy(
+            update={"filled_qty": filled, "filled_avg_price": cost / filled, "status": status}
+        )
+
+    def cancel(self, order_id: str) -> None:
+        self.reports[order_id] = self.reports[order_id].model_copy(
+            update={"status": OrderStatus.CANCELED}
+        )
+
+    def _bought(self, order_id: str) -> bool:
+        return self.reports[order_id].side == OrderSide.BUY
+
+    def _record(self, order_id: str, execution: _Execution) -> Decimal:
+        if self._bought(order_id):
+            return (execution.qty * execution.rate).quantize(CRYPTO_QTY_QUANTUM, ROUND_UP)
+        notional = execution.qty * execution.price
+        return (notional * execution.rate).quantize(Decimal("0.01"), ROUND_UP)
+
+    def fees(self) -> CryptoFees:
+        usd: dict[str, Decimal] = {}
+        coin = dict(self.stray_coin)
+        for order_id in self.posted:
+            total = sum((self._record(order_id, e) for e in self.executions[order_id]), ZERO)
+            (coin if self._bought(order_id) else usd)[order_id] = total
+        return CryptoFees(usd, coin, self.complete_after)
+
+    def held(self) -> Decimal:
+        """The coin the account holds."""
+        held = -self.swept
+        for order_id, executions in self.executions.items():
+            for e in executions:
+                held += e.qty - self._record(order_id, e) if self._bought(order_id) else -e.qty
+        return held
+
+    def wait(self) -> None:
+        """Let a few minutes pass, as between full passes."""
+        self.clock.last += timedelta(minutes=3)
+
+    async def maker_buy(self, sid: str = "S", order_id: str = "b") -> None:
+        """The maker buy, booked."""
+        await self.place(sid, order_id, OrderSide.BUY, "0.01")
+        self.execute(order_id, "0.01", "46000", _MAKER)
+        await self.full_pass()
+
+    async def taker_sweep(self, sid: str = "S", order_id: str = "b") -> None:
+        """The taker sweep, booked."""
+        await self.place(sid, order_id, OrderSide.BUY, "0.003400703")
+        self.execute(order_id, "0.0030007", "61000")
+        self.execute(order_id, "0.000400003", "61000")
+        await self.full_pass()
+
+    async def sell(self, order_id: str, qty: str, price: str, sid: str = "S") -> None:
+        """A sell filled at the taker rate, booked."""
+        await self.place(sid, order_id, OrderSide.SELL, qty)
+        self.execute(order_id, qty, price)
+        await self.full_pass()
+
+    async def full_pass(self) -> None:
+        await run_reconciliation(
+            self.store,
+            make_settings(),
+            structlog.get_logger(),
+            brokers={BrokerName.ALPACA: self.alpaca},
+            session_ids=set(self.sessions),
+        )
+
+    async def pass_later(self) -> None:
+        self.wait()
+        await self.full_pass()
+
+    async def book(self, sid: str) -> Decimal:
+        row = await self.store.get_session_position(sid, "BTC/USD")
+        return row["qty"] if row is not None else ZERO
+
+    async def books(self) -> dict[str, Decimal]:
+        return {sid: await self.book(sid) for sid in sorted(self.sessions)}
+
+    async def corrections(self) -> list[FeeCorrection]:
+        return [
+            c
+            for sid in sorted(self.sessions)
+            for c in await self.store.get_fee_corrections_for_replay(sid)
+        ]
+
+    async def coin_corrections(self) -> list[FeeCorrection]:
+        return [c for c in await self.corrections() if c.coin_delta]
+
+    async def settle(self) -> dict[str, Decimal]:
+        """Each session's book once the true-up is done: two more passes, each some
+        minutes on, write nothing, and every session's journals replay its ledger."""
+        state = (await self.books(), await self.corrections())
+        for _ in range(2):
+            await self.pass_later()
+            assert (await self.books(), await self.corrections()) == state
+        for sid in self.sessions:
+            assert await verify_session_ledger(self.store, sid) == []
+        return state[0]
+
+    async def trips_gap(self, sid: str) -> Decimal:
+        """A flat session's round trips less its realized P&L."""
+        assert await self.book(sid) == ZERO
+        trips = replay_trades(await load_trade_journal(self.store, sid)).round_trips
+        _, realized = await closed_position_row(self.store, sid, "BTC/USD")
+        return sum((t.pnl for t in trips), ZERO) - realized
+
+
+class TestCryptoCoinFeeTrueUp:
+    """A crypto buy's fee is taken in the coin: the book holds each fill less the
+    taker estimate, the account each fill less the broker's per-execution records.
+    The true-up moves the position the buy filled into by the difference.
+
+    The maker buy: 0.01 BTC that rested, booked 0.009975, held 0.009985 (a record
+    of 0.000015 against the 0.000025 estimate). The taker sweep: 0.0030007 and
+    0.000400003 taken in two executions the book saw as one, booked 0.003392201,
+    held 0.0033922 (records of 0.000007502 and 0.000001001 against 0.000008502).
+    """
+
+    @pytest.fixture
+    def venue(self, tracking_store: TrackingStore, monkeypatch: pytest.MonkeyPatch) -> _Venue:
+        clock = ticking_datetime(datetime.now(UTC), timedelta(microseconds=1))
+        for module in ("printer.tracking._helpers", "printer.core.virtual_book"):
+            monkeypatch.setattr(f"{module}.datetime", clock)
+        return _Venue(tracking_store, mock_alpaca_client(), clock)
+
+    # ── When a correction applies ──
+
+    async def test_a_maker_buy_sold_before_its_record_never_applies(self, venue: _Venue) -> None:
+        await venue.session("S")
+        await venue.maker_buy()
+        await venue.sell("s", "0.009975", "46500")
+        venue.posted |= {"b", "s"}
+
+        await venue.pass_later()
+
+        # Flat before the record: the residue stays unowned at the broker, as before.
+        assert await venue.settle() == {"S": ZERO}
+        assert (venue.held(), await venue.coin_corrections()) == (Decimal("0.00001"), [])
+
+    async def test_an_over_booked_buy_is_removed_at_the_first_pass_and_closes(
+        self, venue: _Venue
+    ) -> None:
+        await venue.session("S")
+        await venue.taker_sweep()
+        # The book is a billionth above the account: the broker refuses its close.
+        assert (await venue.book("S"), venue.held()) == (
+            Decimal("0.003392201"),
+            Decimal("0.003392200"),
+        )
+
+        venue.posted.add("b")
+        await venue.full_pass()  # the records' first pass, the fill seconds old
+        assert await venue.book("S") == venue.held()
+        await venue.sell("s", "0.0033922", "61500")
+        venue.posted.add("s")
+        await venue.pass_later()
+
+        assert await venue.settle() == {"S": ZERO}
+        assert venue.held() == ZERO
+        [removal] = await venue.coin_corrections()
+        assert (removal.fee_in_base_before, removal.fee_in_base_after) == (
+            Decimal("0.000008502"),
+            Decimal("0.000008503"),
+        )
+
+    async def test_the_dust_an_over_booked_buy_leaves_is_removed(self, venue: _Venue) -> None:
+        """Its close refused, the agent sells the quantity the error names."""
+        await venue.session("S")
+        await venue.taker_sweep()
+        await venue.place("S", "s", OrderSide.SELL, "0.0033922")
+        venue.execute("s", "0.0033922", "61500")
+        venue.posted |= {"b", "s"}
+
+        await venue.full_pass()
+
+        assert await venue.settle() == {"S": ZERO}
+        assert venue.held() == ZERO
+        # The removed billionth's cost leaves the book and its lot alike.
+        assert abs(await venue.trips_gap("S")) <= Decimal("1E-8")
+
+    async def test_a_record_after_a_partial_sell_trues_what_is_left(self, venue: _Venue) -> None:
+        await venue.session("S")
+        await venue.maker_buy()
+        await venue.sell("s1", "0.005", "47000")
+        venue.posted |= {"b", "s1"}
+
+        await venue.pass_later()
+
+        assert await venue.settle() == {"S": Decimal("0.004985")} == {"S": venue.held()}
+        await venue.sell("s2", "0.004985", "47500")
+        venue.posted.add("s2")
+        await venue.pass_later()
+        assert await venue.settle() == {"S": ZERO}
+        _, realized = await closed_position_row(venue.store, "S", "BTC/USD")
+        # 235 + 236.7875 of sales against the 460 the buy cost, all of it carried,
+        # less the sells' records of 0.59 and 0.60.
+        assert realized == Decimal("10.5975")
+        assert abs(await venue.trips_gap("S")) <= Decimal("1E-8")
+
+    # ── What holds a correction back, or stops it ──
+
+    async def test_a_hand_adjustment_while_it_waits_stops_it(self, venue: _Venue) -> None:
+        """A working stop holds the addition; the operator sets the book to the
+        account; the stop is canceled. The addition would count the coin twice."""
+        await venue.session("S")
+        await venue.maker_buy()
+        await venue.place("S", "stop", OrderSide.SELL, "0.009975")
+        venue.posted.add("b")
+        await venue.pass_later()
+        assert await venue.book("S") == Decimal("0.009975")
+
+        row = await venue.store.get_session_position("S", "BTC/USD")
+        assert row is not None
+        await venue.store.virtual_book.record_position_adjustments([
+            AdjustmentPlan(
+                session_id="S", symbol="BTC/USD", kind=AdjustmentKind.OPERATOR_RESCALE,
+                old_rate=Decimal("0.009975"), new_rate=Decimal("0.009985"),
+                expected_qty=row["qty"], expected_avg=row["avg_entry_price"],
+                source=AdjustmentSource.OPERATOR, corporate_action_id="operator-1",
+            )
+        ])  # fmt: skip
+        venue.cancel("stop")
+        await venue.pass_later()
+
+        assert await venue.settle() == {"S": Decimal("0.009985")} == {"S": venue.held()}
+        assert await venue.coin_corrections() == []
+
+    async def test_a_swept_residue_never_joins_the_next_position(self, venue: _Venue) -> None:
+        await venue.session("S")
+        await venue.maker_buy(order_id="b1")
+        venue.posted.add("b1")
+        await venue.full_pass()  # the fill seconds old: the addition waits
+        await venue.sell("s", "0.009975", "46500")
+        venue.swept = Decimal("0.00001")  # the operator sweeps the residue at the broker
+        assert venue.held() == ZERO
+
+        venue.wait()
+        await venue.place("S", "b2", OrderSide.BUY, "0.02")
+        venue.execute("b2", "0.02", "45000", _MAKER)
+        await venue.full_pass()
+        venue.posted |= {"s", "b2"}
+        await venue.pass_later()
+
+        assert await venue.settle() == {"S": Decimal("0.01997")} == {"S": venue.held()}
+        assert [c.order_id for c in await venue.coin_corrections()] == ["b2"]
+
+    async def test_a_working_stop_holds_only_its_own_sessions_addition(self, venue: _Venue) -> None:
+        for sid in ("S", "T"):
+            await venue.session(sid)
+            await venue.maker_buy(sid, f"b-{sid}")
+        await venue.place("S", "stop", OrderSide.SELL, "0.009975")
+        venue.posted |= {"b-S", "b-T"}
+
+        await venue.pass_later()
+
+        assert await venue.books() == {"S": Decimal("0.009975"), "T": Decimal("0.009985")}
+        venue.cancel("stop")
+        await venue.pass_later()
+        books = await venue.settle()
+        assert books == {"S": Decimal("0.009985"), "T": Decimal("0.009985")}
+        assert sum(books.values()) == venue.held()
+
+    async def test_a_removal_left_by_a_session_gone_flat_stays_with_the_account(
+        self, venue: _Venue
+    ) -> None:
+        """S closes its whole over-booked book before its records post; T's coin
+        covers the billionth, so the broker fills it. S is flat, so its removal never
+        applies, and T's book stays a billionth above what is left: as before."""
+        for sid in ("S", "T"):
+            await venue.session(sid)
+        await venue.place("T", "b-T", OrderSide.BUY, "0.01")
+        venue.execute("b-T", "0.01", "61000")
+        await venue.taker_sweep("S", "b-S")
+        await venue.sell("s", "0.003392201", "61500")
+        venue.posted |= {"b-T", "b-S", "s"}
+
+        await venue.pass_later()
+
+        assert await venue.settle() == {"S": ZERO, "T": Decimal("0.009975")}
+        assert venue.held() == Decimal("0.009974999")
+        assert await venue.coin_corrections() == []
+
+    async def test_a_deleted_sessions_records_are_left_alone(self, venue: _Venue) -> None:
+        for sid in ("S", "T"):
+            await venue.session(sid)
+        await venue.maker_buy()
+        await venue.store.complete_session("S", SessionStatus.STOPPED)
+        assert await venue.store.delete_session("S")
+        venue.sessions.discard("S")
+        venue.posted.add("b")
+
+        with structlog.testing.capture_logs() as captured:
+            await venue.pass_later()
+
+        assert not [e for e in captured if e["event"] == "crypto_fee_correction_failed"]
+        assert await venue.settle() == {"T": ZERO}
+
+    async def test_records_posting_in_two_parts_true_the_buy_twice_and_no_more(
+        self, venue: _Venue
+    ) -> None:
+        await venue.session("S")
+        await venue.maker_buy()
+        venue.stray_coin["b"] = Decimal("0.00001")  # the first part of its records
+        await venue.pass_later()
+        assert await venue.book("S") == Decimal("0.00999")
+
+        venue.posted.add("b")  # the rest posts
+        await venue.pass_later()
+        assert await venue.book("S") == venue.held() == Decimal("0.009985")
+        # A later pass reads the second correction, not the first.
+        assert await venue.settle() == {"S": Decimal("0.009985")}
+        assert len(await venue.coin_corrections()) == 2
+
+    async def test_no_records_change_nothing(self, venue: _Venue) -> None:
+        """Paper posts no fee records."""
+        await venue.session("S")
+        await venue.maker_buy()
+
+        await venue.pass_later()
+
+        assert await venue.settle() == {"S": Decimal("0.009975")}
+        assert await venue.coin_corrections() == []
+
+    async def test_a_replaced_buy_is_trued_once_its_late_fill_is_booked(
+        self, venue: _Venue
+    ) -> None:
+        """b1 rests 0.004, then 0.001 more the replace's answer misses, and is
+        replaced by b2, which rests the last 0.005: records of 0.000006, 0.0000015
+        and 0.0000075, each under the order that took it. Trued while b1's late fill
+        is unbooked, b1 would be trued short of it and its estimate would stay."""
+        await venue.session("S")
+        await venue.place("S", "b1", OrderSide.BUY, "0.01")
+        venue.execute("b1", "0.004", "46000", _MAKER)
+        await venue.full_pass()
+        venue.execute("b1", "0.001", "46000", _MAKER)
+        await venue.replace("b1", "b2", carried="0.004")
+        assert venue.reports["b1"].filled_qty == Decimal("0.005")
+        venue.execute("b2", "0.005", "46000", _MAKER)
+        venue.posted |= {"b1", "b2"}
+        venue.unlisted.add("b1")
+        venue.alpaca.get_order.side_effect = ConnectionError("read failed")
+        await venue.pass_later()
+        assert (await venue.book("S"), await venue.coin_corrections()) == (Decimal("0.00399"), [])
+
+        venue.unlisted.clear()
+        venue.alpaca.get_order.side_effect = None
+        await venue.full_pass()  # settles b1, then books b2's own fills
+        await venue.pass_later()
+
+        assert await venue.settle() == {"S": Decimal("0.009985")} == {"S": venue.held()}
+        assert sorted(c.order_id for c in await venue.coin_corrections()) == ["b1", "b2"]
+
+    # ── Edges of the rules ──
+
+    async def test_a_coin_record_on_a_sell_fails_that_order_each_pass(self, venue: _Venue) -> None:
+        await venue.session("S")
+        await venue.place("S", "b", OrderSide.BUY, "0.01")
+        venue.execute("b", "0.01", "46000")
+        await venue.full_pass()
+        await venue.sell("s", "0.004", "46500")
+        venue.posted |= {"b", "s"}
+        venue.stray_coin["s"] = Decimal("0.00001")
+
+        for _ in range(2):
+            with structlog.testing.capture_logs() as captured:
+                await venue.pass_later()
+            [failed] = [e for e in captured if e["event"] == "crypto_fee_correction_failed"]
+            assert (failed["order_id"], failed["log_level"]) == ("s", "error")
+
+        assert await venue.book("S") == Decimal("0.005975") == venue.held()
+        assert await venue.coin_corrections() == []
+
+    @pytest.mark.parametrize("asleep", [SessionStatus.SLEEPING, SessionStatus.STOPPED])
+    @pytest.mark.parametrize(
+        "hold", ["fill under 120 s", "running", "stopping", "sell working", "buy working"]
+    )
+    async def test_an_addition_waits_out_each_hold_then_applies_asleep(
+        self, venue: _Venue, hold: str, asleep: SessionStatus
+    ) -> None:
+        await venue.session("S")
+        await venue.place("S", "b", OrderSide.BUY, "0.02")
+        venue.execute("b", "0.01", "46000", _MAKER)
+        if hold != "buy working":
+            venue.execute("b", "0.01", "46000", _MAKER)
+        await venue.full_pass()
+        match hold:
+            case "running":
+                await venue.store.mark_session_running("S")
+            case "stopping":
+                await venue.store.mark_session_stopping("S")
+            case "sell working":
+                await venue.place("S", "s", OrderSide.SELL, "0.005")
+            case _:
+                pass
+        venue.posted.add("b")
+        if hold == "fill under 120 s":
+            await venue.full_pass()
+        else:
+            await venue.pass_later()
+        held = await venue.book("S")
+        assert await venue.coin_corrections() == []
+
+        match hold:
+            case "sell working":
+                venue.cancel("s")
+            case "buy working":
+                venue.cancel("b")
+            case _:
+                pass
+        if asleep == SessionStatus.STOPPED:
+            await venue.store.complete_session("S", SessionStatus.STOPPED)
+        else:
+            await venue.store.mark_session_sleeping("S")
+        await venue.pass_later()
+
+        assert await venue.settle() == {"S": venue.held()}
+        assert venue.held() - held == Decimal("0.00001") * (1 if hold == "buy working" else 2)
+
+    @pytest.mark.parametrize("in_cycle", [SessionStatus.RUNNING, SessionStatus.STOPPING])
+    async def test_a_removal_waits_out_a_cycle_not_a_sell_the_corrected_book_covers(
+        self, venue: _Venue, in_cycle: SessionStatus
+    ) -> None:
+        await venue.session("S")
+        await venue.taker_sweep()
+        if in_cycle == SessionStatus.RUNNING:
+            await venue.store.mark_session_running("S")
+        else:
+            await venue.store.mark_session_stopping("S")
+        await venue.place("S", "s", OrderSide.SELL, "0.001")
+        venue.posted.add("b")
+
+        await venue.full_pass()  # the fill seconds old
+        assert await venue.book("S") == Decimal("0.003392201")
+        await venue.store.mark_session_sleeping("S")
+        await venue.full_pass()
+
+        assert await venue.book("S") == Decimal("0.0033922") == venue.held()
+
+    async def test_a_removal_waits_out_a_sell_still_on_its_way_to_the_book(
+        self, venue: _Venue
+    ) -> None:
+        """Mid-cycle, a whole-book sell is filled at the broker, covered by an earlier
+        buy's unowned residue, and the order tool hasn't recorded it yet when the
+        pass runs. Removed then, the book would go short once the sell is booked."""
+        await venue.session("S")
+        await venue.maker_buy(order_id="b0")
+        await venue.sell("s0", "0.009975", "45500")
+        await venue.taker_sweep(order_id="b1")
+        await venue.store.mark_session_running("S")
+        await venue.place("S", "s1", OrderSide.SELL, "0.003392201", recorded=False)
+        venue.execute("s1", "0.003392201", "60000")
+        venue.posted |= {"b0", "s0", "b1"}
+
+        await venue.pass_later()
+
+        assert await venue.book("S") == Decimal("0.003392201")
+        await venue.record("S", "s1")
+        await venue.full_pass()
+        await venue.store.mark_session_sleeping("S")
+        venue.posted.add("s1")
+        await venue.pass_later()
+        assert await venue.settle() == {"S": ZERO}
+        assert venue.held() == Decimal("0.000009999")
+        assert await venue.coin_corrections() == []
+
+    async def test_a_removal_waits_while_a_working_sell_needs_the_coin(self, venue: _Venue) -> None:
+        """A stop for the whole over-booked book is accepted: the account also holds
+        an earlier buy's unowned residue. Removed under it, the book would go short
+        when the stop fills."""
+        await venue.session("S")
+        await venue.maker_buy(order_id="b0")
+        await venue.sell("s0", "0.009975", "45500")
+        await venue.taker_sweep(order_id="b1")
+        await venue.place("S", "stop", OrderSide.SELL, "0.003392201")
+        assert Decimal("0.003392201") <= venue.held()  # so the broker accepts it
+        venue.posted |= {"b0", "s0", "b1"}
+
+        await venue.pass_later()
+
+        assert await venue.book("S") == Decimal("0.003392201")
+        venue.execute("stop", "0.003392201", "60000")
+        await venue.full_pass()
+        venue.posted.add("stop")
+        await venue.pass_later()
+        assert await venue.settle() == {"S": ZERO}
+        assert venue.held() == Decimal("0.000009999")  # what is left of b0's residue
+        assert await venue.coin_corrections() == []
+
+    async def test_a_capped_read_trues_only_orders_of_the_batch_from_its_cut(
+        self, venue: _Venue
+    ) -> None:
+        """Every record dated after the cut's day was read whole: an order of the
+        pass's batch submitted from the cut has all of its records in the read."""
+        await venue.session("S")
+        await venue.maker_buy(order_id="old")
+        await venue.maker_buy(order_id="unlisted")
+        venue.wait()
+        await venue.maker_buy(order_id="new")
+        venue.posted |= {"old", "unlisted", "new"}
+        venue.unlisted.add("unlisted")
+        venue.complete_after = venue.reports["new"].submitted_at
+
+        with structlog.testing.capture_logs() as captured:
+            await venue.pass_later()
+
+        assert not [e for e in captured if e["event"] == "crypto_fee_activities_page_cap"]
+        assert [c.order_id for c in await venue.coin_corrections()] == ["new"]
+        # 3 x 0.009975 plus the one addition; the other two stay with the account.
+        assert await venue.settle() == {"S": Decimal("0.029935")}
+        assert venue.held() == Decimal("0.029955")
+
+    async def test_a_capped_read_with_nothing_from_its_cut_warns(self, venue: _Venue) -> None:
+        await venue.session("S")
+        await venue.maker_buy()
+        await venue.sell("s", "0.005", "46500")
+        venue.posted |= {"b", "s"}
+        venue.wait()
+        venue.complete_after = venue.clock.last
+
+        with structlog.testing.capture_logs() as captured:
+            await venue.pass_later()
+
+        [warning] = [e for e in captured if e["event"] == "crypto_fee_activities_page_cap"]
+        assert warning["log_level"] == "warning"
+        assert await venue.settle() == {"S": Decimal("0.004975")}
+        assert await venue.store.get_fee_corrections_for_replay("S") == []
+
+
+class TestAlpacaPassFailures:
+    async def test_a_failed_pending_reconcile_skips_orphan_recovery(
         self, tracking_store: TrackingStore
     ) -> None:
-        """When Phase 1 (reconcile_pending_orders) raises, orphan recovery is skipped."""
+        """When reconcile_pending_orders raises, orphan recovery is skipped."""
         session_id = "sess-fail"
         await tracking_store.create_session(
             session_id, "test-strategy", "test", "test", MarketType.STOCKS
@@ -853,7 +1504,6 @@ class TestAlpacaPhase1:
                 tracking_store, settings, log, brokers={BrokerName.ALPACA: alpaca}
             )
 
-        # Orphan recovery (Phase 2.5) should be skipped when Phase 1 fails
         mock_orphan.assert_not_called()
 
     async def test_batch_fetch_failure_fails_the_broker_without_per_order_fetches(
@@ -1032,7 +1682,7 @@ class TestAlpacaOrderFetchAnchor:
         alpaca.get_orders_since.assert_called_once_with(started.isoformat(), status="all")
 
 
-# ── Alpaca Phase 3 — drift tracking ─────────────────────────────────────
+# ── Alpaca drift tracking ────────────────────────────────────────────────
 
 
 class TestAlpacaDriftTracking:
@@ -1055,7 +1705,7 @@ class TestAlpacaDriftTracking:
         }
 
 
-# ── Expired-options settlement (phase 2.8) ───────────────────────────────
+# ── Expired-options settlement ───────────────────────────────────────────
 
 
 # Strike 500, expired 2025-06-20. Position rows store premium-notional per
@@ -1559,16 +2209,16 @@ class TestKalshiSessionPassDrift:
         kalshi.submit_order.assert_not_called()
 
 
-# ── Alpaca Phase 1.5 — replaced order fill verification ──────────────────
+# ── Alpaca replaced orders ───────────────────────────────────────────────
 
 
-class TestAlpacaPhase15:
+class TestAlpacaReplacedOrders:
     async def test_replaced_orders_settle_before_pending_orders(
         self, tracking_store: TrackingStore
     ) -> None:
         """A replacement's cumulative totals carry its replaced order's fills, so
         the replaced orders are settled before the pending orders are booked."""
-        session_id = "sess-p15"
+        session_id = "sess-replaced"
         await tracking_store.create_session(
             session_id, "test-strategy", "test", "test", MarketType.STOCKS
         )
@@ -1607,11 +2257,11 @@ class TestAlpacaPhase15:
 
         assert [c[0] for c in calls.mock_calls] == ["verify", "pending"]
 
-    async def test_phase15_failure_does_not_block_phase2(
+    async def test_a_failed_replaced_order_settle_still_runs_orphan_recovery(
         self, tracking_store: TrackingStore
     ) -> None:
-        """Phase 1.5 failure → orphan recovery (Phase 2.5) still runs."""
-        session_id = "sess-p15f"
+        """When verify_replaced_order_fills raises, orphan recovery still runs."""
+        session_id = "sess-replaced-fail"
         await tracking_store.create_session(
             session_id, "test-strategy", "test", "test", MarketType.STOCKS
         )
@@ -1647,7 +2297,6 @@ class TestAlpacaPhase15:
                 tracking_store, settings, log, brokers={BrokerName.ALPACA: alpaca}
             )
 
-        # Orphan recovery should still run despite Phase 1.5 failure
         mock_orphan.assert_called()
 
 

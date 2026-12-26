@@ -30,6 +30,7 @@ from printer.support.utils import (
 )
 from printer.tracking.models import (
     FEEDBACK_QUEUE_CATEGORIES,
+    IN_CYCLE_SESSION_STATUSES,
     LIVE_SESSION_STATUSES,
     SessionStatus,
 )
@@ -545,9 +546,6 @@ def stop_all(
 
 
 _DRAIN_POLL_SECONDS = 5.0
-# Running from a cycle's start until the session goes to sleep; stopping while a stop
-# waits for the cycle to end.
-_IN_CYCLE = frozenset({SessionStatus.RUNNING, SessionStatus.STOPPING})
 
 
 @ctl_app.command()
@@ -571,7 +569,7 @@ def drain(
         in_cycle = sorted(
             f"{s['strategy']} ({s['session_id']})"
             for s in resp.json().get("sessions", [])
-            if s["status"] in _IN_CYCLE
+            if s["status"] in IN_CYCLE_SESSION_STATUSES
         )
         if not in_cycle:
             console.print("[bold green]Drained:[/bold green] no cycle in flight")

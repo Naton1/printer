@@ -13,6 +13,7 @@ from printer.brokers.alpaca.fees import CRYPTO_FEE_RATE
 from printer.core.ledger_check import (
     ReplayedPosition,
     SessionJournals,
+    compare_position,
     load_session_journals,
     replay_position,
     replay_session,
@@ -21,11 +22,13 @@ from printer.core.ledger_check import (
 )
 from printer.core.virtual_book import IncomeAttribution, IncomePlan, IncomeStatus, VirtualBook
 from printer.support.alerts import AlertEvent, AlertManager
+from printer.support.utils import ZERO
 from printer.tracking.models import (
     FeeCorrection,
     FillEvent,
     IncomeCredit,
     OrderFee,
+    PositionRow,
     Session,
     SettlementRecord,
 )
@@ -532,12 +535,14 @@ def _fill(
     *,
     order_id: str = "o",
     fee: str | None = None,
+    symbol: str = "S",
+    fee_in_base: str = "0",
 ) -> FillEvent:
     return FillEvent(
         id=f"f-{ts.isoformat()}-{side}",
         session_id=_SID,
         order_id=order_id,
-        symbol="S",
+        symbol=symbol,
         side=side,
         fill_qty=Decimal(qty),
         fill_price=Decimal(price),
@@ -545,7 +550,7 @@ def _fill(
         total_qty=Decimal(qty),
         timestamp=ts,
         fee=Decimal(fee) if fee is not None else None,
-        fee_in_base=Decimal(0) if fee is not None else None,
+        fee_in_base=Decimal(fee_in_base) if fee is not None else None,
     )
 
 
@@ -585,6 +590,83 @@ class TestReplayPositionMerge:
         assert result.avg_entry_price == Decimal("0.30")
         assert result.realized_pnl == Decimal("6")
         assert result.bought_qty == Decimal("14")
+
+
+def _btc_fill(
+    ts: datetime, side: OrderSide, qty: str, price: str, fee_in_base: str, *, order_id: str
+) -> FillEvent:
+    return _fill(
+        ts, side, qty, price, order_id=order_id, fee="0", symbol="BTC/USD", fee_in_base=fee_in_base
+    )
+
+
+def _coin_correction(fill: FillEvent, ts: datetime, booked: str, actual: str) -> FeeCorrection:
+    return FeeCorrection(
+        id=f"c-{ts.isoformat()}",
+        session_id=_SID,
+        order_id=fill.order_id,
+        symbol="BTC/USD",
+        fees_before=Decimal(0),
+        fees_after=Decimal(0),
+        fee_in_base_before=Decimal(booked),
+        fee_in_base_after=Decimal(actual),
+        corrected_at=ts,
+    )
+
+
+class TestCoinFeeCorrections:
+    """A crypto buy's coin fee true-up moves the position by the coin booked less
+    the broker's records, at kept cost basis."""
+
+    T0 = datetime(2026, 12, 1, 14, tzinfo=UTC)
+
+    def test_replays_the_added_coin_at_kept_cost_and_compares_exactly(self) -> None:
+        """0.01 bought at 46,000 rested: booked 0.000025 at the taker rate, a
+        0.000015 record at the maker rate."""
+        buy = _btc_fill(self.T0, OrderSide.BUY, "0.01", "46000", "0.000025", order_id="b")
+        correction = _coin_correction(buy, self.T0 + timedelta(minutes=5), "0.000025", "0.000015")
+
+        replayed = replay_position([buy], [], [], [correction], [], [])
+
+        assert (replayed.qty, replayed.avg_entry_price) == (
+            Decimal("0.009985"),
+            Decimal("46069.10365548"),
+        )
+        assert abs(replayed.qty * replayed.avg_entry_price - Decimal("460")) < Decimal("1E-9")
+        assert replayed.fully_journaled
+        ledger = PositionRow(
+            session_id=_SID,
+            symbol="BTC/USD",
+            qty=replayed.qty,
+            avg_entry_price=replayed.avg_entry_price,
+            realized_pnl=Decimal(0),
+            updated_at=correction.corrected_at.isoformat(),
+            opened_at=self.T0,
+        )
+        assert compare_position(_SID, "BTC/USD", ledger, replayed) == []
+        uncorrected = ledger | {"qty": Decimal("0.009975")}
+        assert [m.field for m in compare_position(_SID, "BTC/USD", uncorrected, replayed)] == [
+            "qty"
+        ]
+
+    def test_a_removal_to_flat_leaves_the_next_buy_to_reopen(self) -> None:
+        """The billionth left by a sale of the quantity the broker held is removed;
+        the next buy opens the position afresh."""
+        t0 = self.T0
+        buy = _btc_fill(t0, OrderSide.BUY, "0.003400703", "61000", "0.000008502", order_id="b")
+        sell = _btc_fill(
+            t0 + timedelta(minutes=1), OrderSide.SELL, "0.0033922", "61500", "0", order_id="s"
+        )
+        removal = _coin_correction(buy, t0 + timedelta(minutes=2), "0.000008502", "0.000008503")
+        rebuy = _btc_fill(
+            t0 + timedelta(minutes=3), OrderSide.BUY, "0.01", "60000", "0.000025", order_id="b2"
+        )
+
+        flat = replay_position([buy, sell], [], [], [removal], [], [])
+        reopened = replay_position([buy, sell, rebuy], [], [], [removal], [], [])
+
+        assert flat.qty == ZERO
+        assert (reopened.qty, reopened.opened_at) == (Decimal("0.009975"), rebuy.timestamp)
 
 
 class TestRunLedgerCheck:
