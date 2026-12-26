@@ -43,6 +43,15 @@ class TradingMode(StrEnum):
     LIVE = "live"
 
 
+class KalshiVenue(StrEnum):
+    """Where prediction orders go: the live exchange, or in paper mode its demo exchange,
+    or fills made locally against the live exchange's public order book."""
+
+    LIVE = "live"
+    DEMO = "demo"
+    SIMULATED = "simulated"
+
+
 class AgentRole(StrEnum):
     AGENT = "agent"
     SCRIPT_AGENT = "script_agent"

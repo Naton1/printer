@@ -34,6 +34,7 @@ from printer.dashboard.deps import (
 from printer.dashboard.formatters import status_class
 from printer.dashboard.routes import router
 from printer.support.alerts import AlertEvent, AlertManager
+from printer.support.types import KalshiVenue
 from printer.support.utils import format_duration
 from printer.tracking.store import TrackingStore
 
@@ -295,12 +296,14 @@ def _about(settings: Settings, address: str) -> About:
 
 def _header_context(request: Request) -> dict[str, object]:
     """What the shared header and footer show: the trading mode or the demo, Logout
-    only with a password, and the instance's version and address."""
+    only with a password, and the instance's version and address; and whether its Kalshi
+    fills are simulated."""
     state = dashboard_state(request.app)
     return {
         # What the data belongs to: the trading mode, or the demo's synthetic sessions.
         "mode": "demo" if state.demo else state.settings.trading_mode.value,
         "live": not state.settings.is_paper,
+        "kalshi_simulated": state.settings.kalshi_venue is KalshiVenue.SIMULATED,
         "has_password": state.settings.has_password,
         "about": state.about,
     }

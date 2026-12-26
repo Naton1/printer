@@ -97,6 +97,7 @@ from printer.tracking.models import (
     CycleStatus,
     SessionStatus,
     SettlementSource,
+    SimOrder,
     StopReason,
     WatcherRowFull,
     split_metadata,
@@ -114,6 +115,7 @@ from printer.trading.models import (
     OrderSide,
     OrderStatus,
 )
+from printer.trading.prediction import ContractAction, ContractOrderStatus, ContractSide
 from printer.trading.sessions import ET
 from tests.agent_fakes import (
     FakeOpenAIAuth,
@@ -698,12 +700,13 @@ def kalshi_test_pem() -> str:
 
 
 def make_kalshi_settings(**kwargs: object) -> Settings:
-    """Create Settings with Kalshi credentials (no Alpaca)."""
+    """Create Settings with Kalshi credentials (no Alpaca), on the signed demo exchange."""
     defaults: dict[str, object] = {
         "alpaca_api_key": "",
         "alpaca_secret_key": "",
         "kalshi_api_key_id": "test-kalshi-key",
         "kalshi_private_key": "test-kalshi-private-key",
+        "kalshi_paper_venue": "demo",
     }
     defaults.update(kwargs)
     return Settings(**defaults)  # type: ignore[arg-type]
@@ -738,6 +741,27 @@ def kalshi_broker_over(routes: KalshiRoutes) -> KalshiBroker:
     broker = KalshiBroker(make_kalshi_settings(kalshi_private_key=kalshi_test_pem()))
     broker._client._http = httpx.AsyncClient(transport=httpx.MockTransport(routes))
     return broker
+
+
+SIM_ORDER_AT = datetime(2026, 12, 1, 15, 0, tzinfo=UTC)
+
+
+def make_sim_order(order_id: str = "sim-1", **overrides: Any) -> SimOrder:
+    """A resting simulated buy of 10 YES at 0.40, placed at ``SIM_ORDER_AT``."""
+    order = SimOrder(
+        order_id=order_id,
+        client_order_id=None,
+        ticker="KXEXAMPLE-A",
+        action=ContractAction.BUY,
+        side=ContractSide.YES,
+        yes_price=Decimal("0.40"),
+        count=Decimal(10),
+        status=ContractOrderStatus.RESTING,
+        queue_ahead=Decimal(0),
+        tape_at=SIM_ORDER_AT,
+        created_at=SIM_ORDER_AT,
+    )
+    return dataclasses.replace(order, **overrides)
 
 
 KALSHI_CUTOFF = datetime(2026, 9, 7, tzinfo=UTC)

@@ -234,6 +234,8 @@
 
 {% if mode != "demo" and (setup.missing or not has_sessions) %}{% include "_shared/setup_card.html" %}{% endif %}
 
+{% include "_shared/sim_caveat.html" %}
+
 {% if has_sessions %}
 <div id="compare-bar" class="visible">
     <section class="chart-card">

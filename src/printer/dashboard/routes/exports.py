@@ -188,9 +188,10 @@ def _download(
     request: Request, store: TrackingStore, sessions: Sequence[Session], kind: Kind, name: str
 ) -> StreamingResponse:
     columns, rows = _TABLES[kind]
-    # A file from the demo's made-up sessions says so once it leaves the page.
-    demo = "demo-" if dashboard_state(request.app).demo else ""
-    filename = f"{name}-{demo}{kind}-{datetime.now(UTC):%Y-%m-%d}.csv"
+    # A file of made-up sessions, or of paper trades, says so once it leaves the page.
+    state = dashboard_state(request.app)
+    source = "demo-" if state.demo else "paper-" if state.settings.is_paper else ""
+    filename = f"{name}-{source}{kind}-{datetime.now(UTC):%Y-%m-%d}.csv"
     return StreamingResponse(
         _csv_chunks(store, sessions, columns, rows),
         media_type="text/csv; charset=utf-8",

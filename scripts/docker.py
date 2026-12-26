@@ -508,6 +508,8 @@ def _smoke_env(kalshi_key: str) -> dict[str, str]:
         "PRINTER_API_TOKEN": f"api-token-for-the-smoke-{s}",
         "ALPACA_API_KEY": f"ak-{s}",
         "ALPACA_SECRET_KEY": f"as-{s}",
+        # The venue that loads the key.
+        "KALSHI_PAPER_VENUE": "demo",
         "KALSHI_API_KEY_ID": f"kk-{s}",
         "KALSHI_PRIVATE_KEY": kalshi_key,
         "FMP_API_KEY": f"fmp-{s}",

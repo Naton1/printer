@@ -1,18 +1,23 @@
 """Tracking domain models for cycles and orders."""
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from decimal import Decimal
 from enum import StrEnum
-from typing import ClassVar, NamedTuple, TypedDict
+from typing import ClassVar, NamedTuple, Self, TypedDict
 
 from pydantic import BaseModel, Field
 
-from printer.support.types import MarketType, TradingMode
-from printer.support.utils import ZERO
+from printer.support.types import KalshiVenue, MarketType, TradingMode
+from printer.support.utils import ONE, ZERO
 from printer.trading.models import EXIT_GROUP_ENTRY_CLASSES, OrderSide, Position
-from printer.trading.prediction import MarketResult
+from printer.trading.prediction import (
+    ContractAction,
+    ContractOrderStatus,
+    ContractSide,
+    MarketResult,
+)
 
 # ── SQLite row TypedDicts ────────────────────────────────────────────────────
 
@@ -735,6 +740,14 @@ class TradingModeMismatchError(Exception):
         self.requested = requested
 
 
+class KalshiVenueMismatchError(Exception):
+    """The database's paper Kalshi orders were placed on another venue than the one starting."""
+
+    def __init__(self, recorded: KalshiVenue) -> None:
+        super().__init__(f"the database holds {recorded} Kalshi orders")
+        self.recorded = recorded
+
+
 class DemoDatabaseError(Exception):
     """The database holds the demo's synthetic sessions, which no trading mode can claim."""
 
@@ -1117,3 +1130,82 @@ class AgentFeedback(BaseModel):
     def is_open(self) -> bool:
         """Waiting in the queue: a queued category with no outcome yet."""
         return self.outcome is None and self.category in FEEDBACK_QUEUE_CATEGORIES
+
+
+# Contracts simulated orders have taken from a market's order book, by the side and
+# price of the bids they took.
+type SimTaken = dict[tuple[ContractSide, Decimal], Decimal]
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class SimFill:
+    """One fill of a simulated Kalshi order. ``price`` and ``fee`` are dollars, the price
+    per contract of the order's ``outcome``."""
+
+    price: Decimal
+    count: Decimal
+    fee: Decimal
+    maker: bool
+    filled_at: datetime
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class SimOrder:
+    """An order on the simulated Kalshi venue, with its fills so far."""
+
+    order_id: str
+    client_order_id: str | None
+    ticker: str
+    action: ContractAction
+    side: ContractSide
+    yes_price: Decimal
+    count: Decimal
+    status: ContractOrderStatus
+    # Contracts that must still trade at its price before it does.
+    queue_ahead: Decimal
+    # The latest public trade it has been matched against; earlier ones don't count for it.
+    tape_at: datetime
+    created_at: datetime
+    fills: tuple[SimFill, ...] = ()
+
+    @property
+    def outcome(self) -> ContractSide:
+        """The contract it acquires: selling one contract of a market is buying the other."""
+        return self.side if self.action is ContractAction.BUY else self.side.opposite
+
+    @property
+    def price(self) -> Decimal:
+        """The most it pays for a contract of its ``outcome``."""
+        return self.yes_price if self.outcome is ContractSide.YES else ONE - self.yes_price
+
+    @property
+    def filled(self) -> Decimal:
+        return sum((f.count for f in self.fills), ZERO)
+
+    @property
+    def remaining(self) -> Decimal:
+        """Contracts still working."""
+        if self.status is not ContractOrderStatus.RESTING:
+            return ZERO
+        return self.count - self.filled
+
+    def with_fill(self, fill: SimFill) -> Self:
+        """This order after *fill*, executed once nothing remains."""
+        done = fill.count >= self.remaining
+        status = ContractOrderStatus.EXECUTED if done else self.status
+        return replace(self, fills=(*self.fills, fill), status=status)
+
+    def canceled(self) -> Self:
+        """This order with what remains of it canceled; one already done as it is."""
+        if self.status is not ContractOrderStatus.RESTING:
+            return self
+        return replace(self, status=ContractOrderStatus.CANCELED)
+
+
+class SimPosition(NamedTuple):
+    """The simulated account's net contracts on one market: YES above zero, NO below."""
+
+    ticker: str
+    net: Decimal
+    # Paid per contract held, before fees, as the session books average it.
+    average_price: Decimal

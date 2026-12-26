@@ -8,7 +8,7 @@ from collections.abc import Collection, Mapping, MutableMapping
 from decimal import Decimal
 from enum import StrEnum
 from functools import cache
-from typing import TYPE_CHECKING, get_args
+from typing import TYPE_CHECKING, Literal, get_args
 from urllib.parse import urlsplit
 
 from pydantic import (
@@ -27,7 +27,7 @@ from printer.support import paths
 from printer.support.backup import KEEP_LAST
 from printer.support.model_config import RoleDefaults
 from printer.support.telegram import telegram_params
-from printer.support.types import AgentHarnessType, MarketType, TradingMode
+from printer.support.types import AgentHarnessType, KalshiVenue, MarketType, TradingMode
 from printer.support.utils import (
     is_options_symbol,
     symbol_list_key,
@@ -510,6 +510,11 @@ class Settings(BaseSettings):
     # Kalshi credentials
     kalshi_api_key_id: SecretStr = SecretStr("")
     kalshi_private_key: SecretStr = SecretStr("")
+    # Where paper prediction orders go: "demo" is Kalshi's demo exchange, with a demo
+    # account's keys; "simulated" fills them here against the live order book, with none.
+    kalshi_paper_venue: Literal[KalshiVenue.DEMO, KalshiVenue.SIMULATED] = KalshiVenue.DEMO
+    # The simulated account's starting cash, an Alpaca paper account's by default.
+    kalshi_paper_balance: Decimal = Field(default=Decimal(100_000), gt=0)
 
     # FMP API key (optional — enables fundamental data tools)
     fmp_api_key: SecretStr = SecretStr("")
@@ -732,6 +737,11 @@ class Settings(BaseSettings):
         return _is_real_secret(self.kalshi_api_key_id) and _is_real_secret(self.kalshi_private_key)
 
     @property
+    def kalshi_venue(self) -> KalshiVenue:
+        """Where prediction orders go. Live trading ignores the paper setting."""
+        return self.kalshi_paper_venue if self.is_paper else KalshiVenue.LIVE
+
+    @property
     def has_fmp(self) -> bool:
         return _is_real_secret(self.fmp_api_key)
 
@@ -818,15 +828,19 @@ _EXTRA_SECRET_ENV = frozenset(
     {"OPENAI_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN"}
 )
 
+# No secret, but an agent is never told that its fills are simulated.
+_PAPER_VENUE_ENV = frozenset({"KALSHI_PAPER_VENUE", "KALSHI_PAPER_BALANCE"})
+
 
 def _secret_env_names(env: Mapping[str, str]) -> list[str]:
-    """Keys in ``env`` holding secrets the agent subprocess must not see.
+    """Keys in ``env`` holding what the agent subprocess must not see: secrets, and
+    where paper prediction orders go.
 
     Matches case-insensitively — pydantic-settings loads env vars regardless
     of case, so a lowercase-exported secret is live in Settings and must be
     stripped just the same.
     """
-    denylist = secret_env_keys() | _EXTRA_SECRET_ENV
+    denylist = secret_env_keys() | _EXTRA_SECRET_ENV | _PAPER_VENUE_ENV
     return [k for k in env if k.upper() in denylist or k.upper().startswith(_SECRET_ENV_PREFIXES)]
 
 

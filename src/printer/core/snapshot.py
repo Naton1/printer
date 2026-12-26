@@ -307,7 +307,7 @@ async def enrich_and_fetch_balance(
     broker_buying_power: Decimal | None = None
     broker_cash: Decimal | None = None
 
-    async with _use_or_create(broker, lambda: spec.build(settings)) as active_broker:
+    async with _use_or_create(broker, lambda: spec.build(settings, None)) as active_broker:
         if positions:
             try:
                 if market == MarketType.PREDICTION:

@@ -359,7 +359,7 @@ class StrategyManager:
             if not settings.alert_webhook_url:
                 logger.warning("alert_on_fills_without_webhook", hint="set ALERT_WEBHOOK_URL")
             else:
-                self._fill_alerts = FillAlerts(self.alert_manager)
+                self._fill_alerts = FillAlerts(self.alert_manager, settings.kalshi_venue)
         # The one OpenAI auth every custom_openai run in this process signs with.
         self.openai_auth = openai_auth or load_openai_auth(settings, self.alert_manager)
         # Asked from source, where a Claude run with no token or key uses Claude Code's.

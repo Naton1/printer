@@ -300,6 +300,21 @@ class TestParseTrade:
         )
         assert trade.taker_side == ContractSide.NO
 
+    @pytest.mark.parametrize(
+        "sides",
+        [
+            {"taker_outcome_side": "NO"},
+            {"taker_outcome_side": "no", "taker_side": "no"},
+            {"taker_side": "no"},
+        ],
+        ids=["the new field alone", "both", "the old field alone"],
+    )
+    def test_taker_side_reads_from_either_field(self, sides: dict[str, str]) -> None:
+        """Read from neither, a trade would count as a YES taker's."""
+        trade = Trade.model_validate({"trade_id": "t-1", "ticker": "T", **sides})
+        assert trade.taker_side is ContractSide.NO
+        assert trade.model_dump(mode="json")["taker_side"] == "no"
+
     def test_unknown_taker_side_raises(self) -> None:
         with pytest.raises(ValueError, match="Input should be"):
             Trade.model_validate(
@@ -1186,6 +1201,38 @@ class TestKalshiClientGetOrderbook:
             (Decimal("0.66"), Decimal("417.12")),
         ]
         assert book.no_bids == [(Decimal("0.10"), Decimal("1910.15"))]
+
+    async def test_dated_read_carries_the_exchanges_clock(self) -> None:
+        response = _json_response({"orderbook_fp": {"yes_dollars": [["0.55", "100.00"]]}})
+        response.headers["Date"] = "Thu, 24 Dec 2026 15:00:07 GMT"
+        client = _mock_client()
+        client._http.request = AsyncMock(return_value=response)
+
+        book, at = await client.get_orderbook_at("KXEXAMPLE-A")
+
+        assert book.yes_bids == [(Decimal("0.55"), Decimal(100))]
+        assert at == datetime(2026, 12, 24, 15, 0, 7, tzinfo=UTC)
+
+
+class TestKalshiClientExchangeStatus:
+    async def test_a_pause_is_read_per_index(self) -> None:
+        client = _mock_client()
+        client._http.request = AsyncMock(
+            return_value=_json_response(
+                {
+                    "exchange_active": True,
+                    "trading_active": True,
+                    "exchange_index_statuses": [
+                        {"exchange_index": 0, "trading_active": True},
+                        {"exchange_index": 2, "trading_active": False},
+                    ],
+                }
+            )
+        )
+
+        status = await client.get_exchange_status()
+
+        assert [status.trading_on(index) for index in (None, 0, 2, 7)] == [True, True, False, True]
 
 
 class TestKalshiClientGetBalance:

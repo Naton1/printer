@@ -18,7 +18,7 @@ from printer.config import (
     secret_env_keys,
 )
 from printer.core.strategy import Strategy
-from printer.support.types import AgentHarnessType, MarketType, TradingMode
+from printer.support.types import AgentHarnessType, KalshiVenue, MarketType, TradingMode
 from printer.support.utils import format_validation_error
 from printer.trading.models import (
     OrderClass,
@@ -77,6 +77,23 @@ class TestSettings:
         s = make_settings(trading_mode="live")
         assert s.trading_mode == TradingMode.LIVE
         assert s.is_paper is False
+
+    def test_the_paper_venue_reads_its_name_and_starts_on_the_demo(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        settings = make_settings()
+        assert settings.kalshi_venue is KalshiVenue.DEMO
+        assert settings.kalshi_paper_balance == Decimal(100_000)
+
+        monkeypatch.setenv("KALSHI_PAPER_VENUE", "simulated")
+        monkeypatch.setenv("KALSHI_PAPER_BALANCE", "2500")
+        settings = make_settings()
+        assert settings.kalshi_venue is KalshiVenue.SIMULATED
+        assert settings.kalshi_paper_balance == Decimal(2500)
+
+    def test_paper_mode_cant_name_the_live_venue(self) -> None:
+        with pytest.raises(ValidationError, match="kalshi_paper_venue"):
+            make_settings(kalshi_paper_venue="live")
 
     @pytest.mark.parametrize(
         ("disabled", "native"),

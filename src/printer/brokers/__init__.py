@@ -28,12 +28,14 @@ from printer.brokers.alpaca.reconcile import reconcile_alpaca
 from printer.brokers.base import Broker, CryptoBroker, PredictionBroker, StockBroker
 from printer.brokers.kalshi.broker import KalshiBroker
 from printer.brokers.kalshi.reconcile import reconcile_kalshi
+from printer.brokers.kalshi.simulated import SimulatedKalshiBroker
 from printer.brokers.names import BrokerName as BrokerName
-from printer.support.types import MarketType
+from printer.support.types import KalshiVenue, MarketType
 from printer.trading.market_data import MarketDataProtocol
 
 if TYPE_CHECKING:
     from printer.config import Settings
+    from printer.tracking.store import TrackingStore
 
 
 @dataclass(frozen=True)
@@ -50,7 +52,9 @@ class BrokerSpec:
     creds_ok: Callable[[Settings], bool]
     # The .env variables those credentials come from, for setup instructions.
     env_keys: tuple[str, ...]
-    build: Callable[[Settings], Broker]
+    # The store is where a broker that keeps its own account keeps it. Built without
+    # one, a broker serves reads of the market only.
+    build: Callable[[Settings, TrackingStore | None], Broker]
     classify_market: Callable[[str], MarketType | None]
     agent_notes: Callable[[MarketType], str | None]
     default_index_symbol: Callable[[MarketType], str | None]
@@ -58,6 +62,8 @@ class BrokerSpec:
     build_market_data: Callable[[Settings, MarketType], MarketDataProtocol] | None
     # None for brokers that never need reconciliation.
     reconcile: Callable[..., Awaitable[None]] | None = None
+    # Whether Printer fills its orders itself, which takes no account and no keys.
+    simulated: Callable[[Settings], bool] = lambda _settings: False
 
 
 def _build_alpaca_market_data(
@@ -76,6 +82,16 @@ def _build_alpaca_market_data(
             raise ValueError(msg)
 
 
+def _kalshi_simulated(settings: Settings) -> bool:
+    return settings.kalshi_venue is KalshiVenue.SIMULATED
+
+
+def _build_kalshi(settings: Settings, store: TrackingStore | None) -> KalshiBroker:
+    if _kalshi_simulated(settings) and store is not None:
+        return SimulatedKalshiBroker(settings, store)
+    return KalshiBroker(settings)
+
+
 # Metadata (name, markets, classify_market) is sourced from the adapter class
 # — one source of truth.
 BROKERS: Mapping[BrokerName, BrokerSpec] = MappingProxyType(
@@ -85,7 +101,7 @@ BROKERS: Mapping[BrokerName, BrokerSpec] = MappingProxyType(
             markets=AlpacaBroker.markets,
             creds_ok=lambda s: s.has_alpaca,
             env_keys=("ALPACA_API_KEY", "ALPACA_SECRET_KEY"),
-            build=AlpacaBroker,
+            build=lambda settings, _store: AlpacaBroker(settings),
             classify_market=AlpacaBroker.classify_market,
             agent_notes=AlpacaBroker.agent_notes,
             default_index_symbol=AlpacaBroker.default_index_symbol,
@@ -95,14 +111,15 @@ BROKERS: Mapping[BrokerName, BrokerSpec] = MappingProxyType(
         BrokerName.KALSHI: BrokerSpec(
             name=BrokerName.KALSHI,
             markets=KalshiBroker.markets,
-            creds_ok=lambda s: s.has_kalshi,
+            creds_ok=lambda s: s.has_kalshi or _kalshi_simulated(s),
             env_keys=("KALSHI_API_KEY_ID", "KALSHI_PRIVATE_KEY"),
-            build=KalshiBroker,
+            build=_build_kalshi,
             classify_market=KalshiBroker.classify_market,
             agent_notes=KalshiBroker.agent_notes,
             default_index_symbol=KalshiBroker.default_index_symbol,
             build_market_data=None,
             reconcile=reconcile_kalshi,
+            simulated=_kalshi_simulated,
         ),
     }
 )

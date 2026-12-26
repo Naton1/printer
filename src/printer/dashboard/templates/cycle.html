@@ -25,6 +25,7 @@
 <section hx-get="/partials/cycles/{{ cycle.id }}/header" hx-trigger="refresh from:body" hx-swap="morph:innerHTML">
     {% include "_cycle/header.html" %}
 </section>
+{% include "_shared/sim_caveat.html" %}
 
 {# Structured output summary (primary content) #}
 <section hx-get="/partials/cycles/{{ cycle.id }}/structured" hx-trigger="refresh from:body" hx-swap="morph:innerHTML">

@@ -163,7 +163,7 @@ class TierOneClients:
             self._prediction_broker_attempted = True
             spec = broker_for_market(MarketType.PREDICTION)
             if spec.creds_ok(self.settings):
-                built = spec.build(self.settings)
+                built = spec.build(self.settings, None)
                 if isinstance(built, PredictionBroker):
                     self._prediction_broker = built
         return self._prediction_broker
@@ -173,7 +173,7 @@ class TierOneClients:
             self._stocks_attempted = True
             spec = broker_for_market(MarketType.STOCKS)
             if spec.creds_ok(self.settings):
-                built = spec.build(self.settings)
+                built = spec.build(self.settings, None)
                 if isinstance(built, StockBroker):
                     self._stocks = built
         return self._stocks

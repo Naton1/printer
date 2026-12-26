@@ -12,6 +12,7 @@
 <section hx-get="/partials/sessions/{{ session.id }}/header" hx-trigger="refresh from:body" hx-swap="morph:innerHTML">
     {% include "_session/header.html" %}
 </section>
+{% include "_shared/sim_caveat.html" %}
 
 <section class="chart-card">
     {% from "_shared/macros.html" import chart_range_bar %}

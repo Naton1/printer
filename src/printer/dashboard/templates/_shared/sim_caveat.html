@@ -1,0 +1,5 @@
+{# How far to trust simulated Kalshi fills, on a page that shows a prediction session
+   (`shows_prediction`). #}
+{% if kalshi_simulated and shows_prediction %}
+<p><small class="dim">Fills are simulated against Kalshi's live order book. Orders that take displayed liquidity fill about as they would live. Resting orders fill later, less often, and mostly when the price moves against them, so paper understates them. Your own trades don't move the market here, so large or repeated trades on thin books look better than they would live.</small></p>
+{% endif %}

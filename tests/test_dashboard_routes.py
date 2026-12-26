@@ -1299,11 +1299,20 @@ class TestCsvDownloads:
                 assert resp.headers["content-type"] == "text/csv; charset=utf-8"
                 names.append(re.findall(r'filename="(.+)"', resp.headers["content-disposition"]))
         assert names == [
-            [f"printer-fills-{day}.csv"],
-            [f"printer-trades-{day}.csv"],
-            [f"example-stock-trader-run00000-fills-{day}.csv"],
-            [f"example-stock-trader-run00000-trades-{day}.csv"],
+            [f"printer-paper-fills-{day}.csv"],
+            [f"printer-paper-trades-{day}.csv"],
+            [f"example-stock-trader-run00000-paper-fills-{day}.csv"],
+            [f"example-stock-trader-run00000-paper-trades-{day}.csv"],
         ]
+
+    @pytest.mark.parametrize(("mode", "mark"), [("paper", "paper-"), ("live", "")])
+    async def test_paper_export_filename_says_paper(
+        self, make_app: Callable[..., FastAPI], mode: str, mark: str
+    ):
+        async with dashboard_client(make_app(settings={"trading_mode": mode})) as client:
+            resp = await client.get("/activity/fills.csv")
+        name = f'filename="printer-{mark}fills-{datetime.now(UTC):%Y-%m-%d}.csv"'
+        assert name in resp.headers["content-disposition"]
 
     async def test_a_sessions_fills(
         self, tracking_store: TrackingStore, make_app: Callable[..., FastAPI]

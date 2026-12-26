@@ -1,7 +1,9 @@
 """Thin HTTP client for the Kalshi Trade API v2.
 
-Uses httpx and ``KalshiAuth`` for RSA request signing. Parses JSON responses
-directly into domain models, taking prices from the API's ``_dollars`` fields.
+Uses httpx and ``KalshiAuth`` for RSA request signing. On the simulated paper venue it
+reads the live exchange's public data and holds no ``KalshiAuth``, so it can't sign.
+Parses JSON responses directly into domain models, taking prices from the API's
+``_dollars`` fields.
 
 API docs: https://docs.kalshi.com/api-reference
 Live read-only probe: ``uv run s probe_clients``
@@ -13,15 +15,17 @@ import time
 from collections.abc import Callable
 from datetime import datetime
 from decimal import Decimal
+from email.utils import parsedate_to_datetime
 from typing import Any, Literal
 
 import httpx
 import structlog
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
 from printer.brokers.kalshi.auth import KalshiAuth
 from printer.config import Settings
 from printer.support.retry import AsyncHttpClient, BrokerAPIError, is_retryable_broker, retry_async
+from printer.support.types import KalshiVenue
 from printer.support.utils import ONE, ZERO, opt_decimal, safe_decimal, to_decimal
 from printer.trading.models import UtcDatetime
 from printer.trading.prediction import (
@@ -92,6 +96,27 @@ class HistoricalCutoff(BaseModel):
     trades_created_ts: UtcDatetime
 
 
+class _IndexStatus(BaseModel):
+    """Whether one exchange index is trading."""
+
+    exchange_index: int
+    trading_active: bool
+
+
+class ExchangeStatus(BaseModel):
+    """Whether the exchange is trading; the top-level flag is index 0's."""
+
+    trading_active: bool
+    exchange_index_statuses: list[_IndexStatus] = []
+
+    def trading_on(self, exchange_index: int | None) -> bool:
+        """Whether *exchange_index* is trading; index 0's answer for one not listed."""
+        for status in self.exchange_index_statuses:
+            if status.exchange_index == exchange_index:
+                return status.trading_active
+        return self.trading_active
+
+
 def _is_retryable_kalshi(e: Exception) -> bool:
     """Retryable check for Kalshi: the broker check, plus Kalshi's transient
     rejections (an expired auth timestamp, which a retry signs afresh, and a
@@ -132,7 +157,7 @@ def _v2_book_side(action: ContractAction, side: ContractSide) -> str:
     return "bid" if _is_bid(action, side) else "ask"
 
 
-def _order_from_v2_receipt(request: ContractOrderRequest, data: dict[str, Any]) -> ContractOrder:
+def order_from_v2_receipt(request: ContractOrderRequest, data: dict[str, Any]) -> ContractOrder:
     """Build a ContractOrder from the request plus the V2 create receipt.
 
     The V2 create response is a minimal receipt — order_id, client_order_id,
@@ -195,6 +220,29 @@ def _order_from_v2_receipt(request: ContractOrderRequest, data: dict[str, Any]) 
 
 
 # ── Parsers for models that need non-trivial field derivation ──────────
+
+
+def _parse_price_grid(data: dict[str, Any]) -> list[PriceBand]:
+    """The price grid in a single market's response."""
+    bands = data.get("market", data).get("price_ranges") or []
+    return [PriceBand.model_validate(b) for b in bands]
+
+
+def _parse_orderbook(ticker: str, data: dict[str, Any]) -> Orderbook:
+    """Parse an order book response."""
+    # Prefer orderbook_fp (fixed-point counts) over deprecated orderbook
+    ob = data.get("orderbook_fp") or data.get("orderbook")
+    if ob is None:
+        msg = f"No orderbook data in response for {ticker}"
+        raise ValueError(msg)
+    yes_raw = ob.get("yes_dollars") or []
+    no_raw = ob.get("no_dollars") or []
+    yes_bids = [(to_decimal(level[0]), to_decimal(level[1])) for level in yes_raw]
+    no_bids = [(to_decimal(level[0]), to_decimal(level[1])) for level in no_raw]
+    # Kalshi returns levels ascending by price; surface best-first (highest bid).
+    yes_bids.sort(key=lambda level: level[0], reverse=True)
+    no_bids.sort(key=lambda level: level[0], reverse=True)
+    return Orderbook(ticker=ticker, yes_bids=yes_bids, no_bids=no_bids)
 
 
 def _parse_candlestick(ticker: str, d: dict[str, Any]) -> Candlestick:
@@ -262,13 +310,17 @@ class KalshiClient(AsyncHttpClient):
     """Thin HTTP client for the Kalshi Trade API v2."""
 
     def __init__(self, settings: Settings) -> None:
-        host = _DEMO_HOST if settings.is_paper else _PROD_HOST
-        self._base_url = host
-        self._search_host = _DEMO_SEARCH_HOST if settings.is_paper else _PROD_SEARCH_HOST
-        self._auth = KalshiAuth(
-            settings.kalshi_api_key_id.get_secret_value(),
-            settings.kalshi_private_key.get_secret_value(),
-        )
+        venue = settings.kalshi_venue
+        demo = venue is KalshiVenue.DEMO
+        self._base_url = _DEMO_HOST if demo else _PROD_HOST
+        self._search_host = _DEMO_SEARCH_HOST if demo else _PROD_SEARCH_HOST
+        # None on the simulated venue, whatever keys are set: nothing it sends can be signed.
+        self._auth: KalshiAuth | None = None
+        if venue is not KalshiVenue.SIMULATED:
+            self._auth = KalshiAuth(
+                settings.kalshi_api_key_id.get_secret_value(),
+                settings.kalshi_private_key.get_secret_value(),
+            )
         self._http = httpx.AsyncClient(timeout=30.0)
         self._log = logger.bind(component="kalshi_client", paper=settings.is_paper)
 
@@ -307,16 +359,28 @@ class KalshiClient(AsyncHttpClient):
         params: dict[str, Any] | None = None,
         json_body: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        """Make an authenticated request to the Kalshi API."""
-        url = self._base_url + path
-        headers = self._auth.create_auth_headers(method, url)
-        resp = await self._http.request(method, url, headers=headers, params=params, json=json_body)
-        if resp.status_code >= 400:
-            raise KalshiAPIError(resp.status_code, resp.text)
+        """Make a request to the Kalshi API, returning its JSON body."""
+        resp = await self._send(method, path, params=params, json_body=json_body)
         if resp.status_code == 204 or not resp.content:
             return {}
         result: dict[str, Any] = resp.json()
         return result
+
+    async def _send(
+        self,
+        method: str,
+        path: str,
+        *,
+        params: dict[str, Any] | None = None,
+        json_body: dict[str, Any] | None = None,
+    ) -> httpx.Response:
+        """Make a request to the Kalshi API, signed when the client holds keys."""
+        url = self._base_url + path
+        headers = self._auth.create_auth_headers(method, url) if self._auth else None
+        resp = await self._http.request(method, url, headers=headers, params=params, json=json_body)
+        if resp.status_code >= 400:
+            raise KalshiAPIError(resp.status_code, resp.text)
+        return resp
 
     async def _get(self, path: str, *, params: dict[str, Any] | None = None) -> dict[str, Any]:
         """GET with retry."""
@@ -499,26 +563,44 @@ class KalshiClient(AsyncHttpClient):
 
     async def get_price_grid(self, ticker: str) -> list[PriceBand]:
         """A market's valid-price grid (``price_ranges``)."""
+        return _parse_price_grid(await self._get(f"/markets/{ticker}"))
+
+    async def get_market_and_grid(self, ticker: str) -> tuple[Market, list[PriceBand]]:
+        """A market and its valid-price grid, from one read."""
         data = await self._get(f"/markets/{ticker}")
-        bands = data.get("market", data).get("price_ranges") or []
-        return [PriceBand.model_validate(b) for b in bands]
+        return Market.model_validate(data.get("market", data)), _parse_price_grid(data)
 
     async def get_orderbook(self, ticker: str) -> Orderbook:
         """Get order book depth for a market."""
-        data = await self._get(f"/markets/{ticker}/orderbook")
-        # Prefer orderbook_fp (fixed-point counts) over deprecated orderbook
-        ob = data.get("orderbook_fp") or data.get("orderbook")
-        if ob is None:
-            msg = f"No orderbook data in response for {ticker}"
-            raise ValueError(msg)
-        yes_raw = ob.get("yes_dollars") or []
-        no_raw = ob.get("no_dollars") or []
-        yes_bids = [(to_decimal(level[0]), to_decimal(level[1])) for level in yes_raw]
-        no_bids = [(to_decimal(level[0]), to_decimal(level[1])) for level in no_raw]
-        # Kalshi returns levels ascending by price; surface best-first (highest bid).
-        yes_bids.sort(key=lambda level: level[0], reverse=True)
-        no_bids.sort(key=lambda level: level[0], reverse=True)
-        return Orderbook(ticker=ticker, yes_bids=yes_bids, no_bids=no_bids)
+        return _parse_orderbook(ticker, await self._get(f"/markets/{ticker}/orderbook"))
+
+    async def get_orderbook_at(self, ticker: str) -> tuple[Orderbook, datetime]:
+        """The order book, and when the exchange answered by its own clock, to the second."""
+        resp = await retry_async(
+            self._send,
+            "GET",
+            f"/markets/{ticker}/orderbook",
+            is_retryable=_is_retryable_kalshi,
+            event_name="kalshi_retry",
+        )
+        return _parse_orderbook(ticker, resp.json()), parsedate_to_datetime(resp.headers["Date"])
+
+    async def get_exchange_status(self) -> ExchangeStatus:
+        """Whether the exchange takes new orders, on each of its indexes."""
+        return await retry_async(
+            self._read_exchange_status, is_retryable=_is_retryable_kalshi, event_name="kalshi_retry"
+        )
+
+    async def _read_exchange_status(self) -> ExchangeStatus:
+        try:
+            return ExchangeStatus.model_validate(await self._request("GET", "/exchange/status"))
+        except KalshiAPIError as e:
+            # For part of a pause it answers HTTP 503, with a body that still says so.
+            with contextlib.suppress(ValidationError):
+                status = ExchangeStatus.model_validate_json(e.body)
+                if not status.trading_active:
+                    return status
+            raise
 
     async def get_candlesticks(
         self,
@@ -603,7 +685,7 @@ class KalshiClient(AsyncHttpClient):
             body["reduce_only"] = True
 
         data = await self._mutation("POST", "/portfolio/events/orders", json_body=body)
-        return _order_from_v2_receipt(request, data)
+        return order_from_v2_receipt(request, data)
 
     async def get_order(self, order_id: str) -> ContractOrder:
         """Get a single order by ID."""

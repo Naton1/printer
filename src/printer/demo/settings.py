@@ -1,8 +1,11 @@
 """The settings the demo seeds and serves with."""
 
+from typing import Literal
+
 from pydantic_settings import BaseSettings, PydanticBaseSettingsSource, SettingsConfigDict
 
 from printer.config import Settings
+from printer.support.types import KalshiVenue
 
 
 class DemoSettings(Settings):
@@ -11,6 +14,9 @@ class DemoSettings(Settings):
 
     # The sources below already drop the file; this keeps it from being opened.
     model_config = SettingsConfigDict(env_file=None)
+
+    # The simulated venue needs no keys, so it would show the demo a configured broker.
+    kalshi_paper_venue: Literal[KalshiVenue.DEMO, KalshiVenue.SIMULATED] = KalshiVenue.DEMO
 
     @classmethod
     def settings_customise_sources(

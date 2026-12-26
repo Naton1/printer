@@ -27,6 +27,7 @@ from printer.tracking._positions import PositionsMixin
 from printer.tracking._runs import RunsMixin
 from printer.tracking._search import SearchMixin
 from printer.tracking._sessions import SessionsMixin
+from printer.tracking._sim_exchange import SimExchangeMixin
 from printer.tracking._snapshots import SnapshotsMixin
 from printer.tracking._tool_calls import ToolCallsMixin
 from printer.tracking._watchers import WatchersMixin
@@ -51,6 +52,7 @@ class TrackingStore(
     OpsMixin,
     CredentialsMixin,
     InstanceMixin,
+    SimExchangeMixin,
     # Already bases of other mixins (Runs under Sessions/Cycles/Ops/Watchers/
     # Dreams, Search under Notes/Cycles/Dreams/Sessions, OrderVersions under
     # Orders/Positions) — named here so the composition is visible rather than

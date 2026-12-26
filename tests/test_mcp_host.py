@@ -14,16 +14,18 @@ from fastmcp.client.transports import StreamableHttpTransport
 from fastmcp.server.http import StreamableHTTPASGIApp
 from starlette.routing import Route
 
+from printer.brokers.kalshi.simulated import SimulatedKalshiBroker
 from printer.config import Settings
 from printer.mcp.host import SESSION_IDLE_TIMEOUT_SECONDS, McpHost
 from printer.support.alerts import AlertEvent, AlertManager
 from printer.support.credentials import Credential, Credentials
 from printer.support.documents import DocumentConverter
-from printer.support.types import AgentHarnessType
+from printer.support.types import AgentHarnessType, MarketType
 from printer.tracking.store import TrackingStore
 from tests.agent_fakes import FakeOpenAIAuth
 from tests.helpers import (
     loopback_socket,
+    make_kalshi_settings,
     mcp_client_roundtrip,
     production_mcp,
     running_mcp_server,
@@ -69,6 +71,26 @@ async def _capabilities(client: Client[StreamableHttpTransport]) -> dict[str, An
         "protocol": client.protocol_version,
         **capabilities.model_dump(mode="json", by_alias=True, exclude_none=True),
     }
+
+
+async def test_the_simulated_venue_gets_the_store(tracking_store: TrackingStore) -> None:
+    """Built without one, its broker would send paper orders to the live exchange, if
+    unsigned."""
+    settings = make_kalshi_settings(
+        kalshi_paper_venue="simulated", kalshi_api_key_id="", kalshi_private_key=""
+    )
+    host = McpHost(
+        settings,
+        tracking_store,
+        credentials={},
+        openai_auth=FakeOpenAIAuth(),
+        documents=DocumentConverter(settings),
+    )
+    await host.start(mcp_http_url="http://127.0.0.1:0/mcp/")
+    try:
+        assert type(host.brokers[MarketType.PREDICTION]) is SimulatedKalshiBroker
+    finally:
+        await host.stop()
 
 
 async def test_server_capabilities_snapshot() -> None:

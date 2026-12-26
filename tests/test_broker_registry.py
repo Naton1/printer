@@ -230,7 +230,7 @@ class TestRegistryProtocolInvariant:
 
     @pytest.mark.parametrize("spec", BROKERS.values(), ids=lambda s: s.name.value)
     def test_spec_markets_match_protocol_implementation(self, spec: BrokerSpec) -> None:
-        broker = spec.build(_settings_for(spec.name))
+        broker = spec.build(_settings_for(spec.name), None)
         if MarketType.STOCKS in spec.markets:
             assert isinstance(broker, StockBroker), (
                 f"{spec.name.value} claims STOCKS but isn't a StockBroker"

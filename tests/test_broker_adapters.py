@@ -25,7 +25,7 @@ from printer.brokers.alpaca.broker import AlpacaBroker
 from printer.brokers.alpaca.client import AlpacaAPIError
 from printer.brokers.alpaca.fees import estimate_alpaca_order_fee
 from printer.brokers.kalshi.broker import KalshiBroker
-from printer.brokers.kalshi.client import KalshiAPIError, _order_from_v2_receipt
+from printer.brokers.kalshi.client import KalshiAPIError, order_from_v2_receipt
 from printer.core.virtual_book import BrokerOrderInfo
 from printer.support.types import MarketType
 from printer.support.utils import ZERO
@@ -480,7 +480,7 @@ def _close_receipt(kalshi: KalshiBroker, **fields: str) -> None:
             "average_fill_price": "0.40",
             "average_fee_paid": "0.0100",
         }
-        return _order_from_v2_receipt(request, data | fields)
+        return order_from_v2_receipt(request, data | fields)
 
     kalshi._client.submit_order.side_effect = submit  # type: ignore[attr-defined]
 

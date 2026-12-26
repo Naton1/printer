@@ -1009,10 +1009,11 @@ class TestReconcileKalshiPositionDrift:
         self, vbook: VirtualBook, tracking_store: TrackingStore
     ) -> None:
         """Broker-only drift is tracked and alerts once persistent (2 passes)."""
+        from printer.brokers.kalshi.broker import KalshiBroker
         from printer.brokers.kalshi.reconcile import reconcile_kalshi_position_drift
         from printer.trading.prediction import ContractPosition
 
-        client = AsyncMock()
+        client = AsyncMock(simulated=KalshiBroker.simulated)
         client.get_positions.return_value = [
             ContractPosition(ticker="ORPHAN", yes_count=5, no_count=0),
         ]
@@ -1026,6 +1027,7 @@ class TestReconcileKalshiPositionDrift:
         assert call.args[0] == AlertEvent.POSITION_DRIFT_DETECTED
         assert "ORPHAN" in call.args[2]
         assert "Held by: no session" in call.args[2]
+        assert call.args[2].endswith("Otherwise, correct the account at the broker.")
 
     async def test_drift_alert_names_the_sessions_holding_the_symbol(
         self, vbook: VirtualBook, tracking_store: TrackingStore

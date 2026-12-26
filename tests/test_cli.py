@@ -51,7 +51,16 @@ from printer.tracking._sessions import ReapResult
 from printer.tracking.models import Session, SessionStatus
 from printer.tracking.store import TrackingStore
 from printer.trading.prediction import Balance
-from tests.helpers import kalshi_test_pem, loopback_socket, mock_alpaca_client
+from tests.helpers import (
+    KalshiRoutes,
+    kalshi_broker_over,
+    kalshi_test_pem,
+    loopback_socket,
+    make_sim_order,
+    mock_alpaca_client,
+    mock_response,
+    seed_bought,
+)
 
 runner = CliRunner()
 _REAL_ENV_EXAMPLE = Path(__file__).parents[1] / ".env.example"
@@ -84,6 +93,10 @@ def _kalshi_env() -> dict[str, str]:
         "ALPACA_SECRET_KEY": "",
         "PRINTER_PASSWORD": "pbkdf2:test-hash",
     }
+
+
+_TRADING = {"exchange_active": True, "trading_active": True}
+_PAUSED = {"exchange_active": False, "trading_active": False}
 
 
 def _mock_broker_cls() -> Mock:
@@ -532,6 +545,142 @@ class TestTradingModeGuard:
     @staticmethod
     def _boot(mode: TradingMode) -> tuple[Result, Mock]:
         return _start({**_alpaca_env(), "TRADING_MODE": mode.value}, alpaca=_mock_broker_cls())
+
+
+class TestKalshiVenueGuard:
+    """A paper database's Kalshi orders were placed on one venue, and it starts on no
+    other: the two know nothing of each other's orders and positions."""
+
+    @staticmethod
+    def _boot(venue: str) -> tuple[Result, Mock]:
+        exchange = KalshiRoutes({"/exchange/status": mock_response(json_data=_TRADING)})
+        return _start(
+            {**_kalshi_env(), "KALSHI_PAPER_VENUE": venue},
+            kalshi=Mock(return_value=kalshi_broker_over(exchange))
+            if venue == "simulated"
+            else _mock_broker_cls(),
+        )
+
+    @staticmethod
+    def _seed(db: Path, symbol: str, *, simulated: bool = False) -> None:
+        async def seed() -> None:
+            async with await TrackingStore.create(db) as store:
+                await store.create_session("s-1", "example", "noop", "")
+                if simulated:
+                    await store.save_sim_orders("KXEXAMPLE-A", [make_sim_order("o-1")])
+                await seed_bought(store, "s-1", symbol, "10", "0.40")
+
+        asyncio.run(seed())
+
+    @pytest.mark.parametrize("paper_venue", ["demo", "simulated"])
+    def test_live_starts_on_its_own_kalshi_orders_whatever_the_paper_venue(
+        self, server_db: Path, paper_venue: str
+    ) -> None:
+        """The check is for paper: a live database's orders are on neither venue."""
+        self._seed(server_db, "KXEXAMPLE-A:yes")
+        env = {**_kalshi_env(), "TRADING_MODE": "live", "KALSHI_PAPER_VENUE": paper_venue}
+        result, run = _start(env, kalshi=_mock_broker_cls())
+        assert result.exit_code == 0, result.output
+        run.assert_called_once()
+
+    @pytest.mark.parametrize("side", ["yes", "no"])
+    def test_demo_orders_refuse_a_simulated_start(self, server_db: Path, side: str) -> None:
+        self._seed(server_db, f"KXEXAMPLE-A:{side}")
+
+        result, run = self._boot("simulated")
+
+        assert result.exit_code == 1
+        run.assert_not_called()
+        assert (
+            f"Error: The database {server_db} holds Kalshi orders from the demo exchange, and "
+            "paper Kalshi now trades simulated on the live order book, so Printer won't start "
+            "on it. To keep using it on the demo exchange, set KALSHI_PAPER_VENUE=demo. To "
+            "trade simulated, move it aside and start on a fresh database."
+        ) in result.output
+        assert self._boot("demo")[0].exit_code == 0
+
+    def test_simulated_orders_refuse_a_demo_start(self, server_db: Path) -> None:
+        self._seed(server_db, "KXEXAMPLE-A:yes", simulated=True)
+
+        result, run = self._boot("demo")
+
+        assert result.exit_code == 1
+        run.assert_not_called()
+        assert (
+            f"Error: The database {server_db} holds simulated Kalshi orders, and "
+            "KALSHI_PAPER_VENUE is demo, so Printer won't start on it. To keep using it, set "
+            "KALSHI_PAPER_VENUE=simulated. To trade on the demo exchange, move it aside and "
+            "start on a fresh database."
+        ) in result.output
+        assert self._boot("simulated")[0].exit_code == 0
+
+    @pytest.mark.parametrize("venue", ["demo", "simulated"])
+    def test_a_database_with_no_kalshi_orders_starts_on_either(
+        self, server_db: Path, venue: str
+    ) -> None:
+        self._seed(server_db, "AAPL")
+        assert self._boot(venue)[0].exit_code == 0
+
+
+class TestSimulatedKalshiStartup:
+    @staticmethod
+    def _start(env: dict[str, str], *answers: httpx.Response) -> tuple[Result, KalshiRoutes]:
+        """`start` on the simulated venue as the registry builds it, over an exchange that
+        answers one path only."""
+        exchange = KalshiRoutes({"/exchange/status": list(answers)})
+        http = httpx.AsyncClient(transport=httpx.MockTransport(exchange))
+        with patch("printer.brokers.kalshi.client.httpx.AsyncClient", return_value=http):
+            result, _ = _start({**env, "KALSHI_PAPER_VENUE": "simulated"})
+        return result, exchange
+
+    @pytest.mark.parametrize(
+        "answer",
+        [
+            mock_response(json_data=_TRADING),
+            mock_response(json_data=_PAUSED),
+            mock_response(503, _PAUSED),
+        ],
+        ids=["trading", "paused", "paused, told with a 503"],
+    )
+    def test_keyless_paper_start_prints_the_simulated_line(self, answer: httpx.Response) -> None:
+        keyless = {**_kalshi_env(), "KALSHI_API_KEY_ID": "", "KALSHI_PRIVATE_KEY": ""}
+        result, exchange = self._start(keyless, answer)
+        assert result.exit_code == 0, result.output
+        assert (
+            "Kalshi simulated (PAPER) — live order book, simulated fills, no account needed\n"
+        ) in result.output
+        assert "keys are unused" not in result.output
+        assert "connection failed" not in result.output
+        assert exchange.paths == ["/exchange/status"]
+
+    def test_keys_that_are_set_are_named_as_unused(self) -> None:
+        """Never loaded either: these aren't a real key, and start goes on."""
+        result, _ = self._start(_kalshi_env(), mock_response(json_data=_TRADING))
+        assert result.exit_code == 0, result.output
+        assert (
+            "Your Kalshi keys are unused here. KALSHI_PAPER_VENUE=demo trades the demo "
+            "exchange with demo keys instead."
+        ) in " ".join(result.output.split())
+
+    @pytest.mark.parametrize("status", [401, 403])
+    def test_a_refused_public_read_blames_no_keys(self, status: int) -> None:
+        """There are none: called refused, they would also block prediction strategies
+        until a restart."""
+        keyless = {**_kalshi_env(), "KALSHI_API_KEY_ID": "", "KALSHI_PRIVATE_KEY": ""}
+        refusal = mock_response(status, {"error": {"code": "unauthorized"}})
+        with patch("printer.cli._run_with_dashboard") as server:
+            result, _ = self._start(keyless, refusal)
+        assert f"Kalshi connection failed: HTTP {status}" in result.output
+        assert "refused these keys" not in " ".join(result.output.split())
+        assert server.call_args.kwargs["refused_keys"] == {}
+
+    def test_an_exchange_that_doesnt_answer_warns_and_boot_continues(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr("printer.support.retry.asyncio.sleep", AsyncMock())
+        result, _ = self._start(_kalshi_env(), mock_response(503, {"error": {"code": "down"}}))
+        assert result.exit_code == 0, result.output
+        assert "Kalshi connection failed: HTTP 503" in result.output
 
 
 class TestKalshiOnlyStartup:
@@ -1211,6 +1360,40 @@ class TestSetupBrokerKeys:
         settings = Settings(_env_file=env_file)
         assert settings.kalshi_private_key.get_secret_value() == pem.strip()
         KalshiAuth("kalshi-id", settings.kalshi_private_key.get_secret_value())
+
+    @pytest.mark.parametrize(
+        ("env", "asked"),
+        [
+            ("KALSHI_PAPER_VENUE=simulated\n", None),
+            ("KALSHI_PAPER_VENUE=demo\n", "Add Kalshi demo keys?"),
+            (
+                "TRADING_MODE=live\nKALSHI_PAPER_VENUE=simulated\n",
+                "Add Kalshi production keys (these trade real money)?",
+            ),
+        ],
+        ids=["simulated", "demo", "live"],
+    )
+    def test_setup_asks_for_kalshi_keys_by_venue(
+        self, env_file: Path, env: str, asked: str | None
+    ) -> None:
+        env_file.write_text(env)
+
+        with patch.dict("os.environ", dict(line.split("=") for line in env.split())):
+            result = self._setup("y", "n", *(["n"] if asked else []))
+
+        assert result.exit_code == 0, result.output
+        output = " ".join(result.output.split())
+        said = "Kalshi paper trading is simulated on the live order book and needs no account."
+        if asked is None:
+            assert "Alpaca not set, Kalshi simulated)" in output
+            assert f"{said} KALSHI_PAPER_VENUE=demo trades the demo exchange with demo keys" in (
+                output
+            )
+            assert "Kalshi demo keys?" not in output
+            assert "Simulated on the live order book, no keys needed" in output
+        else:
+            assert asked in output
+            assert said not in output
 
     def test_keys_a_person_commented_out_are_kept_and_the_new_ones_appended(
         self, env_file: Path, tmp_path: Path

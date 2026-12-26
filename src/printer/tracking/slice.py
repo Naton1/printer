@@ -85,7 +85,16 @@ DERIVED_TABLES = frozenset(
 
 # Not session state.
 DROPPED_TABLES = frozenset(
-    {"credential_state", "ops_runs", "ops_findings", "income_activities", "instance_state"}
+    {
+        "credential_state",
+        "ops_runs",
+        "ops_findings",
+        "income_activities",
+        "instance_state",
+        "sim_orders",
+        "sim_fills",
+        "sim_taken",
+    }
 )
 
 # When a row was written or changed; none may be later than the instant.

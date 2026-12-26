@@ -32,11 +32,12 @@ FIRST_STRATEGY = "noop"
 @dataclass(frozen=True, slots=True)
 class BrokerSetup:
     """One broker's keys: ``refused``, the refusal and its fix when the broker refused
-    them at startup, so they are present but not usable."""
+    them at startup, so they are present but not usable. ``simulated``: it needs none."""
 
     name: str
     markets: str
     configured: bool
+    simulated: bool
     env_keys: tuple[str, ...]
     refused: str | None
 
@@ -114,6 +115,7 @@ async def build_setup(settings: Settings, manager: StrategyManager) -> Setup:
             name=spec.name.value.title(),
             markets=", ".join(sorted(m.value for m in spec.markets)),
             configured=spec.creds_ok(settings),
+            simulated=spec.simulated(settings),
             env_keys=spec.env_keys,
             refused=(
                 refused_keys_fix(answer)

@@ -2250,19 +2250,29 @@ class TestDriftAlert:
             "Held by: example-options-trader sess-a (2), unknown strategy sess-gone (2.6)" in body
         )
 
-    def test_names_the_ways_to_resolve_it(self) -> None:
+    @pytest.mark.parametrize(
+        ("account", "ending"),
+        [
+            ({}, "Otherwise, correct the account at the broker."),
+            (
+                {"simulated": True},
+                "This account is simulated, so there is nothing to correct at the broker.",
+            ),
+        ],
+        ids=["an account at the broker", "a simulated one"],
+    )
+    def test_names_the_ways_to_resolve_it(self, account: dict[str, bool], ending: str) -> None:
         alerts = MagicMock(spec=AlertManager)
 
         alert_persistent_drift(
-            alerts, [_make_drift("NVDA", Decimal("0"), Decimal("4"), Decimal("-4"))]
+            alerts, [_make_drift("NVDA", Decimal("0"), Decimal("4"), Decimal("-4"))], **account
         )
 
         body = alerts.send_nowait.call_args.args[2]
         assert body.endswith(
             "\n\nA position closed at the broker: record it with `printer ctl record-close "
             "<session> <symbol> --price <fill price>` once its session is stopped. "
-            "A split or other whole-position rescale: `printer ctl adjust-position`. "
-            "Otherwise, correct the account at the broker."
+            "A split or other whole-position rescale: `printer ctl adjust-position`. " + ending
         )
 
 

@@ -1,5 +1,6 @@
 """What this instance needs before it can run a strategy."""
 
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock
@@ -172,6 +173,15 @@ class TestRefusals:
             "Needs Kalshi credentials for prediction: set KALSHI_API_KEY_ID and "
             "KALSHI_PRIVATE_KEY in .env."
         )
+
+    def test_prediction_strategy_is_ready_without_keys(self) -> None:
+        """On the simulated venue, in paper only: live prediction trading still needs them."""
+        strategy = make_strategy(
+            markets=[MarketType.PREDICTION], harness="noop", capital_allocation=Decimal(100)
+        )
+        assert start_refusal(Settings(kalshi_paper_venue="simulated"), strategy) is None
+        live = Settings(kalshi_paper_venue="simulated", trading_mode="live")
+        assert "Needs Kalshi credentials" in (start_refusal(live, strategy) or "")
 
     @pytest.mark.parametrize(
         ("harness", "signed_in", "refused"),

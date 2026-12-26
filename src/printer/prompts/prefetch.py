@@ -144,7 +144,9 @@ async def fetch_sleep_window(
                     prediction_client = prediction_broker
                 else:
                     # Registry invariant: the broker serving PREDICTION implements PredictionBroker.
-                    prediction_client = cast(PredictionBroker, prediction_spec.build(settings))
+                    prediction_client = cast(
+                        PredictionBroker, prediction_spec.build(settings, None)
+                    )
 
             bar_calls: dict[str, Awaitable[list[Bar]]] = {}
             for mt, mt_symbols in symbols_by_market.items():

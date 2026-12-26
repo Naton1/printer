@@ -14,6 +14,7 @@
                 {% for b in setup.brokers %}
                 <li>{{ b.name }} <span class="dim">({{ b.markets }})</span>:
                     {% if b.refused %}refused when Printer started. {{ b.refused }}
+                    {%- elif b.simulated %}simulated on the live order book, no keys needed
                     {%- elif b.configured %}configured
                     {%- else %}set {% for key in b.env_keys %}<code>{{ key }}</code>{{ " and " if not loop.last }}{% endfor %} in <code>.env</code>{% endif %}</li>
                 {% endfor %}

@@ -1,17 +1,23 @@
-"""Tests for KalshiAuth RSA request signing."""
+"""Tests for KalshiAuth RSA request signing, and for which venues sign."""
 
 import base64
 import hashlib
 import time
 from collections.abc import Callable
-from unittest.mock import patch
+from decimal import Decimal
+from unittest.mock import Mock, patch
 
+import httpx
 import pytest
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding
 
 from printer.brokers.kalshi.auth import KalshiAuth
-from tests.helpers import kalshi_test_pem
+from printer.brokers.kalshi.client import KalshiClient
+from printer.config import Settings
+from printer.support.types import KalshiVenue
+from printer.trading.prediction import ContractAction, ContractOrderRequest, ContractSide
+from tests.helpers import kalshi_test_pem, make_kalshi_settings
 
 _HLEN = hashlib.sha256().digest_size
 
@@ -167,4 +173,82 @@ class TestCreateAuthHeaders:
                 salt_length=padding.PSS.DIGEST_LENGTH,
             ),
             hashes.SHA256(),
+        )
+
+
+_AUTH_HEADERS = {"kalshi-access-key", "kalshi-access-signature", "kalshi-access-timestamp"}
+
+
+async def _requests_sent(settings: Settings) -> list[httpx.Request]:
+    """What a client on *settings* sends for a market read, a dated book read, a text
+    search, an account read, an order and a cancel."""
+    sent: list[httpx.Request] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        sent.append(request)
+        body = {"orderbook_fp": {"yes_dollars": []}, "order_id": "o-1", "reduced_by": "1"}
+        return httpx.Response(200, json=body, headers={"Date": "Thu, 24 Dec 2026 15:00:00 GMT"})
+
+    client = KalshiClient(settings)
+    client._http = httpx.AsyncClient(transport=httpx.MockTransport(answer))
+    async with client:
+        await client.get_markets(tickers="KXEXAMPLE-A")
+        await client.get_orderbook_at("KXEXAMPLE-A")
+        await client.search_markets("example")
+        await client.get_positions()
+        await client.submit_order(
+            ContractOrderRequest(
+                ticker="KXEXAMPLE-A",
+                action=ContractAction.BUY,
+                side=ContractSide.YES,
+                count=Decimal(1),
+                yes_price=Decimal("0.50"),
+            )
+        )
+        await client.cancel_order("o-1", ticker="KXEXAMPLE-A")
+    assert len(sent) == 6
+    return sent
+
+
+class TestVenueSigning:
+    @pytest.mark.parametrize("paper_venue", ["demo", "simulated"])
+    async def test_live_is_production_and_signed_whatever_the_paper_venue(
+        self, paper_venue: str
+    ) -> None:
+        settings = make_kalshi_settings(
+            trading_mode="live",
+            kalshi_paper_venue=paper_venue,
+            kalshi_private_key=kalshi_test_pem(),
+        )
+        assert settings.kalshi_venue is KalshiVenue.LIVE
+
+        sent = await _requests_sent(settings)
+
+        assert {r.url.host for r in sent} == {"api.elections.kalshi.com"}
+        # Kalshi's text search is public and has never been signed.
+        trade_api = [r for r in sent if r.url.path.startswith("/trade-api/")]
+        assert len(trade_api) == 5
+        assert all(r.headers.keys() >= _AUTH_HEADERS for r in trade_api)
+
+    async def test_simulated_builds_no_auth_even_with_keys_set(self) -> None:
+        """Production's data with nothing to sign: the exchange refuses an order or an
+        account read that arrives unsigned."""
+        settings = make_kalshi_settings(
+            kalshi_paper_venue="simulated", kalshi_private_key=kalshi_test_pem()
+        )
+        assert settings.has_kalshi
+        assert settings.kalshi_venue is KalshiVenue.SIMULATED
+
+        with patch("printer.brokers.kalshi.client.KalshiAuth", Mock(side_effect=AssertionError)):
+            sent = await _requests_sent(settings)
+            assert KalshiClient(settings)._auth is None
+
+        assert {r.url.host for r in sent} == {"api.elections.kalshi.com"}
+        assert not any(name.startswith("kalshi-access") for r in sent for name in r.headers)
+
+    async def test_demo_is_the_demo_exchange_and_signed(self) -> None:
+        sent = await _requests_sent(make_kalshi_settings(kalshi_private_key=kalshi_test_pem()))
+        assert {r.url.host for r in sent} == {"demo-api.kalshi.co"}
+        assert all(
+            r.headers.keys() >= _AUTH_HEADERS for r in sent if r.url.path.startswith("/trade-api/")
         )

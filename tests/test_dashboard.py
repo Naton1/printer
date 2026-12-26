@@ -12,7 +12,7 @@ from decimal import Decimal
 from html import unescape
 from pathlib import Path
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 import structlog
@@ -68,6 +68,7 @@ from tests.helpers import (
     claude_sign_in,
     complete_seeded_dream,
     complete_seeded_ops_run,
+    create_test_cycle,
     fake_services,
     make_settings,
     make_strategy,
@@ -1450,6 +1451,61 @@ class TestVendoredAssets:
             assert actual.decode() == digest, name
 
 
+class TestSimulatedKalshiCaveat:
+    @pytest.mark.parametrize(
+        ("settings", "market", "shown"),
+        [
+            ({"kalshi_paper_venue": "simulated"}, MarketType.PREDICTION, True),
+            ({"kalshi_paper_venue": "simulated"}, MarketType.STOCKS, False),
+            ({"kalshi_paper_venue": "demo"}, MarketType.PREDICTION, False),
+            (
+                {"kalshi_paper_venue": "simulated", "trading_mode": "live"},
+                MarketType.PREDICTION,
+                False,
+            ),
+        ],
+        ids=["simulated prediction", "simulated stocks", "demo", "live"],
+    )
+    async def test_caveat_shows_on_prediction_pages_only_when_simulated(
+        self,
+        tracking_store: TrackingStore,
+        make_app: Callable[..., FastAPI],
+        settings: dict[str, object],
+        market: MarketType,
+        shown: bool,
+    ):
+        await tracking_store.create_session("s-1", "example", "noop", "", market)
+        cycle_id = await create_test_cycle(tracking_store, "s-1")
+        symbol = "KXEXAMPLE-A:yes" if market is MarketType.PREDICTION else "AAPL"
+        await seed_position(tracking_store, "s-1", symbol, "4", "0.40", "0")
+        async with _client(make_app(settings=settings)) as client:
+            for path in ("/", "/portfolio", "/activity", "/sessions/s-1", f"/cycles/{cycle_id}"):
+                response = await client.get(path)
+                assert response.status_code == 200, path
+                caveat = "Fills are simulated against Kalshi's live order book." in response.text
+                assert caveat is shown, path
+
+    @pytest.mark.parametrize("trading_mode", list(TradingMode))
+    async def test_other_venues_read_nothing_for_it(
+        self,
+        tracking_store: TrackingStore,
+        make_app: Callable[..., FastAPI],
+        trading_mode: TradingMode,
+    ):
+        """The Activity and cycle pages know their sessions only for the caveat."""
+        await tracking_store.create_session("s-1", "example", "noop", "", MarketType.PREDICTION)
+        cycle_id = await create_test_cycle(tracking_store, "s-1")
+        async with _client(make_app(settings={"trading_mode": trading_mode})) as client:
+            with (
+                patch.object(tracking_store, "list_sessions") as every_session,
+                patch.object(tracking_store, "get_session") as one_session,
+            ):
+                for path in ("/activity", f"/cycles/{cycle_id}"):
+                    assert (await client.get(path)).status_code == 200, path
+        every_session.assert_not_called()
+        one_session.assert_not_called()
+
+
 class TestSetup:
     async def test_first_run_shows_the_setup_card_in_place_of_the_chart(
         self, make_app: Callable[..., FastAPI]
@@ -1466,6 +1522,20 @@ class TestSetup:
         assert '<input type="hidden" name="strategy_name" value="noop">' in card
         assert '<button type="submit" class="btn-sm">Start noop</button>' in card
         assert 'id="compare-chart"' not in page
+
+    async def test_simulated_kalshi_asks_for_no_keys(self, make_app: Callable[..., FastAPI]):
+        settings = {
+            "kalshi_paper_venue": "simulated",
+            "kalshi_api_key_id": "",
+            "kalshi_private_key": "",
+        }
+        async with _client(make_app(settings=settings)) as client:
+            page = " ".join((await client.get("/")).text.split())
+        assert (
+            'Kalshi <span class="dim">(prediction)</span>: '
+            "simulated on the live order book, no keys needed</li>"
+        ) in page
+        assert "KALSHI_API_KEY_ID" not in page
 
     @pytest.mark.parametrize("mode", list(TradingMode))
     async def test_paper_keys_are_offered_only_on_paper(

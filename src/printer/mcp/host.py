@@ -173,7 +173,7 @@ class McpHost:
         for spec in BROKERS.values():
             if not spec.creds_ok(self._settings):
                 continue
-            broker = spec.build(self._settings)
+            broker = spec.build(self._settings, self._store)
             for mt in spec.markets:
                 brokers[mt] = broker
                 if spec.build_market_data is not None:

@@ -15,6 +15,7 @@ from printer.core import fill_alerts
 from printer.core.fill_alerts import FillAlerts, format_fills
 from printer.core.manager import StrategyManager
 from printer.core.virtual_book import BookedFill, BrokerOrderInfo, VirtualBook
+from printer.support.types import KalshiVenue
 from printer.tracking.store import TrackingStore
 from printer.trading.models import Order, OrderSide, OrderStatus, OrderType, TimeInForce
 from tests.helpers import capturing_alerts, make_settings
@@ -148,9 +149,23 @@ async def _order(vbook: VirtualBook, order_id: str, symbol: str = "AAPL", **kw: 
 
 
 class TestBatching:
+    async def test_simulated_fill_alert_says_so(self) -> None:
+        """Kalshi's alone: Alpaca paper fills are the broker's own."""
+        fills = [_fill("KXEXAMPLE-A:no", "4", "0.35"), _fill()]
+        alerts, sent = capturing_alerts(_HOOK)
+        notifier = FillAlerts(alerts, KalshiVenue.SIMULATED)
+        for fill in fills:
+            notifier.add(fill)
+        notifier.flush()
+        await alerts.close()
+        marked = "strategy-a bought 4 NO contracts on KXEXAMPLE-A at $0.35 ($1.40)"
+        assert f"{marked} (simulated)" in sent[0].content.decode()
+        assert sent[0].content.decode().count("(simulated)") == 1
+        assert "(simulated)" not in format_fills(fills)[1]
+
     async def test_a_burst_sends_one_message(self, tracking_store: TrackingStore) -> None:
         alerts, sent = capturing_alerts(_HOOK, dashboard_url="https://printer.example.com")
-        notifier = FillAlerts(alerts)
+        notifier = FillAlerts(alerts, KalshiVenue.DEMO)
         vbook = VirtualBook(tracking_store)
         vbook.on_fill(notifier.add)
         for i in range(3):
@@ -174,7 +189,7 @@ class TestBatching:
         monkeypatch.setattr(fill_alerts, "_BATCH_SECONDS", 0.01)
         alerts, sent = capturing_alerts(_HOOK, dashboard_url="https://printer.example.com")
         vbook = VirtualBook(tracking_store)
-        vbook.on_fill(FillAlerts(alerts).add)
+        vbook.on_fill(FillAlerts(alerts, KalshiVenue.DEMO).add)
         await _order(vbook, "o1")
         await vbook.record_fill("o1", Decimal("4"), Decimal("200"))
         # Timers run in deadline order, so the window's has fired by the time this wakes.
@@ -184,7 +199,7 @@ class TestBatching:
 
     async def test_sessions_in_one_message_link_to_activity(self) -> None:
         alerts, sent = capturing_alerts(_HOOK, dashboard_url="https://printer.example.com")
-        notifier = FillAlerts(alerts)
+        notifier = FillAlerts(alerts, KalshiVenue.DEMO)
         notifier.add(_fill(session_id="a"))
         notifier.add(_fill("MSFT", session_id="b", strategy="swing"))
         notifier.flush()
@@ -195,7 +210,7 @@ class TestBatching:
 
     async def test_fills_are_never_held_by_a_cooldown(self) -> None:
         alerts, sent = capturing_alerts(_HOOK, dashboard_url="https://printer.example.com")
-        notifier = FillAlerts(alerts)
+        notifier = FillAlerts(alerts, KalshiVenue.DEMO)
         for symbol in ("AAPL", "MSFT"):
             notifier.add(_fill(symbol))
             notifier.flush()
@@ -251,7 +266,7 @@ class TestOnePerFill:
     ) -> None:
         """A fill booked hours after the broker filled it reads like any other."""
         alerts, sent = capturing_alerts(_HOOK)
-        notifier = FillAlerts(alerts)
+        notifier = FillAlerts(alerts, KalshiVenue.DEMO)
         vbook = VirtualBook(tracking_store)
         vbook.on_fill(notifier.add)
         await _order(vbook, "o1")
@@ -324,6 +339,33 @@ class TestTheSetting:
             await asyncio.sleep(0.05)
             await manager.alert_manager.close()
         assert post.call_count == messages
+
+    @pytest.mark.parametrize(
+        ("venue", "marked"),
+        [
+            ({"kalshi_paper_venue": "simulated"}, True),
+            ({"kalshi_paper_venue": "demo"}, False),
+            ({"kalshi_paper_venue": "simulated", "trading_mode": "live"}, False),
+        ],
+        ids=["simulated", "demo", "live, whatever the paper venue"],
+    )
+    async def test_only_the_simulated_venues_fills_are_marked(
+        self, tracking_store: TrackingStore, venue: dict[str, str], marked: bool
+    ) -> None:
+        """A real fill called simulated would be worse than the reverse."""
+        settings = make_settings(alert_webhook_url=_HOOK, alert_on_fills=True, **venue)
+        manager = StrategyManager(settings, credentials={}, refused_keys={}, clear_refs_fd=None)
+        manager.set_store(tracking_store)
+        vbook = tracking_store.virtual_book
+        assert manager._fill_alerts is not None
+        with patch.object(manager.alert_manager, "send_nowait") as send:
+            await _order(vbook, "o1", "KXEXAMPLE-A:no")
+            await vbook.record_fill("o1", Decimal("10"), Decimal("0.35"))
+            manager._fill_alerts.flush()
+        [(_, _, body)] = [call.args for call in send.call_args_list]
+        assert body == "strategy-a bought 10 NO contracts on KXEXAMPLE-A at $0.35 ($3.50)" + (
+            " (simulated)" if marked else ""
+        )
 
     async def test_the_setting_without_a_webhook_says_so_once(self) -> None:
         with structlog.testing.capture_logs() as logs:

@@ -15,6 +15,7 @@ from decimal import Decimal
 from printer.core.virtual_book import BookedFill
 from printer.prompts.order_lines import price_text
 from printer.support.alerts import AlertEvent, AlertManager
+from printer.support.types import KalshiVenue
 from printer.support.utils import (
     ZERO,
     dec_str,
@@ -36,10 +37,12 @@ _CENT = Decimal("0.01")
 
 
 class FillAlerts:
-    """Collects booked fills and posts them in batches through an AlertManager."""
+    """Collects booked fills and posts them in batches through an AlertManager, with
+    Kalshi's marked when they are simulated: a message has no page around it."""
 
-    def __init__(self, alerts: AlertManager) -> None:
+    def __init__(self, alerts: AlertManager, kalshi_venue: KalshiVenue) -> None:
         self._alerts = alerts
+        self._simulated = kalshi_venue is KalshiVenue.SIMULATED
         self._pending: list[BookedFill] = []
         self._timer: asyncio.TimerHandle | None = None
 
@@ -60,7 +63,7 @@ class FillAlerts:
         sessions = {f.session_id for f in fills}
         strategies = {f.strategy for f in fills}
         only = next(iter(sessions)) if len(sessions) == 1 else None
-        title, body = format_fills(fills)
+        title, body = format_fills(fills, simulated_kalshi=self._simulated)
         self._alerts.send_nowait(
             AlertEvent.ORDER_FILLED,
             title,
@@ -73,7 +76,7 @@ class FillAlerts:
         )
 
 
-def format_fills(fills: Sequence[BookedFill]) -> tuple[str, str]:
+def format_fills(fills: Sequence[BookedFill], *, simulated_kalshi: bool = False) -> tuple[str, str]:
     """The (title, body) of one message for *fills*, in booking order."""
     orders: dict[str, BookedFill] = {}
     for f in fills:
@@ -88,7 +91,9 @@ def format_fills(fills: Sequence[BookedFill]) -> tuple[str, str]:
     for o in orders.values():
         groups.setdefault(o.spread_group_id or o.order_id, []).append(o)
     entries = [
-        f"{group[0].strategy} {_line(group[0])}" if len(group) == 1 else _spread(group)
+        f"{group[0].strategy} {_line(group[0], simulated_kalshi)}"
+        if len(group) == 1
+        else _spread(group)
         for group in groups.values()
     ]
 
@@ -111,13 +116,15 @@ def _spread(legs: list[BookedFill]) -> str:
     return "\n".join([head, *(f"  {_line(o)}" for o in legs)])
 
 
-def _line(o: BookedFill) -> str:
+def _line(o: BookedFill, simulated_kalshi: bool = False) -> str:
     """'bought 10 AAPL at $201.34 ($2,013.40)'."""
+    mark = ""
     verb = "bought" if o.side == OrderSide.BUY else "sold"
     contracts = "contract" if o.qty == 1 else "contracts"
     if is_prediction_vbook_symbol(o.symbol):
         ticker, side = parse_vbook_symbol(o.symbol)
         what = f"{dec_str(o.qty)} {side.value.upper()} {contracts} on {ticker}"
+        mark = " (simulated)" if simulated_kalshi else ""
     elif is_options_symbol(o.symbol):
         underlying, expiry, kind, strike = parse_occ(o.symbol)
         what = (
@@ -130,4 +137,4 @@ def _line(o: BookedFill) -> str:
         price = f"${dec_str(quoted.quantize(Decimal(1).scaleb(quoted.adjusted() - 3)))}"
     else:
         price = price_text(o.symbol, quoted)
-    return f"{verb} {what} at {price} (${o.qty * o.price:,.2f})"
+    return f"{verb} {what} at {price} (${o.qty * o.price:,.2f}){mark}"

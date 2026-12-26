@@ -50,6 +50,7 @@ from printer.dashboard.routes._data import (
     render_cycle_output,
     render_run_log,
     split_sessions,
+    trade_prediction,
 )
 from printer.dashboard.routes._dreamers import dream_header_context
 from printer.dashboard.routes._formatting import (
@@ -87,7 +88,7 @@ from printer.dashboard.routes._setup import (
     resume_confirms,
     start_cards,
 )
-from printer.support.types import AgentRole, MarketType
+from printer.support.types import AgentRole, KalshiVenue
 from printer.tracking.models import AgentRunStatus
 from printer.tracking.store import TrackingStore
 
@@ -136,6 +137,7 @@ async def sessions_page(
             "page_info": page_info,
             "stopped_total": page_info.total,
             "has_sessions": bool(sessions),
+            "shows_prediction": trade_prediction(sessions),
             "summary": summary,
             "attention": attention,
             "start_cards": cards,
@@ -171,6 +173,7 @@ async def portfolio_page(
 async def activity_page(
     request: Request,
     store: Annotated[TrackingStore, Depends(get_store)],
+    settings: Annotated[Settings, Depends(get_settings)],
 ) -> HTMLResponse:
     """Activity overview — recent orders and fills across all strategies."""
     order_total, fill_total, orders, fills = await asyncio.gather(
@@ -179,6 +182,8 @@ async def activity_page(
         store.get_all_orders(limit=DEFAULT_PAGE_SIZE),
         store.get_all_fill_events(limit=DEFAULT_PAGE_SIZE),
     )
+    simulated = settings.kalshi_venue is KalshiVenue.SIMULATED
+    sessions = await store.list_sessions(limit=None) if simulated else []
     order_page = PageInfo(page=1, per_page=DEFAULT_PAGE_SIZE, total=order_total)
     fill_page = PageInfo(page=1, per_page=DEFAULT_PAGE_SIZE, total=fill_total)
     return get_templates(request).TemplateResponse(
@@ -189,6 +194,7 @@ async def activity_page(
             "order_page_info": order_page,
             "fill_rows": await activity_fill_rows(store, fills),
             "fill_page_info": fill_page,
+            "shows_prediction": trade_prediction(sessions),
         },
     )
 
@@ -229,8 +235,8 @@ async def session_detail_page(
         "session.html",
         {
             **header.context,
-            "show_settlements": MarketType.PREDICTION in session.market_types
-            or bool(header.journal.settlements),
+            "shows_prediction": trade_prediction([session]),
+            "show_settlements": trade_prediction([session]) or bool(header.journal.settlements),
             "cycle_rows": cycles_page.cycle_rows,
             "cycle_page_info": cycles_page.page_info,
             # Tab-label counts; the partials' oob labels keep them fresh. The
@@ -254,6 +260,7 @@ async def cycle_detail_page(
     request: Request,
     cycle_id: str,
     store: Annotated[TrackingStore, Depends(get_store)],
+    settings: Annotated[Settings, Depends(get_settings)],
 ) -> HTMLResponse:
     """Cycle detail page."""
     cycle = await store.get_cycle(cycle_id)
@@ -269,6 +276,8 @@ async def cycle_detail_page(
         cycle_structured_context(store, cycle_id, cycle),
         cycle_identity(store, cycle),
     )
+    simulated = settings.kalshi_venue is KalshiVenue.SIMULATED
+    session = await store.get_session(cycle.session_id) if simulated else None
 
     # Output — stream live for a running cycle, static once completed.
     rendered = await render_cycle_output(store, cycle)
@@ -281,6 +290,7 @@ async def cycle_detail_page(
         {
             **header,
             "cycle_id": cycle.id,
+            "shows_prediction": session is not None and trade_prediction([session]),
             "order_rows": format_order_rows(orders, include_limit=True, time_fmt="%H:%M:%S"),
             "order_page_info": PageInfo(
                 page=1, per_page=DEFAULT_PAGE_SIZE, total=header["order_count"]

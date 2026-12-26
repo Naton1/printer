@@ -28,7 +28,7 @@ from pydantic import SecretStr
 from printer.brokers.alpaca.broker import AlpacaBroker
 from printer.brokers.alpaca.client import AlpacaAPIError
 from printer.brokers.kalshi.broker import KalshiBroker
-from printer.brokers.kalshi.client import KalshiAPIError, _order_from_v2_receipt
+from printer.brokers.kalshi.client import KalshiAPIError, order_from_v2_receipt
 from printer.brokers.names import BrokerName
 from printer.config import PortfolioRiskLimits, Settings
 from printer.core.manager import LiquidationResult, StartRefusedError, StrategyManager
@@ -3300,11 +3300,11 @@ class _Kalshi:
             "average_fill_price": "0.40",
             "average_fee_paid": "0.0100",
         }
-        read = _order_from_v2_receipt(request, receipt)
+        read = order_from_v2_receipt(request, receipt)
         self.placed.append(read.model_copy(update={"created_time": datetime.now(UTC)}))
         if self._priced:
             return read
-        return _order_from_v2_receipt(
+        return order_from_v2_receipt(
             request, receipt | {"average_fill_price": None, "average_fee_paid": None}
         )
 

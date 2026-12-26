@@ -20,6 +20,7 @@ import structlog
 
 from printer.brokers.kalshi.client import (
     MAX_PAGE_LIMIT,
+    ExchangeStatus,
     HistoricalCutoff,
     KalshiAPIError,
     KalshiClient,
@@ -48,6 +49,7 @@ from printer.trading.prediction import (
     MarketDetail,
     MarketMatch,
     Orderbook,
+    PriceBand,
     Series,
     Settlement,
     Trade,
@@ -71,7 +73,7 @@ _LIVE_ONLY_WINDOW = timedelta(days=7)
 # Bound the comma-joined `tickers=` URL parameter on /markets. Each Kalshi
 # ticker is ~25 chars, so 100 keeps the query string well under typical
 # server limits even with cushioning.
-_RESOLVE_BATCH_SIZE = 100
+RESOLVE_BATCH_SIZE = 100
 # Marks a cursor that continues in Kalshi's archive; live cursors pass through as-is.
 _ARCHIVE_CURSOR = "historical:"
 # Scans share the order-placing key's read limit, so page requests from all of them queue here.
@@ -177,6 +179,19 @@ placing orders on thin books. Price orders off the orderbook; summary \
 quotes in market details can lag the live book"""
 
 
+def off_grid_remedy(yes_price: Decimal, grid: list[PriceBand]) -> str:
+    """What to tell an agent whose *yes_price* is off its market's *grid*; '' when it's on it."""
+    off_grid = off_grid_neighbors(yes_price, grid)
+    if off_grid is None:
+        return ""
+    step, nearest = off_grid
+    return (
+        f"yes_price {contract_price_str(yes_price)} is off this market's price "
+        f"grid (${contract_price_str(step)} steps there); nearest valid: "
+        + " or ".join(contract_price_str(p) for p in nearest)
+    )
+
+
 def contract_order_info(o: ContractOrder, symbol: str, side: OrderSide) -> BrokerOrderInfo:
     """Order *o* as the book records it, under the composite *symbol* and the *side*
     it took on that contract, which a read of the order can't tell."""
@@ -203,6 +218,8 @@ class KalshiBroker:
 
     name: BrokerName = BrokerName.KALSHI
     markets: frozenset[MarketType] = frozenset({MarketType.PREDICTION})
+    # Whether Printer keeps the account itself, so none exists at the exchange.
+    simulated: bool = False
 
     def __init__(self, settings: Settings) -> None:
         self._client = KalshiClient(settings)
@@ -265,6 +282,9 @@ class KalshiBroker:
 
     async def close(self) -> None:
         await self._client.close()
+
+    async def get_exchange_status(self) -> ExchangeStatus:
+        return await self._client.get_exchange_status()
 
     async def get_account_summary(self) -> tuple[Decimal, Decimal, Decimal]:
         # Kalshi has no margin — settled balance is both buying power and cash.
@@ -331,15 +351,7 @@ class KalshiBroker:
                 "kalshi_price_grid_unavailable", ticker=request.ticker, error=error_text(e)
             )
             return ""
-        off_grid = off_grid_neighbors(request.yes_price, grid)
-        if off_grid is None:
-            return ""
-        step, nearest = off_grid
-        return (
-            f"yes_price {contract_price_str(request.yes_price)} is off this market's price "
-            f"grid (${contract_price_str(step)} steps there); nearest valid: "
-            + " or ".join(contract_price_str(p) for p in nearest)
-        )
+        return off_grid_remedy(request.yes_price, grid)
 
     async def get_order(self, order_id: str) -> ContractOrder:
         return await self._client.get_order(order_id)
@@ -610,7 +622,7 @@ class KalshiBroker:
         results = await asyncio.gather(
             *(
                 self._client.get_markets(tickers=",".join(chunk), limit=len(chunk))
-                for chunk in batched(unique, _RESOLVE_BATCH_SIZE, strict=False)
+                for chunk in batched(unique, RESOLVE_BATCH_SIZE, strict=False)
             ),
             return_exceptions=True,
         )
@@ -655,7 +667,7 @@ class KalshiBroker:
             results = await asyncio.gather(
                 *(
                     self._client.get_markets(tickers=",".join(chunk), limit=len(chunk))
-                    for chunk in batched(missing, _RESOLVE_BATCH_SIZE, strict=False)
+                    for chunk in batched(missing, RESOLVE_BATCH_SIZE, strict=False)
                 )
             )
             now = datetime.now(UTC)

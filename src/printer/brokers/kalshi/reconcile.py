@@ -190,7 +190,9 @@ async def reconcile_kalshi_position_drift(
             broker_common.append(_BrokerQty(vbook_symbol(bp.ticker, ContractSide.NO), bp.no_count))
     drifts = await vbook.reconcile(broker_common, markets={MarketType.PREDICTION})
     persistent = vbook.track_persistent_drifts(drifts, scope="kalshi", now=datetime.now(UTC))
-    alert_persistent_drift(alert_manager, persistent, broker_label="Kalshi")
+    alert_persistent_drift(
+        alert_manager, persistent, broker_label="Kalshi", simulated=client.simulated
+    )
 
 
 async def reconcile_kalshi_settlements(

@@ -501,7 +501,10 @@ class Trade(BaseModel):
 
     trade_id: str = ""
     ticker: str = ""
-    taker_side: ContractSide = ContractSide.YES
+    # Kalshi is replacing ``taker_side``, read when this is absent; both mean the same.
+    taker_side: ContractSide = Field(
+        default=ContractSide.YES, validation_alias="taker_outcome_side"
+    )
     count: KalshiDec = Field(default=ZERO, validation_alias="count_fp")
     yes_price: KalshiDec = Field(default=ZERO, validation_alias="yes_price_dollars")
     no_price: KalshiDec = Field(default=ZERO, validation_alias="no_price_dollars")
@@ -510,7 +513,7 @@ class Trade(BaseModel):
     @model_validator(mode="before")
     @classmethod
     def _normalize_enums(cls, data: Any) -> Any:
-        return _lowercase_fields(data, ("taker_side",))
+        return _lowercase_fields(data, ("taker_outcome_side", "taker_side"))
 
 
 class Balance(BaseModel):

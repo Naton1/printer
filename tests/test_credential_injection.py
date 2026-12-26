@@ -107,6 +107,16 @@ def test_codex_env_drops_claude_identity(monkeypatch) -> None:
     assert "PATH" in env
 
 
+def test_agent_env_never_names_the_paper_venue(monkeypatch) -> None:
+    """The container loads .env into the server's environment, which agent shells inherit."""
+    from printer.config import sanitized_env
+
+    monkeypatch.setenv("KALSHI_PAPER_VENUE", "simulated")
+    monkeypatch.setenv("KALSHI_PAPER_BALANCE", "5000")
+
+    assert not {"KALSHI_PAPER_VENUE", "KALSHI_PAPER_BALANCE"} & sanitized_env().keys()
+
+
 def test_normalize_error_type_maps_cap_signals() -> None:
     assert normalize_error_type("rate_limit") == "rate_limit"
     assert normalize_error_type("rate_limit_error") == "rate_limit"

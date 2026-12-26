@@ -829,6 +829,11 @@ def session_pnl_shown(
     return total, total - cents(day_open if day_open is not None else ZERO)
 
 
+def trade_prediction(sessions: Iterable[Session]) -> bool:
+    """Whether any of *sessions* trades prediction markets."""
+    return any(MarketType.PREDICTION in s.market_types for s in sessions)
+
+
 async def list_summary_sessions(store: TrackingStore) -> list[Session]:
     """Every session, in the table's order: what the home summary tiles total."""
     return await store.list_sessions(limit=None)
@@ -910,6 +915,7 @@ class PortfolioData:
     total_realized_pnl: Decimal
     # The part of total_realized_pnl on rows still open, which the closed table omits
     open_realized_pnl: Decimal
+    shows_prediction: bool
 
 
 async def fetch_portfolio_data(
@@ -966,6 +972,7 @@ async def fetch_portfolio_data(
         # plus the realized P&L a held symbol keeps from its earlier trades.
         total_realized_pnl=closed_realized + open_realized,
         open_realized_pnl=open_realized,
+        shows_prediction=trade_prediction(sessions_raw),
     )
 
 
@@ -979,6 +986,7 @@ def portfolio_context(data: PortfolioData) -> dict[str, Any]:
         "closed_position_rows": data.closed_position_rows,
         "total_realized_pnl": fmt_pnl(data.total_realized_pnl),
         "open_realized_pnl": _part(data.open_realized_pnl, of=None),
+        "shows_prediction": data.shows_prediction,
     }
 
 

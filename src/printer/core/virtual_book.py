@@ -224,6 +224,7 @@ def alert_persistent_drift(
     drifts: Sequence[ReconciliationDrift],
     *,
     broker_label: str | None = None,
+    simulated: bool = False,
 ) -> None:
     """Send the aggregated persistent-drift alert for one broker pass.
 
@@ -231,7 +232,8 @@ def alert_persistent_drift(
     per-symbol sends would suppress each other), always carrying the operator
     remediation pointer — shared so it can't drift apart between brokers. The
     label scopes the cooldown, so one broker's standing drift can't hold
-    another's alert in it.
+    another's alert in it. *simulated*: Printer keeps the account itself, so the
+    message sends nobody to a broker to correct it.
     """
     if not drifts:
         return
@@ -241,13 +243,18 @@ def alert_persistent_drift(
         for d in drifts
     )
     label = f"{broker_label}, " if broker_label else ""
+    otherwise = (
+        "This account is simulated, so there is nothing to correct at the broker."
+        if simulated
+        else "Otherwise, correct the account at the broker."
+    )
     alert_manager.send_nowait(
         AlertEvent.POSITION_DRIFT_DETECTED,
         f"Position drift detected ({label}{len(drifts)} symbol(s))",
         f"{body}\n\nA position closed at the broker: record it with `printer ctl "
         "record-close <session> <symbol> --price <fill price>` once its session is "
         "stopped. A split or other whole-position rescale: `printer ctl adjust-position`. "
-        "Otherwise, correct the account at the broker.",
+        + otherwise,
         severity="warning",
         cooldown_scope=broker_label,
     )

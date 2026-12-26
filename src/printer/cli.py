@@ -17,7 +17,6 @@ from printer.cli_demo import demo
 from printer.cli_openai import openai_auth_app
 from printer.cli_setup import (
     BrokerCheck,
-    account_summary,
     bootstrap_codex_auth,
     check_broker,
     load_settings_or_exit,
@@ -31,7 +30,7 @@ from printer.support.logging import configure_logging
 from printer.support.paths import ENV_FILE, make_state_dir
 from printer.support.proc_memory import open_clear_refs
 from printer.support.sandbox import prepare_server
-from printer.support.types import TradingMode
+from printer.support.types import KalshiVenue, TradingMode
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -212,10 +211,15 @@ def _broker_preflight(settings: Settings) -> dict[BrokerName, str]:
     refused: dict[BrokerName, str] = {}
     for spec, check in zip(configured, asyncio.run(_check_all()), strict=True):
         label = spec.name.value.capitalize()
+        simulated = spec.simulated(settings)
         if check.summary is not None:
-            console.print(
-                f"[bold]{label} connected[/bold] ({mode_label}) — {account_summary(check.summary)}"
-            )
+            state = "simulated" if simulated else "connected"
+            console.print(f"[bold]{label} {state}[/bold] ({mode_label}) — {check.summary}")
+            if simulated and settings.has_kalshi:
+                console.print(
+                    "[dim]Your Kalshi keys are unused here. KALSHI_PAPER_VENUE=demo trades the "
+                    "demo exchange with demo keys instead.[/dim]"
+                )
         elif not check.keys_load:
             unloadable = True
             console.print(
@@ -238,14 +242,20 @@ def _broker_preflight(settings: Settings) -> dict[BrokerName, str]:
 
 
 def _claim_trading_mode(settings: Settings, db_path: Path) -> None:
-    """Exit unless the database belongs to the configured trading mode; one that
-    records no mode yet takes it."""
-    from printer.tracking.models import DemoDatabaseError, TradingModeMismatchError
+    """Exit unless the database belongs to the configured trading mode, and in paper mode
+    to the configured Kalshi venue; one that records no mode yet takes it."""
+    from printer.tracking.models import (
+        DemoDatabaseError,
+        KalshiVenueMismatchError,
+        TradingModeMismatchError,
+    )
     from printer.tracking.store import TrackingStore
 
     async def claim() -> None:
         async with await TrackingStore.create(db_path) as store:
             await store.claim_trading_mode(settings.trading_mode)
+            if settings.is_paper:
+                await store.check_kalshi_venue(settings.kalshi_venue)
 
     try:
         asyncio.run(claim())
@@ -276,6 +286,33 @@ def _claim_trading_mode(settings: Settings, db_path: Path) -> None:
             f"account, and TRADING_MODE is {requested}, so Printer won't start on it. To keep "
             f"using it, set TRADING_MODE={recorded}.{leaving_live} To start {requested} trading "
             "on a fresh database, see docs/operations.md#going-live.",
+            soft_wrap=True,
+        )
+        raise typer.Exit(1) from None
+    except KalshiVenueMismatchError as exc:
+        logger.error(
+            "kalshi_venue_mismatch",
+            recorded=exc.recorded.value,
+            requested=settings.kalshi_venue.value,
+            db_path=str(db_path),
+        )
+        if exc.recorded is KalshiVenue.DEMO:
+            why = (
+                "holds Kalshi orders from the demo exchange, and paper Kalshi now trades "
+                "simulated on the live order book"
+            )
+            fix = (
+                "To keep using it on the demo exchange, set KALSHI_PAPER_VENUE=demo. To trade "
+                "simulated, move it aside and start on a fresh database."
+            )
+        else:
+            why = "holds simulated Kalshi orders, and KALSHI_PAPER_VENUE is demo"
+            fix = (
+                "To keep using it, set KALSHI_PAPER_VENUE=simulated. To trade on the demo "
+                "exchange, move it aside and start on a fresh database."
+            )
+        console.print(
+            f"[red]Error:[/red] The database {db_path} {why}, so Printer won't start on it. {fix}",
             soft_wrap=True,
         )
         raise typer.Exit(1) from None

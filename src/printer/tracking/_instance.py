@@ -1,8 +1,12 @@
 """Instance mixin — what the whole database belongs to."""
 
-from printer.support.types import TradingMode
+from printer.support.types import KalshiVenue, TradingMode
 from printer.tracking._base import TrackingStoreBase
-from printer.tracking.models import DemoDatabaseError, TradingModeMismatchError
+from printer.tracking.models import (
+    DemoDatabaseError,
+    KalshiVenueMismatchError,
+    TradingModeMismatchError,
+)
 
 # Recorded in place of a trading mode by the demo's seed: its sessions belong to no
 # broker account.
@@ -30,6 +34,20 @@ class InstanceMixin(TrackingStoreBase):
         recorded = TradingMode(row["trading_mode"])
         if recorded is not mode:
             raise TradingModeMismatchError(recorded=recorded, requested=mode)
+
+    async def check_kalshi_venue(self, venue: KalshiVenue) -> None:
+        """Raise KalshiVenueMismatchError unless a paper database's Kalshi orders were
+        placed on *venue*. One that holds none fits either."""
+        if await self._exists("SELECT 1 FROM sim_orders LIMIT 1"):
+            recorded = KalshiVenue.SIMULATED
+        elif await self._exists(
+            "SELECT 1 FROM orders WHERE symbol LIKE '%:yes' OR symbol LIKE '%:no' LIMIT 1"
+        ):
+            recorded = KalshiVenue.DEMO
+        else:
+            return
+        if recorded is not venue:
+            raise KalshiVenueMismatchError(recorded)
 
     async def claim_for_demo(self) -> None:
         """Record the database as the demo's, so no trading mode can claim it.
