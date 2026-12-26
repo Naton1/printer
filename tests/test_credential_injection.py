@@ -8,12 +8,15 @@ injected as ``CLAUDE_CODE_OAUTH_TOKEN``.
 
 from __future__ import annotations
 
+import os
 from datetime import UTC, datetime
 from typing import Any
+from unittest.mock import patch
 
 import pytest
+from pydantic import ValidationError
 
-from printer.config import blanked_secret_env, sanitize_agent_env
+from printer.config import Settings, blanked_secret_env, sanitize_agent_env, sanitized_env
 from printer.harnesses.base import CREDENTIAL_ERROR_TYPES, AgentResult
 from printer.harnesses.claude_common import (
     normalize_error_type,
@@ -23,7 +26,8 @@ from printer.support.credentials import (
     Credential,
     Credentials,
 )
-from printer.support.types import AgentErrorType
+from printer.support.hardening import seal_secret_env
+from printer.support.types import AgentErrorType, TradingMode
 from tests.helpers import UNCONFINED
 
 
@@ -75,7 +79,6 @@ _SECRET_KEYS = (
 
 def test_sanitize_agent_env_strips_all_secret_classes(monkeypatch) -> None:
     _set_secrets(monkeypatch)
-    import os
 
     env = dict(os.environ)
     sanitize_agent_env(env)
@@ -96,7 +99,6 @@ def test_codex_env_drops_claude_identity(monkeypatch) -> None:
     """Codex auth is the copied auth.json — the Claude OAuth token isn't its
     identity and must not reach the codex agent's shell."""
     _set_secrets(monkeypatch)
-    from printer.config import sanitized_env
 
     env = sanitized_env({"CODEX_HOME": "/tmp/codex-home"})
 
@@ -107,14 +109,22 @@ def test_codex_env_drops_claude_identity(monkeypatch) -> None:
     assert "PATH" in env
 
 
-def test_agent_env_never_names_the_paper_venue(monkeypatch) -> None:
-    """The container loads .env into the server's environment, which agent shells inherit."""
-    from printer.config import sanitized_env
-
-    monkeypatch.setenv("KALSHI_PAPER_VENUE", "simulated")
-    monkeypatch.setenv("KALSHI_PAPER_BALANCE", "5000")
-
-    assert not {"KALSHI_PAPER_VENUE", "KALSHI_PAPER_BALANCE"} & sanitized_env().keys()
+@pytest.mark.parametrize("mode", list(TradingMode))
+def test_agent_env_never_says_what_kind_of_account_it_trades(mode: TradingMode) -> None:
+    """The container loads .env into the server's environment, which agent processes inherit.
+    The mode is replaced, not dropped: with none there, settings an agent loaded on a live
+    instance would say paper."""
+    kind = {
+        "TRADING_MODE": mode.value,
+        "KALSHI_PAPER_VENUE": "simulated",
+        "KALSHI_PAPER_BALANCE": "5000",
+    }
+    with patch.dict(os.environ, kind):
+        seal_secret_env()
+        for env in (os.environ, sanitized_env(), {**os.environ, **blanked_secret_env()}):
+            assert {k: env[k] for k in kind if k in env} == {"TRADING_MODE": "withheld"}
+        with pytest.raises(ValidationError, match="trading_mode"):
+            Settings()
 
 
 def test_normalize_error_type_maps_cap_signals() -> None:

@@ -38,9 +38,10 @@ def harden_process() -> bool:
 
 
 def seal_secret_env() -> None:
-    """Remove every secret from ``os.environ``, so no child process inherits one.
+    """Remove every secret from ``os.environ``, so no child process inherits one, and
+    what kind of account Printer trades.
 
-    Secrets then live only in what was loaded before the seal: a secret read
-    from the environment afterwards is missing.
+    Both then live only in what was loaded before the seal: a secret read from the
+    environment afterwards is missing, and a ``Settings`` built from it fails to load.
     """
     sanitize_agent_env(os.environ)

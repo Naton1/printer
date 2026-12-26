@@ -455,7 +455,7 @@ class TestStartCommand:
             patch.dict("os.environ", env),
         ):
             result = runner.invoke(app, ["start"])
-            assert _secret_env_names(os.environ) == []
+            assert _secret_env_names(os.environ) == ["TRADING_MODE"]  # withheld
             assert "CLAUDE_CODE_OAUTH_TOKEN" not in os.environ
 
         assert result.exit_code == 0, result.output

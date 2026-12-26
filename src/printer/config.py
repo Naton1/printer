@@ -828,24 +828,29 @@ _EXTRA_SECRET_ENV = frozenset(
     {"OPENAI_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN"}
 )
 
-# No secret, but an agent is never told that its fills are simulated.
-_PAPER_VENUE_ENV = frozenset({"KALSHI_PAPER_VENUE", "KALSHI_PAPER_BALANCE"})
+# No secrets, but they say whether trading is live, paper or simulated, which a trading
+# agent isn't told.
+_ACCOUNT_KIND_ENV = frozenset({"TRADING_MODE", "KALSHI_PAPER_VENUE", "KALSHI_PAPER_BALANCE"})
+
+# Stands in for the mode, on live and on paper alike: left out or blank it would read as the
+# paper default on a live instance, and Settings refuses this.
+_WITHHELD_MODE = {"TRADING_MODE": "withheld"}
 
 
 def _secret_env_names(env: Mapping[str, str]) -> list[str]:
     """Keys in ``env`` holding what the agent subprocess must not see: secrets, and
-    where paper prediction orders go.
+    what kind of account Printer trades.
 
     Matches case-insensitively — pydantic-settings loads env vars regardless
     of case, so a lowercase-exported secret is live in Settings and must be
     stripped just the same.
     """
-    denylist = secret_env_keys() | _EXTRA_SECRET_ENV | _PAPER_VENUE_ENV
+    denylist = secret_env_keys() | _EXTRA_SECRET_ENV | _ACCOUNT_KIND_ENV
     return [k for k in env if k.upper() in denylist or k.upper().startswith(_SECRET_ENV_PREFIXES)]
 
 
 def sanitize_agent_env(env: MutableMapping[str, str]) -> None:
-    """Strip secrets from an agent subprocess env, in place.
+    """Strip secrets from an agent subprocess env, in place, and withhold the trading mode.
 
     The agent runs UNRESTRICTED (Bash) in Docker — anything left here is
     readable from its shell. Strips broker/API credentials (every Settings
@@ -854,6 +859,7 @@ def sanitize_agent_env(env: MutableMapping[str, str]) -> None:
     """
     for key in _secret_env_names(env):
         del env[key]
+    env.update(_WITHHELD_MODE)
 
 
 def merged_env() -> dict[str, str]:
@@ -873,9 +879,9 @@ def blanked_secret_env() -> dict[str, str]:
 
     For the SDK transport, which force-inherits the full ``os.environ`` —
     deletion is impossible, so the overlay blanks the same set that
-    ``sanitize_agent_env`` strips.
+    ``sanitize_agent_env`` strips, and withholds the trading mode as it does.
     """
-    return dict.fromkeys(_secret_env_names(os.environ), "")
+    return dict.fromkeys(_secret_env_names(os.environ), "") | _WITHHELD_MODE
 
 
 def sanitized_env(extra: Mapping[str, str] | None = None) -> dict[str, str]:
