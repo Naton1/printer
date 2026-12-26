@@ -585,11 +585,19 @@ class CyclesMixin(RunsMixin, SearchMixin):
             (session_id, session_id),
         )
         attempts, first, acted, latest = await cursor.fetchone() or (0, None, None, None)
+        status = None
+        if latest:
+            cursor = await self._conn.execute(
+                "SELECT status FROM cycles_full WHERE session_id = ? AND started_at = ?",
+                (session_id, latest),
+            )
+            (status,) = await cursor.fetchone() or (None,)
         return UnfinishedRows(
             attempts=attempts,
             first_started_at=_parse_dt(first) if first else None,
             acted=acted or 0,
             latest_acted_at=_parse_dt(latest) if latest else None,
+            latest_acted_status=CycleStatus(status) if status else None,
         )
 
     async def get_last_reports(self, session_ids: list[str]) -> dict[str, LastReport]:

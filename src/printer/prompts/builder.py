@@ -1546,13 +1546,22 @@ _MIN_RESUME_PAUSE_SECONDS = 60
 # lateness under it changes no minute-level plan.
 _LATE_START_AFTER = timedelta(seconds=300)
 
-# By OWN_ERROR_TYPES member: (how one attempt ended, how the latest of several ended).
-_OWN_CAUSES: Mapping[str, tuple[str, str]] = {
+_PROVIDER_ENDED = (
+    "was interrupted on the platform's side before it produced a report",
+    "was interrupted on the platform's side",
+)
+# By error type: (how one attempt ended, how the latest of several ended). A
+# provider's ending says whose side it was on and nothing of its error; a type
+# not here is given no cause.
+_CAUSES: Mapping[str, tuple[str, str]] = {
     AgentErrorType.TIMEOUT: ("ran out of time before it produced a report", "ran out of time"),
     AgentErrorType.MISSING_OUTPUT: (
         "ended without submitting its report",
         "ended without submitting its report",
     ),
+    AgentErrorType.RATE_LIMIT: _PROVIDER_ENDED,
+    AgentErrorType.AUTH: _PROVIDER_ENDED,
+    AgentErrorType.TRANSIENT: _PROVIDER_ENDED,
 }
 
 
@@ -1561,7 +1570,7 @@ class UnfinishedAttempts:
     """Attempts since the last report that produced none."""
 
     acted: int  # attempts that used tools, ended on an own cause, or can't tell
-    own_cause: str | None  # the latest acted attempt's OWN_ERROR_TYPES member
+    cause: str | None  # the latest acted attempt's error type
     latest_acted_at: datetime | None  # when the latest acted attempt started; None if none
     due_at: datetime  # when the first unfinished attempt started: when this cycle was due
 
@@ -1608,8 +1617,8 @@ def _format_unfinished(
 ) -> tuple[str, str] | None:
     """``(header, body)`` for attempts since the last report, None when they need none.
 
-    Attempts that acted get a note naming no provider error — their orders, notes
-    and files are real. With none, only a start well past due is worth saying.
+    Attempts that acted get a note — their orders, notes and files are real — that
+    quotes no provider error. With none, only a start well past due is worth saying.
     """
     pointer = (
         " The Previous Cycle Output below is from your last report — re-verify"
@@ -1619,7 +1628,7 @@ def _format_unfinished(
     )
     if unfinished.latest_acted_at is not None:
         at = _format_clock_time(unfinished.latest_acted_at, now)
-        cause = _OWN_CAUSES[unfinished.own_cause] if unfinished.own_cause is not None else None
+        cause = _CAUSES.get(unfinished.cause) if unfinished.cause else None
         if unfinished.acted == 1:
             ending = cause[0] if cause else "stopped before it produced a report"
             body = (

@@ -22,7 +22,7 @@ from printer.config import RiskLimits
 from printer.harnesses.base import OWN_ERROR_TYPES
 from printer.harnesses.models import CycleReport
 from printer.prompts.builder import (
-    _OWN_CAUSES,
+    _CAUSES,
     BookRisk,
     LiveCycleState,
     MarketOverview,
@@ -317,7 +317,7 @@ class TestBuildCyclePrompt:
             arrival=make_arrival(
                 previous_report=CycleReport(summary="bought AAPL"),
                 unfinished=UnfinishedAttempts(
-                    acted=0, own_cause=None, latest_acted_at=None, due_at=now - timedelta(hours=11)
+                    acted=0, cause=None, latest_acted_at=None, due_at=now - timedelta(hours=11)
                 ),
             ),
         )
@@ -1696,7 +1696,7 @@ class TestUnfinishedAttempts:
     def _prompt(
         acted: int = 0,
         *,
-        own_cause: str | None = None,
+        cause: str | None = None,
         acted_ago: timedelta | None = None,
         due_ago: timedelta = timedelta(minutes=30),
         report: CycleReport | None = None,
@@ -1707,7 +1707,7 @@ class TestUnfinishedAttempts:
                 previous_report=report,
                 unfinished=UnfinishedAttempts(
                     acted=acted,
-                    own_cause=own_cause,
+                    cause=cause,
                     latest_acted_at=_PINNED_NOW - acted_ago if acted_ago is not None else None,
                     due_at=_PINNED_NOW - due_ago,
                 ),
@@ -1731,13 +1731,29 @@ class TestUnfinishedAttempts:
         assert "watch 190" in ctx
 
     def test_own_cause_is_named(self) -> None:
-        ctx = self._prompt(1, own_cause="timeout", acted_ago=timedelta(minutes=50))
+        ctx = self._prompt(1, cause="timeout", acted_ago=timedelta(minutes=50))
         assert "Your last attempt, started 14:10 UTC, ran out of time before it produced" in ctx
         # No preserved report to point at — the pointer sentence is dropped.
         assert "from your last report" not in ctx
 
+    @pytest.mark.parametrize("cause", ["auth", "rate_limit", "transient"])
+    def test_a_provider_ending_is_named_by_its_side_alone(self, cause: str) -> None:
+        ctx = self._prompt(1, cause=cause, acted_ago=timedelta(minutes=20))
+        assert (
+            "Your last attempt, started 14:40 UTC, was interrupted on the platform's side"
+            " before it produced a report. Its orders and notes are in the state below;" in ctx
+        )
+        assert cause not in ctx
+
+    def test_the_latest_of_several_ended_by_the_provider(self) -> None:
+        ctx = self._prompt(2, cause="rate_limit", acted_ago=timedelta(minutes=20))
+        assert (
+            "Your last 2 attempts stopped before they produced a report; the latest started"
+            " 14:40 UTC and was interrupted on the platform's side. Their orders" in ctx
+        )
+
     def test_plural_acted_attempts(self) -> None:
-        ctx = self._prompt(3, own_cause="missing_output", acted_ago=timedelta(days=1))
+        ctx = self._prompt(3, cause="missing_output", acted_ago=timedelta(days=1))
         assert (
             "Your last 3 attempts stopped before they produced a report; the latest started"
             " Thursday, 2026-12-03 15:00 UTC and ended without submitting its report. Their"
@@ -1760,7 +1776,12 @@ class TestUnfinishedAttempts:
         assert "No cycle" not in ctx
 
     def test_every_own_cause_has_its_text(self) -> None:
-        assert set(_OWN_CAUSES) == OWN_ERROR_TYPES
+        assert _CAUSES.keys() >= OWN_ERROR_TYPES
+
+    def test_any_other_ending_is_given_no_cause(self) -> None:
+        ctx = self._prompt(1, cause="stall", acted_ago=timedelta(minutes=20))
+        assert "Your last attempt, started 14:40 UTC, stopped before it produced a report." in ctx
+        assert "stall" not in ctx
 
     def test_short_gap_without_acted_attempts_renders_nothing(self) -> None:
         ctx = self._prompt(due_ago=timedelta(seconds=299), report=CycleReport(summary="ok"))

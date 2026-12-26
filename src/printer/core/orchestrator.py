@@ -207,13 +207,15 @@ async def resume_strategy_loop(
 
     # Attempts since the last report survive restarts too, rebuilt from every row
     # after it, so a long stall keeps its true due time. Rows don't record the
-    # error class: only an agent tool call marks an attempt that acted, and no
-    # own cause comes back.
+    # error class: only an agent tool call marks an attempt that acted, and the
+    # one cause that comes back is a usage limit, which has a status of its own.
     since_report = await store.unfinished_since_report(session.id)
     unfinished = (
         UnfinishedAttempts(
             acted=since_report.acted,
-            own_cause=None,
+            cause=AgentErrorType.RATE_LIMIT
+            if since_report.latest_acted_status is CycleStatus.RATE_LIMITED
+            else None,
             latest_acted_at=since_report.latest_acted_at,
             due_at=since_report.first_started_at,
         )
@@ -337,14 +339,13 @@ class _Carryover:
             return 0
         self.attempts_since_report += 1
         unfinished = self.unfinished or UnfinishedAttempts(
-            acted=0, own_cause=None, latest_acted_at=None, due_at=started_at
+            acted=0, cause=None, latest_acted_at=None, due_at=started_at
         )
-        own_cause = result.error_type if result.error_type in OWN_ERROR_TYPES else None
-        if result.tool_uses != 0 or own_cause is not None:
+        if result.tool_uses != 0 or result.error_type in OWN_ERROR_TYPES:
             unfinished = replace(
                 unfinished,
                 acted=unfinished.acted + 1,
-                own_cause=own_cause,
+                cause=result.error_type or None,
                 latest_acted_at=started_at,
             )
         self.unfinished = unfinished

@@ -30,7 +30,7 @@ Sessions are designed to survive crashes, deploys, and forced restarts without l
 
 A sleeping session resumes as if nothing happened: its next cycle reads the same context. A cycle in flight gets 15 seconds to finish on a clean shutdown (none on a crash), then is cut off and recorded as failed, and orders it placed stay placed. The resumed session starts a new cycle at once. If the cut-off attempt made a tool call, the new cycle's prompt says the last attempt stopped before it produced a report. Otherwise the prompt says nothing about it, or notes a late start if the cycle starts at least five minutes after it was due.
 
-A failing session backs off and retries. It stops itself after a run of failures (10 in a row by default, though provider outages such as server errors only alert at that point and stop a session after 24 hours without a report) or after more than a week rate-limited, and then stays stopped until an operator resumes it.
+A failing session backs off and retries. It stops itself after a run of failures (10 in a row by default, though provider outages such as server errors only alert at that point and stop a session after 24 hours without a report) or after more than a week rate-limited, and then stays stopped until an operator resumes it. An attempt that used a tool and left no report is noted in the next cycle's prompt, with its cause when Printer still knows it: out of time, ended without its report, or interrupted on the platform's side when the provider ended it (a usage limit, a refused sign-in, a server error, none of it quoted).
 
 ### Agent Memory Layers
 

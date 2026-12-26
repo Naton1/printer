@@ -2291,7 +2291,14 @@ class TestRunStrategyLoop:
                     ),
                 ),
                 AgentResult(output="", exit_code=1, error="api exploded", metadata={}),
-                AgentResult(output="", exit_code=1, error="boom two", metadata={}),
+                AgentResult(
+                    output="",
+                    exit_code=1,
+                    error="boom two",
+                    error_type="transient",
+                    tool_uses=2,
+                    metadata={},
+                ),
                 AgentResult(
                     output="ok",
                     exit_code=0,
@@ -2345,8 +2352,10 @@ class TestRunStrategyLoop:
         assert "api exploded" not in prompts[2]
         # Cycle 4 (after 2 failures): plan still preserved, count=2, one note.
         assert "watch the 190 level" in prompts[3]
+        # The second was the provider's failure: the note says whose side, not what.
         assert "Your last 2 attempts stopped before they produced a report" in prompts[3]
-        assert "boom two" not in prompts[3]
+        assert " and was interrupted on the platform's side. Their orders" in prompts[3]
+        assert "boom two" not in prompts[3] and "transient" not in prompts[3]
         assert prompts[3].count("Previous Cycle Attempt") == 1
         # Cycle 5 (after recovery): new plan, note cleared.
         assert "rotate into bonds" in prompts[4]
@@ -3663,11 +3672,29 @@ class TestResumeStrategyLoop:
         cycles = await tracking_store.list_cycles(session_id="s1")
         assert len(cycles) == 4
 
+    @pytest.mark.parametrize(
+        ("acted_status", "capped_first", "ending"),
+        [
+            (CycleStatus.FAILED, False, "stopped before it produced a report."),
+            (
+                CycleStatus.RATE_LIMITED,
+                False,
+                "was interrupted on the platform's side before it produced a report.",
+            ),
+            # The tool-less cap comes first: the cause is still the acted attempt's.
+            (CycleStatus.FAILED, True, "stopped before it produced a report."),
+        ],
+    )
     async def test_resume_counts_only_rows_with_agent_calls(
-        self, tracking_store: TrackingStore
+        self,
+        tracking_store: TrackingStore,
+        acted_status: CycleStatus,
+        capped_first: bool,
+        ending: str,
     ) -> None:
         """Attempts since the last report survive a restart, derived from cycle rows:
-        only rows where the agent made a tool call count as having acted."""
+        only rows where the agent made a tool call count as having acted, and of
+        their causes only a usage limit, which has its own status, comes back."""
         settings = make_settings()
         strategy = make_strategy(default_interval_seconds=1)
         shutdown = asyncio.Event()
@@ -3692,10 +3719,19 @@ class TestResumeStrategyLoop:
             return cid
 
         await _cycle(CycleStatus.COMPLETED, summary="last good cycle")
-        acted = await _cycle(CycleStatus.FAILED, error="first crash")
-        await tracking_store.log_tool_call(acted, "get_quote", "{}", 5)
-        tool_less = await _cycle(CycleStatus.RATE_LIMITED, error="second crash")
-        await tracking_store.log_tool_call(tool_less, "get_quote", "{}", 5, role=AgentRole.WATCHER)
+
+        async def _acted() -> None:
+            acted = await _cycle(acted_status, error="first crash")
+            await tracking_store.log_tool_call(acted, "get_quote", "{}", 5)
+
+        async def _tool_less_cap() -> None:
+            tool_less = await _cycle(CycleStatus.RATE_LIMITED, error="second crash")
+            await tracking_store.log_tool_call(
+                tool_less, "get_quote", "{}", 5, role=AgentRole.WATCHER
+            )
+
+        for attempt in (_tool_less_cap, _acted) if capped_first else (_acted, _tool_less_cap):
+            await attempt()
         await tracking_store.complete_session("s1", SessionStatus.STOPPED)
         session = await tracking_store.get_session("s1")
         assert session is not None
@@ -3730,11 +3766,10 @@ class TestResumeStrategyLoop:
                 session_brokers=mock_session_brokers(alpaca=mock_alpaca_client()),
             )
 
-        # The preserved report AND the derived note both render; rows don't keep
-        # the error class, so the note names no cause.
+        # The preserved report AND the derived note both render.
         assert "last good cycle" in captured_prompts[0]
         assert "Your last attempt, started " in captured_prompts[0]
-        assert "stopped before it produced a report." in captured_prompts[0]
+        assert ending in captured_prompts[0]
         assert "crash" not in captured_prompts[0]
         assert "Late Start" not in captured_prompts[0]
 
@@ -6899,7 +6934,7 @@ class TestCarryover:
             _rate_limited_result(tool_uses=0), None, started_at=_AT + timedelta(minutes=5)
         )
         assert c.unfinished == UnfinishedAttempts(
-            acted=0, own_cause=None, latest_acted_at=None, due_at=_AT
+            acted=0, cause=None, latest_acted_at=None, due_at=_AT
         )
 
     def test_unknown_tool_use_counts_as_acted(self) -> None:
@@ -6908,7 +6943,27 @@ class TestCarryover:
         later = _AT + timedelta(minutes=5)
         c.after_attempt(_failed_result(), None, started_at=later)  # tool_uses None: can't tell
         assert c.unfinished == UnfinishedAttempts(
-            acted=1, own_cause=None, latest_acted_at=later, due_at=_AT
+            acted=1, cause=None, latest_acted_at=later, due_at=_AT
+        )
+
+    def test_a_provider_ending_after_tool_use_is_carried(self) -> None:
+        c = self._carryover()
+        c.after_attempt(_rate_limited_result(tool_uses=3), None, started_at=_AT)
+        # A later refusal that used no tool leaves the note on the attempt that acted.
+        c.after_attempt(
+            _rate_limited_result(tool_uses=0), None, started_at=_AT + timedelta(minutes=5)
+        )
+        assert c.unfinished == UnfinishedAttempts(
+            acted=1, cause="rate_limit", latest_acted_at=_AT, due_at=_AT
+        )
+
+    def test_the_cause_is_the_latest_acted_attempts_alone(self) -> None:
+        c = self._carryover()
+        c.after_attempt(_rate_limited_result(tool_uses=3), None, started_at=_AT)
+        later = _AT + timedelta(minutes=5)
+        c.after_attempt(_failed_result(), None, started_at=later)  # no error type
+        assert c.unfinished == UnfinishedAttempts(
+            acted=2, cause=None, latest_acted_at=later, due_at=_AT
         )
 
     def test_zero_tool_timeout_counts_as_acted(self) -> None:
@@ -6919,7 +6974,7 @@ class TestCarryover:
         c.after_attempt(timed_out, None, started_at=_AT)
         unfinished = c.unfinished
         assert unfinished is not None
-        assert (unfinished.acted, unfinished.own_cause) == (1, "timeout")
+        assert (unfinished.acted, unfinished.cause) == (1, "timeout")
 
     def test_report_clears_unfinished(self) -> None:
         c = self._carryover()

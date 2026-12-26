@@ -845,12 +845,14 @@ class LastReport(NamedTuple):
 
 class UnfinishedRows(NamedTuple):
     """A session's cycles after its last report: how many, when the first started,
-    how many the agent made a tool call in, and when the latest of those started."""
+    how many the agent made a tool call in, and when the latest of those started
+    and how it ended."""
 
     attempts: int
     first_started_at: datetime | None
     acted: int
     latest_acted_at: datetime | None
+    latest_acted_status: CycleStatus | None
 
 
 class AggregateEquity(NamedTuple):

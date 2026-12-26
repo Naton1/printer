@@ -702,7 +702,7 @@ def _failed_sections() -> CycleFixture:
                 session_started_at=NOW - timedelta(days=16),
                 unfinished=UnfinishedAttempts(
                     acted=2,
-                    own_cause="timeout",
+                    cause="timeout",
                     latest_acted_at=NOW - timedelta(minutes=50),
                     due_at=NOW - timedelta(hours=2),
                 ),
@@ -741,7 +741,7 @@ def _late_start() -> CycleFixture:
                 session_started_at=NOW - timedelta(days=17),
                 unfinished=UnfinishedAttempts(
                     acted=0,
-                    own_cause=None,
+                    cause=None,
                     latest_acted_at=None,
                     due_at=NOW - timedelta(hours=2),
                 ),
