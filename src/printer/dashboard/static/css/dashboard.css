@@ -2243,8 +2243,10 @@ details.strategy-skipped summary {
     background: var(--surface-2);
     box-shadow: var(--shadow-2);
     animation: fadeOut 5s forwards;
+    cursor: pointer;
 }
 .toast.negative {
+    animation-duration: 30s;  /* a failure can say what to do next: leave time to read it */
     background: color-mix(in srgb, var(--negative) 18%, var(--surface-2));
     border-color: color-mix(in srgb, var(--negative) 40%, transparent);
     color: var(--text);

@@ -4,15 +4,17 @@ Serves the app on a loopback port and drives installed Google Chrome through
 Playwright; skips where Chrome can't launch.
 """
 
+import asyncio
+import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
 import pytest
 from fastapi import FastAPI
-from playwright.async_api import Error, Locator, Page, async_playwright
+from playwright.async_api import Error, Locator, Page, Route, async_playwright, expect
 
 from printer.mcp.serve import serving
 from printer.tracking.store import TrackingStore
@@ -22,6 +24,7 @@ from tests.helpers import (
     loopback_socket,
     seed_cycle,
     seed_feedback,
+    seed_ops_finding,
     seed_ops_run,
     seed_session,
     seed_stopped_session,
@@ -360,25 +363,300 @@ async def test_the_first_start_still_toasts_after_the_page_redraws(
         assert "Started" in await toast.inner_text()
 
 
-@pytest.mark.parametrize("button", ["Resolve", "Dismiss"])
-async def test_a_double_click_records_an_outcome_and_sends_its_reply_once(
-    tracking_store: TrackingStore, make_app: Callable[..., FastAPI], button: str
+async def _press(page: Page, button: Locator) -> Callable[[int, int], Awaitable[None]]:
+    """Click *button*. Returns a further click at the same spot, given the milliseconds
+    since the first and the click count the browser reports: both are stated, so a slow
+    machine can't stretch a double click."""
+    await button.hover()
+    box = await button.bounding_box()
+    assert box is not None
+    x, y = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+    cdp = await page.context.new_cdp_session(page)
+    start = time.time()
+
+    async def click(after_ms: int, count: int) -> None:
+        for kind in ("mousePressed", "mouseReleased"):
+            event = {"type": kind, "x": x, "y": y, "button": "left", "clickCount": count}
+            await cdp.send(
+                "Input.dispatchMouseEvent", {**event, "timestamp": start + after_ms / 1000}
+            )
+
+    await click(0, 1)
+    return click
+
+
+# When the second click of a double click comes, and its count: a browser counts it,
+# or reports each tap as a first click.
+_SECOND_CLICKS = pytest.mark.parametrize(
+    "second_click", [(450, 2), (150, 1)], ids=["counted", "uncounted"]
+)
+
+
+async def _hold(page: Page, path: str) -> asyncio.Event:
+    """Hold requests to *path* back until the event returned is set."""
+    released = asyncio.Event()
+
+    async def wait(route: Route) -> None:
+        await released.wait()
+        await route.continue_()
+
+    await page.route(lambda url: path in url, wait)
+    return released
+
+
+def _posts(page: Page) -> list[str]:
+    """The URLs *page* posts to from here on."""
+    urls: list[str] = []
+    page.on("request", lambda r: urls.append(r.url) if r.method == "POST" else None)
+    return urls
+
+
+async def test_a_failure_toast_stays_to_be_read_and_a_click_dismisses_it(
+    make_app: Callable[..., FastAPI],
 ):
-    """Every submit button of a form is disabled while its request is in flight, so a
-    double-click on either outcome button posts once and queues one reply."""
+    """A failure can say what to do next, so its toast outlives a success's. It can cover
+    a page's buttons meanwhile, so a click clears it."""
+    async with _logged_in(make_app(), _LAPTOP) as (page, _):
+        await page.evaluate("showToast('Stopped', true); showToast('Check the broker', false)")
+        lifetimes = await page.eval_on_selector_all(
+            "#toast-area .toast",
+            "toasts => toasts.map(t => t.getAnimations()[0].effect.getTiming().duration)",
+        )
+        assert lifetimes == [5_000, 30_000]
+
+        await page.locator("#toast-area .toast.negative").click()
+        assert await page.locator("#toast-area .toast").all_inner_texts() == ["Stopped"]
+
+
+async def test_a_click_on_a_toast_leaves_the_dialog_under_it_open(
+    tracking_store: TrackingStore, make_app: Callable[..., FastAPI]
+):
+    """A dialog closes on a click outside it, and a message being written goes with it."""
+    sid = await seed_stopped_session(tracking_store)
+    async with _logged_in(make_app(), _LAPTOP) as (page, base):
+        await page.goto(f"{base}/sessions/{sid}")
+        await _settle(page)
+        await page.evaluate("(sid) => openMsgDialog(sid, 'test-strategy')", sid)
+        message = page.locator("#msg-dialog textarea")
+        await message.fill("Hold.")
+        await page.evaluate("showToast('Request timed out', false)")
+
+        await _tap(page, "#toast-area .toast")
+        await expect(page.locator("#toast-area .toast")).to_have_count(0)
+        await expect(message).to_be_visible()
+        await expect(message).to_have_value("Hold.")
+
+
+@_SECOND_CLICKS
+@pytest.mark.parametrize(("button", "outcome"), [("Resolve", "resolved"), ("Dismiss", "dismissed")])
+async def test_a_double_click_records_an_outcome_and_sends_its_reply_once(
+    tracking_store: TrackingStore,
+    make_app: Callable[..., FastAPI],
+    button: str,
+    outcome: str,
+    second_click: tuple[int, int],
+):
+    """Every submit button of a form is disabled while its request is in flight, and a
+    second click that comes later, with the reply still in the old form, does nothing."""
     sid = await seed_session(tracking_store)
     fid = await seed_feedback(tracking_store, sid, "issue")
     async with _logged_in(make_app(), _LAPTOP) as (page, base):
         await page.goto(f"{base}/ops")
         await _settle(page)
-        posts: list[str] = []
-        page.on("request", lambda r: posts.append(r.url) if r.url.endswith("/outcome") else None)
+        posts = _posts(page)
+        answer = await _hold(page, "/outcome")
+        refresh = await _hold(page, "/partials/ops/feedback")
+        await page.fill(f"#fb-reply-{fid}", "Fixed.")
+        form = page.locator(f"form:has(#fb-reply-{fid})")
+
+        click_again = await _press(page, form.get_by_role("button", name=button))
+        await expect(form.locator("button:disabled")).to_have_count(2)
+        answer.set()
+        await expect(form.locator("button:enabled")).to_have_count(2)
+        await click_again(*second_click)
+        refresh.set()
+        await expect(form).to_have_count(0)
+        await _settle(page)
+
+    assert posts == [f"{base}/api/feedback/{fid}/outcome"]
+    assert len(await tracking_store.get_unacknowledged_messages(sid)) == 1
+    item = await tracking_store.get_feedback_by_id(fid)
+    assert item is not None and item.outcome == outcome
+
+
+@_SECOND_CLICKS
+@pytest.mark.parametrize("queue", ["feedback", "findings"])
+async def test_a_double_click_leaves_the_entry_that_moves_under_it_open(
+    tracking_store: TrackingStore,
+    make_app: Callable[..., FastAPI],
+    queue: str,
+    second_click: tuple[int, int],
+):
+    """A dismissed entry leaves its queue, and another takes its place under the pointer
+    before the second click. At the foot of the page the shorter page scrolls too, so
+    the button clicked first can still show, now elsewhere and another entry's."""
+    sid = await seed_session(tracking_store)
+    for n in range(4):
+        if queue == "feedback":
+            await seed_feedback(tracking_store, sid, "issue", ago=timedelta(minutes=n))
+        else:
+            await seed_ops_finding(tracking_store, f"finding-{n}")
+    async with _logged_in(make_app(), _LAPTOP) as (page, base):
+        await page.goto(f"{base}/ops")
+        await _settle(page)
+        posts = _posts(page)
+        await page.evaluate("() => window.scrollTo(0, document.body.scrollHeight)")
+        forms = page.locator(f"#{queue} .outcome-form")
+        dismissed = await forms.nth(2).get_attribute("hx-post")
+        click_again = await _press(page, forms.nth(2).get_by_role("button", name="Dismiss"))
+        await expect(forms).to_have_count(3)
+        await _settle(page)
+        await expect(forms.locator("button:hover")).to_have_text("Dismiss")
+        await click_again(*second_click)
+        await _settle(page)
+
+    assert posts == [f"{base}{dismissed}"]
+
+
+@_SECOND_CLICKS
+async def test_a_double_click_on_a_button_outside_a_form_posts_once(
+    tracking_store: TrackingStore, make_app: Callable[..., FastAPI], second_click: tuple[int, int]
+):
+    sid = await seed_stopped_session(tracking_store)
+    async with _logged_in(make_app(), _LAPTOP) as (page, base):
+        await page.goto(f"{base}/sessions/{sid}")
+        await _settle(page)
+        posts = _posts(page)
+        resume = page.get_by_role("button", name="Resume")
+        async with page.expect_response(lambda r: r.url.endswith("/resume")):
+            click_again = await _press(page, resume)
+        await _settle(page)
+        await expect(page.locator("button:hover:enabled")).to_have_text("Resume")
+        await click_again(*second_click)
+        await _settle(page)
+
+    assert posts == [f"{base}/api/sessions/{sid}/resume"]
+
+
+@_SECOND_CLICKS
+async def test_a_double_click_asks_before_a_delete_and_deletes_once(
+    tracking_store: TrackingStore, make_app: Callable[..., FastAPI], second_click: tuple[int, int]
+):
+    """The second click lands outside the question the first one opened, where a click
+    closes it."""
+    sid = await seed_stopped_session(tracking_store)
+    async with _logged_in(make_app(), _LAPTOP) as (page, base):
+        await page.goto(f"{base}/sessions/{sid}")
+        await _settle(page)
+        deletes: list[str] = []
+        page.on("request", lambda r: deletes.append(r.url) if r.method == "DELETE" else None)
+        question = page.locator("#confirm-dialog")
+        await page.get_by_role("button", name="More actions for").click()
+        click_again = await _press(page, page.get_by_role("menuitem", name="Delete"))
+        await expect(question).to_be_visible()
+        await click_again(*second_click)
+        await _settle(page)
+        await expect(question).to_be_visible()
+        assert deletes == []
+
+        await page.wait_for_timeout(1000)  # past the window, to a click of its own
+        async with page.expect_response(lambda r: r.request.method == "DELETE"):
+            click_again = await _press(page, question.get_by_role("button", name="Delete"))
+        await click_again(*second_click)
+        await _settle(page)
+
+    assert deletes == [f"{base}/api/sessions/{sid}"]
+
+
+async def test_a_button_acts_again_once_the_taps_pause(
+    tracking_store: TrackingStore, make_app: Callable[..., FastAPI]
+):
+    """An ignored tap counts as the last one: a slow triple tap acts once, and a tap
+    after a pause acts."""
+    sid = await seed_stopped_session(tracking_store)
+    async with _logged_in(make_app(), _LAPTOP) as (page, base):
+        await page.goto(f"{base}/sessions/{sid}")
+        await _settle(page)
+        posts = _posts(page)
+        async with page.expect_response(lambda r: r.url.endswith("/resume")):
+            click_again = await _press(page, page.get_by_role("button", name="Resume"))
+        await _settle(page)
+        await click_again(300, 1)
+        await click_again(600, 1)
+        await _settle(page)
+        assert len(posts) == 1
+        async with page.expect_response(lambda r: r.url.endswith("/resume")):
+            await click_again(1050, 1)
+
+    assert len(posts) == 2
+
+
+async def test_a_key_or_a_script_acts_right_after_a_click(
+    tracking_store: TrackingStore, make_app: Callable[..., FastAPI]
+):
+    sid = await seed_stopped_session(tracking_store)
+    async with _logged_in(make_app(), _LAPTOP) as (page, base):
+        await page.goto(f"{base}/sessions/{sid}")
+        await _settle(page)
+        await page.evaluate("() => { GHOST_TAP_MS = 60000; }")  # however slow the machine
+        resume = page.get_by_role("button", name="Resume")
+        for act in (
+            lambda: _press(page, resume),
+            lambda: resume.press("Enter"),
+            lambda: resume.press("Space"),
+            lambda: resume.evaluate("(button) => button.click()"),
+        ):
+            async with page.expect_response(lambda r: r.url.endswith("/resume")):
+                await act()
+            await _settle(page)
+
+
+async def test_a_double_tap_across_two_buttons_records_the_first_ones_outcome(
+    tracking_store: TrackingStore, make_app: Callable[..., FastAPI]
+):
+    """A tap this soon after another is its double, even on the button beside it."""
+    sid = await seed_session(tracking_store)
+    fid = await seed_feedback(tracking_store, sid, "issue")
+    async with _logged_in(make_app(), _LAPTOP) as (page, base):
+        await page.goto(f"{base}/ops")
+        await _settle(page)
+        posts = _posts(page)
+        refresh = await _hold(page, "/partials/ops/feedback")
+        await page.evaluate("() => { GHOST_TAP_MS = 60000; }")  # however slow the machine
+        form = page.locator(f"form:has(#fb-reply-{fid})")
+        async with page.expect_response(lambda r: r.url.endswith("/outcome")):
+            await _press(page, form.get_by_role("button", name="Resolve"))
+        await expect(form.locator("button:enabled")).to_have_count(2)
+        await _press(page, form.get_by_role("button", name="Dismiss"))
+        refresh.set()
+        await expect(form).to_have_count(0)
+        await _settle(page)
+
+    assert posts == [f"{base}/api/feedback/{fid}/outcome"]
+    item = await tracking_store.get_feedback_by_id(fid)
+    assert item is not None and item.outcome == "resolved"
+
+
+async def test_enter_held_in_the_reply_sends_it_once(
+    tracking_store: TrackingStore, make_app: Callable[..., FastAPI]
+):
+    """Enter in a field submits its form; the repeats of a held key don't."""
+    sid = await seed_session(tracking_store)
+    fid = await seed_feedback(tracking_store, sid, "issue")
+    async with _logged_in(make_app(), _LAPTOP) as (page, base):
+        await page.goto(f"{base}/ops")
+        await _settle(page)
+        posts = _posts(page)
+        refresh = await _hold(page, "/partials/ops/feedback")
         await page.fill(f"#fb-reply-{fid}", "Fixed.")
         form = page.locator(f"form:has(#fb-reply-{fid})")
         async with page.expect_response(lambda r: r.url.endswith("/outcome")):
-            await form.get_by_role("button", name=button).dblclick()
-        await _settle(page)
-        await page.wait_for_timeout(500)  # a queued second submit would go out by now
+            await page.keyboard.down("Enter")
+        await expect(form.locator("button:enabled")).to_have_count(2)
+        await page.keyboard.down("Enter")  # held: the key is already down
+        await page.keyboard.up("Enter")
+        refresh.set()
+        await expect(form).to_have_count(0)
         await _settle(page)
 
     assert posts == [f"{base}/api/feedback/{fid}/outcome"]

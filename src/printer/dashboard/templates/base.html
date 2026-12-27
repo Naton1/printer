@@ -269,13 +269,28 @@
             window.showToast(carried, true);
         });
 
-        // Remove toast elements after fade-out animation completes
+        // Remove a toast once its fade-out completes, or on a click: it can cover buttons.
+        function removeToast(toast) {
+            toast.remove();
+            reapToastArea();
+        }
         _toastArea.addEventListener('animationend', function(evt) {
-            if (evt.target.classList.contains('toast')) {
-                evt.target.remove();
-                reapToastArea();
-            }
+            if (evt.target.classList.contains('toast')) removeToast(evt.target);
         });
+        // The clicked one is found by position: under an open dialog a toast takes no
+        // clicks, and the dialog would close on this one.
+        document.addEventListener('click', function(e) {
+            if (!e.detail) return;  // a key or a script clicks at no position
+            var clicked = Array.from(_toastArea.querySelectorAll('.toast')).find(function(toast) {
+                var box = toast.getBoundingClientRect();
+                return e.clientX >= box.left && e.clientX <= box.right
+                    && e.clientY >= box.top && e.clientY <= box.bottom;
+            });
+            if (!clicked) return;
+            e.preventDefault();
+            e.stopImmediatePropagation();
+            removeToast(clicked);
+        }, true);
 
         // Error responses targeting the toast area must still render: htmx
         // skips swapping 4xx/5xx by default, which silently drops every
@@ -314,6 +329,28 @@
             else setStale(true);
         });
 
+        // ── Double clicks ────────────────────────────────────────────────
+        // A button that acts ignores the rest of a double click: a click the browser counts as
+        // one, or any this soon after the last, as a phone may count every tap as a first. So
+        // does the confirm dialog, which opens under the pointer that asked for it.
+        var GHOST_TAP_MS = 400;
+        var _lastClickAt = -Infinity;
+        document.addEventListener('click', function(e) {
+            var guarded = e.target.closest(
+                'button:is([type="submit"], [hx-post], [hx-delete]), #confirm-dialog');
+            if (!guarded || !e.detail) return;  // a key or a script clicks with no count
+            var sinceLast = e.timeStamp - _lastClickAt;
+            _lastClickAt = e.timeStamp;
+            if (e.detail > 1 || sinceLast < GHOST_TAP_MS) {
+                e.preventDefault();
+                e.stopPropagation();  // htmx acts on a prevented click too
+            }
+        }, true);
+        // Enter held down in a form's field submits again at every repeat.
+        document.addEventListener('keydown', function(e) {
+            if (e.repeat && e.key === 'Enter' && e.target.matches('form input')) e.preventDefault();
+        });
+
         // ── Styled confirm dialog ────────────────────────────────────────
         // Intercepts hx-confirm instead of the browser-native confirm().
         // htmx:confirm fires for EVERY request; only requests carrying a
@@ -328,10 +365,6 @@
             var cancelBtn = document.getElementById('confirm-dialog-cancel');
             var pending = null;
             var returnFocus = null;
-            // The dialog opens under the finger that tapped the trigger, so a
-            // quick second tap would land on Confirm.
-            var GHOST_TAP_MS = 400;
-            var openedAt = 0;
 
             document.body.addEventListener('htmx:confirm', function(evt) {
                 if (!evt.detail.question) return;
@@ -348,7 +381,6 @@
                 okBtn.textContent = named ? named.dataset.confirmOk : 'Confirm';
                 msg.textContent = evt.detail.question;
                 dlg.showModal();
-                openedAt = performance.now();
                 cancelBtn.focus();
             });
             function restoreFocus() {
@@ -360,7 +392,6 @@
                 returnFocus = null;
             }
             okBtn.addEventListener('click', function() {
-                if (performance.now() - openedAt < GHOST_TAP_MS) return;
                 var p = pending;
                 dlg.close();  // the close listener clears pending + restores focus
                 if (p) p.issueRequest(true);
@@ -377,9 +408,9 @@
 
         // ── Button busy states ───────────────────────────────────────────
         // Pico renders a native spinner from aria-busy on the button clicked;
-        // disabling every submit button of its form kills double-submits, a
-        // second click on any of them included. Paired via the xhr so
-        // overlapping requests each clear only their own buttons.
+        // disabling every submit button of its form blocks another submit while
+        // the request runs. Paired via the xhr so overlapping requests each
+        // clear only their own buttons.
         var _busyButtons = new Set();
         document.body.addEventListener('htmx:beforeRequest', function(evt) {
             var el = evt.detail.elt;
