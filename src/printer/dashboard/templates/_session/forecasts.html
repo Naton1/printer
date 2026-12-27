@@ -1,0 +1,85 @@
+{% from "_shared/macros.html" import card_time %}
+{% macro rows(forecasts) -%}
+{% for r in forecasts %}
+<tr>
+    <td class="rc-title">{{ r.label }}</td>
+    <td class="num">{{ r.events }}</td>
+    <td class="num rc-meta" data-label="said">{{ r.stated }}</td>
+    <td class="num rc-meta" data-label="price">{{ r.price }}</td>
+    <td class="num rc-value" data-label="won">{{ r.won }}</td>
+    <td class="num rc-meta" data-label="likely win rate">{{ r.range }}</td>
+</tr>
+{% endfor %}
+{%- endmacro %}
+<p><small class="dim">
+    {% for line in summary %}{{ line }}{% if not loop.last %}<br>{% endif %}{% endfor %}
+</small></p>
+{% if below_price %}<p>{{ below_price }}</p>{% endif %}
+{% if not events %}
+<div class="empty-state">
+    <p>Nothing has resolved yet</p>
+    <small>Once an event does, this compares the chance the agent gave its side with its order's price and the result</small>
+</div>
+{% else %}
+<p><strong>Its picks</strong> <small class="dim">Did they win more than the prices implied?</small><br>{{ picks }}</p>
+{% if numbers %}
+<p><strong>Its numbers</strong> <small class="dim">Were the chances it gave closer to the results than the prices?</small><br>{{ numbers }}</p>
+<p><small class="dim">Much of any lead in the numbers is which side it picked, and picks can be good even when the numbers score worse. This scores forecasts, not profit.</small></p>
+{% else %}
+<p>Too few to judge. The luck figures and the Brier score show from {{ min_resolved }} resolved events. This scores forecasts, not profit.</p>
+{% endif %}
+<div class="table-wrap">
+<table class="row-cards">
+    <thead>
+        <tr>
+            <th></th>
+            <th class="num">Events</th>
+            <th class="num">Avg said</th>
+            <th class="num">Avg price</th>
+            <th class="num">Won</th>
+            <th class="num">Win rate, likely range</th>
+        </tr>
+    </thead>
+    <tbody>
+        {{ rows(groups) }}
+        <tr><td class="rc-title dim" colspan="6">When it said</td></tr>
+        {{ rows(bands) }}
+    </tbody>
+</table>
+</div>
+<p><small class="dim">
+    Said and price are for the side it bought: a NO buy at a YES price of 30¢ counts as 70%. One forecast per event: the first buy with a number, filled or not, against that order's price.
+</small></p>
+{# The id keeps an opened fold matched (and open) across the refresh morph. #}
+<details class="section-fold" id="forecast-events">
+    <summary>{{ events_label }}</summary>
+    <div class="table-wrap">
+    <table class="row-cards">
+        <thead>
+            <tr>
+                <th>Placed</th>
+                <th>Market</th>
+                <th>Side</th>
+                <th class="num">Said</th>
+                <th class="num">Price</th>
+                <th>Result</th>
+                <th>Order</th>
+            </tr>
+        </thead>
+        <tbody>
+        {% for e in events %}
+        <tr>
+            <td class="rc-meta">{{ card_time(e) }}</td>
+            <td class="rc-title">{{ e.market }}</td>
+            <td class="rc-title">{{ e.side }}</td>
+            <td class="num rc-meta" data-label="said">{{ e.stated }}</td>
+            <td class="num rc-meta" data-label="price">{{ e.price }}</td>
+            <td class="rc-value"><span class="{{ e.result_class }}">{{ e.result }}</span></td>
+            <td class="rc-meta">{{ e.filled }}</td>
+        </tr>
+        {% endfor %}
+        </tbody>
+    </table>
+    </div>
+</details>
+{% endif %}

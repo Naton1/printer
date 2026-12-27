@@ -819,6 +819,12 @@ class OrderLog(BaseModel):
     # (see reserve_price). A spread's first buy leg holds the spread's max loss
     # per contract of it (spread_leg_risk_prices).
     risk_price: Decimal | None = None
+    # The recorded chance, 0 to 1, that a prediction order's market resolves YES, on NO
+    # orders too. Its source is None when the agent entered it with the order, else a word
+    # for where a number loaded afterwards came from: that one is scored, never shown to
+    # an agent.
+    yes_probability: float | None = None
+    yes_probability_source: str | None = None
 
     @property
     def unfilled_qty(self) -> Decimal:
@@ -830,6 +836,27 @@ class OrderLog(BaseModel):
         """The entry of a bracket/OTO group — canceling it cancels its exit legs,
         even after it filled."""
         return self.order_class in EXIT_GROUP_ENTRY_CLASSES
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class Forecast:
+    """A prediction buy with a probability recorded, beside how its market resolved.
+    ``stated`` and ``price`` are for the side bought: 0.30 YES is 0.70 on a NO buy."""
+
+    placed_at: datetime
+    market: str
+    side: ContractSide
+    event: str  # the market's own ticker until the exchange has been asked for it
+    # None while open, then the exchange's word, '' if it ended without one.
+    result: str | None
+    stated: Decimal
+    price: Decimal  # the average fill, else the limit
+    filled: bool
+    model: str | None  # what the cycle that placed it ran on
+
+    @property
+    def won(self) -> bool:
+        return self.result == self.side
 
 
 class PortfolioSnapshot(BaseModel):

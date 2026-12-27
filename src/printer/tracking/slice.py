@@ -91,6 +91,8 @@ DROPPED_TABLES = frozenset(
         "ops_findings",
         "income_activities",
         "instance_state",
+        # A slice carries no result later than its instant.
+        "prediction_markets",
         "sim_orders",
         "sim_fills",
         "sim_taken",

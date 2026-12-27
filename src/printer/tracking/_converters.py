@@ -154,6 +154,8 @@ def row_to_order(row: aiosqlite.Row) -> OrderLog:
         terminal_at=_parse_dt(row["terminal_at"]) if row["terminal_at"] else None,
         replaces_order_id=row["replaces_order_id"],
         risk_price=opt_decimal(row["risk_price"]),
+        yes_probability=row["yes_probability"],
+        yes_probability_source=row["yes_probability_source"],
     )
 
 

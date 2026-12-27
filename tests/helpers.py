@@ -736,7 +736,7 @@ class KalshiRoutes:
         return [path for path, _ in self.calls]
 
 
-def kalshi_broker_over(routes: KalshiRoutes) -> KalshiBroker:
+def kalshi_broker_over(routes: Callable[[httpx.Request], httpx.Response]) -> KalshiBroker:
     """A real KalshiBroker whose HTTP requests go to ``routes``."""
     broker = KalshiBroker(make_kalshi_settings(kalshi_private_key=kalshi_test_pem()))
     broker._client._http = httpx.AsyncClient(transport=httpx.MockTransport(routes))
@@ -1644,6 +1644,42 @@ async def seed_bought(
     await store.virtual_book.record_fill_and_status(
         order_id, Decimal(qty), Decimal(entry), "filled"
     )
+
+
+async def seed_forecast(
+    store: TrackingStore,
+    session_id: str,
+    symbol: str,
+    p_yes: float | None,
+    *,
+    limit: str,
+    fill: str | None = None,
+    source: str | None = None,
+    cycle_id: str | None = None,
+) -> str:
+    """A buy of 10 *symbol* contracts at the YES price *limit*, with *p_yes* recorded;
+    filled whole at *fill*, in the bought side's dollars, when given. Returns its order ID."""
+    order_id = generate_id()
+    await store.virtual_book.record_order(
+        order_id=order_id,
+        client_order_id=f"ptr-{session_id[:8]}-{order_id}",
+        session_id=session_id,
+        strategy_name="test-strategy",
+        symbol=symbol,
+        side=OrderSide.BUY,
+        qty=Decimal(10),
+        order_type="limit",
+        limit_price=Decimal(limit),
+        cycle_id=cycle_id,
+        yes_probability=p_yes,
+    )
+    if source is not None:
+        await store._update_order(order_id, _now_iso(), "yes_probability_source = ?", (source,))
+    if fill is not None:
+        await store.virtual_book.record_fill_and_status(
+            order_id, Decimal(10), Decimal(fill), "executed"
+        )
+    return order_id
 
 
 async def seed_recorded_close(

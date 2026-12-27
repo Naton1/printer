@@ -292,6 +292,7 @@ class OrderSummary(BaseModel):
     order_class: str = "simple"
     thesis: str | None = None
     invalidation: str | None = None
+    yes_probability: float | None = Field(default=None, exclude_if=lambda v: v is None)
 
     @classmethod
     def from_order(cls, order: OrderLog, group_class: str) -> OrderSummary:
@@ -320,6 +321,10 @@ class OrderSummary(BaseModel):
             order_class=group_class,
             thesis=order.thesis,
             invalidation=order.invalidation,
+            # One with a source was recorded afterwards, not entered by the agent.
+            yes_probability=(
+                order.yes_probability if order.yes_probability_source is None else None
+            ),
         )
 
 

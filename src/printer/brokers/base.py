@@ -398,6 +398,11 @@ class PredictionBroker(Broker, Protocol):
         """Batched market lookup; tickers the venue omits are absent from the map."""
         ...
 
+    def read_markets(self, tickers: Sequence[str]) -> AsyncGenerator[list[Market]]:
+        """The markets on *tickers*, archived ones included, less any the venue omits; one
+        request's worth at a time. Raises on a failed read."""
+        ...
+
     async def get_orderbook(self, ticker: str) -> Orderbook: ...
 
     async def get_candlesticks(

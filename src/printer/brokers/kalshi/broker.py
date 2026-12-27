@@ -632,6 +632,10 @@ class KalshiBroker:
                 out[m.ticker] = m
         return out
 
+    async def read_markets(self, tickers: Sequence[str]) -> AsyncGenerator[list[Market]]:
+        for chunk in batched(tickers, RESOLVE_BATCH_SIZE, strict=False):
+            yield (await self.get_markets(tickers=",".join(chunk), limit=len(chunk)))[0]
+
     async def resolve_event_ticker(self, ticker: str) -> str:
         """Return event_ticker for a market ticker; cached with 1h TTL.
 

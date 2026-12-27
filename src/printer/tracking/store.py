@@ -17,6 +17,7 @@ from printer.tracking._cycles import CyclesMixin
 from printer.tracking._dreams import DreamsMixin
 from printer.tracking._events import EventsMixin
 from printer.tracking._feedback import FeedbackMixin
+from printer.tracking._forecasts import ForecastsMixin
 from printer.tracking._helpers import MAX_SNAPSHOTS_PER_SESSION as MAX_SNAPSHOTS_PER_SESSION
 from printer.tracking._instance import InstanceMixin
 from printer.tracking._messages import MessagesMixin
@@ -53,6 +54,7 @@ class TrackingStore(
     CredentialsMixin,
     InstanceMixin,
     SimExchangeMixin,
+    ForecastsMixin,
     # Already bases of other mixins (Runs under Sessions/Cycles/Ops/Watchers/
     # Dreams, Search under Notes/Cycles/Dreams/Sessions, OrderVersions under
     # Orders/Positions) — named here so the composition is visible rather than

@@ -2218,6 +2218,20 @@
           "exclusiveMaximum": 1,
           "exclusiveMinimum": 0,
           "type": "number"
+        },
+        "yes_probability": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Your best estimate of the probability that the market resolves YES, on NO orders too. Omit if you have none",
+          "maximum": 1,
+          "minimum": 0
         }
       },
       "required": [

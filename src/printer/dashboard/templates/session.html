@@ -61,6 +61,7 @@
     {% if show_settlements %}<input type="radio" name="session-tabs" id="tab-settlements">{% endif %}
     <input type="radio" name="session-tabs" id="tab-trades">
     <input type="radio" name="session-tabs" id="tab-positions">
+    {% if show_forecasts %}<input type="radio" name="session-tabs" id="tab-forecasts">{% endif %}
     <input type="radio" name="session-tabs" id="tab-notes">
     <input type="radio" name="session-tabs" id="tab-messages">
     <input type="radio" name="session-tabs" id="tab-feedback">
@@ -76,6 +77,7 @@
         {% if show_settlements %}<label for="tab-settlements" id="settlements-tab-label">Settlements ({{ settlement_total }})</label>{% endif %}
         <label for="tab-trades" id="trades-tab-label">Trades ({{ trade_total }})</label>
         <label for="tab-positions" id="positions-tab-label">Positions ({{ positions }}/{{ positions + closed_position_total }})</label>
+        {% if show_forecasts %}<label for="tab-forecasts">Forecasts</label>{% endif %}
         <label for="tab-notes" id="notes-tab-label">Notes ({{ notes_total }})</label>
         <label for="tab-messages" id="messages-tab-label">Messages ({{ operator_message_total }})</label>
         <label for="tab-feedback" id="feedback-tab-label">Feedback ({{ feedback_total }})</label>
@@ -136,6 +138,16 @@
             <p>Loading&hellip;</p>
         </div>
     </div>
+
+    {% if show_forecasts %}
+    <div class="tab-panel" id="panel-forecasts">
+        <div hx-get="/partials/sessions/{{ session.id }}/forecasts"
+             hx-trigger="load delay:1s once, refresh[tabVisible(this)] from:body, tab-shown"
+             hx-swap="morph:innerHTML">
+            <p>Loading&hellip;</p>
+        </div>
+    </div>
+    {% endif %}
 
     <div class="tab-panel" id="panel-notes">
         <div hx-get="/partials/sessions/{{ session.id }}/notes"

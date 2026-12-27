@@ -249,6 +249,7 @@ class OrdersMixin(OrderVersionsMixin):
         spread_group_id: str | None = None,
         thesis: str | None = None,
         invalidation: str | None = None,
+        yes_probability: float | None = None,
         replaces_order_id: str | None = None,
         risk_price: Decimal | None = None,
         filled_qty: Decimal = ZERO,
@@ -264,9 +265,9 @@ class OrdersMixin(OrderVersionsMixin):
             "terminal_at, order_type, limit_price, stop_price, trail_percent, "
             "time_in_force, expires_at, extended_hours, "
             "cycle_id, parent_order_id, order_class, spread_group_id, thesis, invalidation, "
-            "replaces_order_id, risk_price) "
+            "yes_probability, replaces_order_id, risk_price) "
             "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, "
-            "?, ?, ?, ?)",
+            "?, ?, ?, ?, ?)",
             (
                 order_id,
                 client_order_id,
@@ -295,6 +296,7 @@ class OrdersMixin(OrderVersionsMixin):
                 spread_group_id,
                 thesis,
                 invalidation,
+                yes_probability,
                 replaces_order_id,
                 _opt_str(risk_price),
             ),

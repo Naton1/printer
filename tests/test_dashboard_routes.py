@@ -813,6 +813,7 @@ def route_requests(s: Seeded) -> list[RouteRequest]:
         "fills",
         "settlements",
         "trades",
+        "forecasts",
         "calendar",
         "positions",
         "notes",

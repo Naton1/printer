@@ -230,13 +230,20 @@ async def session_detail_page(
         fetch_session_tab_counts(store, session_id),
     )
 
+    predicts = trade_prediction([session])
     return get_templates(request).TemplateResponse(
         request,
         "session.html",
         {
             **header.context,
-            "shows_prediction": trade_prediction([session]),
-            "show_settlements": trade_prediction([session]) or bool(header.journal.settlements),
+            "shows_prediction": predicts,
+            "show_settlements": predicts or bool(header.journal.settlements),
+            # Prices on Kalshi's demo exchange are no market's opinion to score against.
+            "show_forecasts": (
+                predicts
+                and settings.kalshi_venue is not KalshiVenue.DEMO
+                and await store.has_forecasts(session_id)
+            ),
             "cycle_rows": cycles_page.cycle_rows,
             "cycle_page_info": cycles_page.page_info,
             # Tab-label counts; the partials' oob labels keep them fresh. The

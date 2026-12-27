@@ -50,6 +50,7 @@ from printer.dashboard.routes._dreamers import (
 from printer.dashboard.routes._formatting import (
     closed_position_to_row,
     format_fill_rows,
+    format_forecasts,
     format_open_order_rows,
     format_order_rows,
     format_round_trip_rows,
@@ -82,7 +83,7 @@ from printer.dashboard.routes._ops import (
 from printer.dashboard.routes._runs import build_runs_context
 from printer.dashboard.routes._session_header import load_session_header
 from printer.dashboard.routes._setup import build_setup, resume_confirms
-from printer.support.types import AgentRole
+from printer.support.types import AgentHarnessType, AgentRole
 from printer.tracking.models import SessionStatus
 from printer.tracking.store import TrackingStore
 
@@ -643,6 +644,29 @@ async def session_trades_partial(
             "trade_rows": trade_rows,
             "symbol_rows": format_symbol_attribution(rts),
         },
+    )
+
+
+@router.get("/partials/sessions/{session_id}/forecasts", response_class=HTMLResponse)
+async def session_forecasts_partial(
+    request: Request,
+    session_id: str,
+    store: Annotated[TrackingStore, Depends(get_store)],
+) -> HTMLResponse:
+    """HTMX partial: the probabilities recorded on the session's buys, scored."""
+    forecasts, buys_without_number, latest = await asyncio.gather(
+        store.get_forecasts(session_id),
+        store.count_buys_without_number(session_id),
+        store.list_cycles(limit=1, session_id=session_id),
+    )
+    # A scripted session runs no model.
+    current_model = next((c.model for c in latest if c.harness != AgentHarnessType.SCRIPTED), None)
+    return get_templates(request).TemplateResponse(
+        request,
+        "_session/forecasts.html",
+        format_forecasts(
+            forecasts, buys_without_number=buys_without_number, current_model=current_model
+        ),
     )
 
 

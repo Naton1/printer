@@ -1799,3 +1799,33 @@ class TestMigration0107CoinFeeCorrections:
         )
         assert correction.coin_delta == ZERO
         assert {"idx_fill_events_session_order", "idx_fee_corrections_session_order"} <= indexes
+
+
+class TestMigration0109YesProbability:
+    """m0109 adds the recorded probability and its source to both order tables, and an
+    empty prediction_markets, as DDL only."""
+
+    async def test_an_earlier_order_reads_with_none_recorded(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        db = tmp_path / "earlier.db"
+        async with aiosqlite.connect(db) as conn:
+            import printer.tracking.migrate as mod
+
+            earlier = [m for m in get_migrations() if m.version <= 108]
+            monkeypatch.setattr(mod, "get_migrations", lambda: earlier)
+            await apply_migrations(conn)
+            await conn.execute(
+                "INSERT INTO orders (order_id, client_order_id, session_id, strategy_name, "
+                "symbol, side, qty, status, created_at, updated_at, order_type, limit_price) "
+                "VALUES ('o1', 'c1', 's1', 'st', 'KXEXAMPLE-26-A:yes', 'buy', '2', 'resting', "
+                "'2026-12-01T14:00:00+00:00', '2026-12-01T14:00:00+00:00', 'limit', '0.40')"
+            )
+            await conn.commit()
+            monkeypatch.undo()
+
+        async with await TrackingStore.create(db_path=db) as store:
+            [order] = await store.get_session_orders("s1")
+            assert (order.yes_probability, order.yes_probability_source) == (None, None)
+            assert not await store.has_forecasts("s1")
+            assert await store._count("SELECT COUNT(*) FROM prediction_markets") == 0

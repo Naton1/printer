@@ -3423,6 +3423,7 @@ class TypedTools:
         tif: Literal["gtc", "ioc", "fok"] = "gtc",
         thesis: str | None = None,
         invalidation: str | None = None,
+        yes_probability: float | None = None,
     ) -> PredictionOrderResult:
         """Place a prediction market order.
 
@@ -3455,6 +3456,7 @@ class TypedTools:
             tif: Time in force (one of: 'gtc', 'ioc', 'fok')
             thesis: Why this trade, why now — reviewed later against the outcome. 500 chars max; longer is cut
             invalidation: The condition that proves the thesis wrong and triggers your exit — put the numeric trigger first. 500 chars max; longer is cut
+            yes_probability: Your best estimate of the probability that the market resolves YES, on NO orders too. Omit if you have none (>=0, <=1)
         """
         args: dict[str, Any] = {
             "ticker": ticker,
@@ -3469,6 +3471,8 @@ class TypedTools:
             args["thesis"] = thesis
         if invalidation is not None:
             args["invalidation"] = invalidation
+        if yes_probability is not None:
+            args["yes_probability"] = yes_probability
         return await self._ctx.call_tool(
             "place_prediction_order",
             args,
@@ -3486,6 +3490,7 @@ class TypedTools:
         tif: Literal["gtc", "ioc", "fok"] = "gtc",
         thesis: str | None = None,
         invalidation: str | None = None,
+        yes_probability: float | None = None,
     ) -> PredictionOrderResult | None:
         """Try-variant of place_prediction_order: returns None on ScriptToolError after emitting a `<name>(<args>) failed: <reason>` text block."""
         try:
@@ -3498,10 +3503,11 @@ class TypedTools:
                 tif=tif,
                 thesis=thesis,
                 invalidation=invalidation,
+                yes_probability=yes_probability,
             )
         except ScriptToolError as e:
             await self._ctx.emit_text(
-                f"place_prediction_order(ticker={_short_repr(ticker)}, action={_short_repr(action)}, side={_short_repr(side)}, count={_short_repr(count)}, yes_price={_short_repr(yes_price)}, tif={_short_repr(tif)}, thesis={_short_repr(thesis)}, invalidation={_short_repr(invalidation)}) failed: {e}"
+                f"place_prediction_order(ticker={_short_repr(ticker)}, action={_short_repr(action)}, side={_short_repr(side)}, count={_short_repr(count)}, yes_price={_short_repr(yes_price)}, tif={_short_repr(tif)}, thesis={_short_repr(thesis)}, invalidation={_short_repr(invalidation)}, yes_probability={_short_repr(yes_probability)}) failed: {e}"
             )
             return None
 

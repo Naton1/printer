@@ -16,10 +16,9 @@ from collections.abc import Sequence
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import ROUND_DOWN, Decimal
-from itertools import batched
 from typing import override
 
-from printer.brokers.kalshi.broker import RESOLVE_BATCH_SIZE, KalshiBroker, off_grid_remedy
+from printer.brokers.kalshi.broker import KalshiBroker, off_grid_remedy
 from printer.brokers.kalshi.client import MAX_PAGE_LIMIT, KalshiAPIError, order_from_v2_receipt
 from printer.brokers.kalshi.matching import (
     Look,
@@ -290,9 +289,7 @@ class SimulatedKalshiBroker(KalshiBroker):
     async def _read_markets(self, tickers: Sequence[str]) -> list[Market]:
         """The markets on *tickers*, settled ones included, less any Kalshi doesn't answer
         for. Raises on a failed read."""
-        markets: list[Market] = []
-        for chunk in batched(tickers, RESOLVE_BATCH_SIZE, strict=False):
-            markets += (await self.get_markets(tickers=",".join(chunk), limit=len(chunk)))[0]
+        markets = [m async for batch in self.read_markets(tickers) for m in batch]
         self._note_events(markets)
         return markets
 

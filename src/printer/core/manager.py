@@ -20,8 +20,9 @@ force_stop_all on what is left; the "Stopping and restarts" section of
 orchestrator.py's docstring follows a stop and a restart through both modules.
 
 start() launches the background loops (BackgroundLoop): shared reconciliation,
-snapshots with the API-spend check, the ops monitor when enabled, DB backups,
-memory sampling and, under the agent sandbox, the denial scan. shutdown() stops them.
+snapshots with the API-spend check and the forecasts' market results, the ops
+monitor when enabled, DB backups, memory sampling and, under the agent sandbox, the
+denial scan. shutdown() stops them.
 """
 
 import asyncio
@@ -82,7 +83,7 @@ from printer.support.ocr import OcrEngine
 from printer.support.proc_memory import MemorySample, reset_peak_rss, sample_memory, to_mb
 from printer.support.sandbox_denials import DenialWatch
 from printer.support.task_registry import BackgroundTaskRegistry
-from printer.support.types import AgentHarnessType, MarketType
+from printer.support.types import AgentHarnessType, KalshiVenue, MarketType
 from printer.support.utils import (
     AGGREGATE_SESSION_ID,
     ZERO,
@@ -1134,7 +1135,7 @@ class StrategyManager:
 
     async def _shared_snapshot_loop(self) -> None:
         """Background loop that takes portfolio snapshots for all sessions, then
-        checks the day's billed API spend."""
+        checks the day's billed API spend and reads how forecast markets resolved."""
         log = self._log.bind(component="shared_snapshot")
         interval = _SNAPSHOT_INTERVAL
 
@@ -1167,6 +1168,7 @@ class StrategyManager:
             await self._snapshot_aggregate(log)
 
             await self._check_api_spend()
+            await self._refresh_market_results()
 
     async def _snapshot_session(
         self,
@@ -1285,6 +1287,24 @@ class StrategyManager:
             f"${dec_str(threshold)} daily alert threshold.",
             cooldown_until=midnight + timedelta(days=1),
         )
+
+    async def _refresh_market_results(self) -> None:
+        """Read the markets with a forecast and no result yet, and save what each says.
+
+        Skipped on Kalshi's demo exchange: its results aren't the real markets', and
+        nothing saved would tell the two apart.
+        """
+        try:
+            broker = self._session_brokers_for(frozenset({MarketType.PREDICTION})).prediction
+            if broker is None or self._settings.kalshi_venue is KalshiVenue.DEMO:
+                return
+            tickers = await self._store.get_unresolved_forecast_markets()
+            async for markets in broker.read_markets(tickers):
+                await self._store.save_prediction_markets(markets)
+        except Exception:
+            self._log.warning(
+                "market_results_refresh_failed", component="market_results", exc_info=True
+            )
 
     # ------------------------------------------------------------------
     # Background ops monitor

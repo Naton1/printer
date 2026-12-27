@@ -13,7 +13,7 @@ from typing import Annotated, Any, Literal
 import structlog
 from fastmcp.exceptions import ToolError
 from fastmcp.server.context import Context
-from pydantic import Field
+from pydantic import Field, SkipValidation
 
 from printer.brokers.base import PredictionBroker
 from printer.core.order_recording import record_vbook_order_and_fill
@@ -767,6 +767,18 @@ def _metadata_unavailable_error(
     )
 
 
+def _probability_or_none(value: object, log: structlog.stdlib.BoundLogger) -> float | None:
+    """*value*, as the agent sent it, as a probability; None, logged, when it isn't one."""
+    if value is None:
+        return None
+    if isinstance(value, int | float | str) and not isinstance(value, bool):
+        with contextlib.suppress(ValueError, OverflowError):
+            if 0 <= (probability := float(value)) <= 1:
+                return probability
+    log.warning("yes_probability_unusable", value=str(value)[:80])
+    return None
+
+
 @tool_spec(TRADE, market=MarketType.PREDICTION, tags="prediction")
 async def place_prediction_order(
     ticker: Annotated[str, Field(description="Market ticker (e.g. 'PRES-2024-DEM')")],
@@ -791,6 +803,17 @@ async def place_prediction_order(
     invalidation: Annotated[
         str | None,
         Field(description=INVALIDATION_DESCRIPTION),
+    ] = None,
+    yes_probability: Annotated[
+        float | None,
+        # A figure kept beside the order must not refuse it: any value gets in, and the
+        # range is shown, not enforced.
+        SkipValidation,
+        Field(
+            description="Your best estimate of the probability that the market resolves YES, "
+            "on NO orders too. Omit if you have none",
+            json_schema_extra={"minimum": 0, "maximum": 1},
+        ),
     ] = None,
     ctx: Context | None = None,
 ) -> PredictionOrderResult:
@@ -821,6 +844,7 @@ async def place_prediction_order(
     strategy, session_id = require_session(state)
     vbook = state.virtual_book
     log = logger.bind(component="prediction_order", ticker=ticker, strategy=strategy)
+    probability = _probability_or_none(yes_probability, log.bind(session_id=session_id))
 
     client_order_id = vbook.generate_client_order_id(session_id)
 
@@ -953,6 +977,7 @@ async def place_prediction_order(
             status=order.status.value,
             thesis=thesis,
             invalidation=invalidation,
+            yes_probability=probability,
         )
 
     log.info(

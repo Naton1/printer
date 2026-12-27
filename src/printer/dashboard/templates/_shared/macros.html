@@ -118,10 +118,10 @@
 
 {% macro order_reason(order) -%}
 {# ⓘ affordance on an order row: opens a top-layer popover with the agent's
-   entry thesis and pre-committed exit trigger (invalidation). Renders nothing
-   when the order carries neither. The popover id assumes an order renders at
+   entry thesis, pre-committed exit trigger (invalidation) and stated probability.
+   Renders nothing when the order carries none. The popover id assumes an order renders at
    most once per page — holds for the session-history and cycle tables today. #}
-{%- if order.thesis or order.invalidation %}
+{%- if order.thesis or order.invalidation or order.stated %}
 <button type="button" class="reason-btn" popovertarget="reason-{{ order.order_id }}"
         aria-label="Trade rationale">ⓘ</button>
 <div id="reason-{{ order.order_id }}" popover class="reason-pop">
@@ -135,6 +135,12 @@
     <div class="reason-row">
         <div class="reason-label">Invalidation</div>
         <div class="prewrap">{{ order.invalidation }}</div>
+    </div>
+    {% endif %}
+    {% if order.stated %}
+    <div class="reason-row">
+        <div class="reason-label">Stated probability</div>
+        <div>{{ order.stated }}</div>
     </div>
     {% endif %}
 </div>

@@ -485,7 +485,7 @@ nav.container-fluid .nav-burger { display: none; }
 .tabs label {
     flex: 0 0 auto;
     white-space: nowrap;
-    padding: 0.4rem 0.75rem;
+    padding: 0.4rem 0.5rem;
     cursor: pointer;
     border-bottom: 2px solid transparent;
     color: var(--dim);
@@ -504,6 +504,14 @@ nav.container-fluid .nav-burger { display: none; }
     scrollbar-width: none;
     border-bottom: 1px solid var(--pico-muted-border-color);
     margin-bottom: 0.75rem;
+    /* Edge shadows cue tabs past either end: they hold still while bg-colored
+       covers ride the scroll and hide them at the ends. */
+    background:
+        linear-gradient(to right, var(--bg) 40%, transparent) left / 1.5rem 100% no-repeat local,
+        linear-gradient(to left, var(--bg) 40%, transparent) right / 1.5rem 100% no-repeat local,
+        radial-gradient(farthest-side at 0 50%, color-mix(in srgb, var(--text) 25%, transparent), transparent) left / 0.6rem 100% no-repeat scroll,
+        radial-gradient(farthest-side at 100% 50%, color-mix(in srgb, var(--text) 25%, transparent), transparent) right / 0.6rem 100% no-repeat scroll,
+        var(--bg);
 }
 .tab-bar::-webkit-scrollbar { display: none; }
 /* Visual break between the trading tabs and the agent-context tabs.
@@ -524,6 +532,7 @@ nav.container-fluid .nav-burger { display: none; }
 #tab-settlements:checked ~ .tab-bar label[for="tab-settlements"],
 #tab-trades:checked ~ .tab-bar label[for="tab-trades"],
 #tab-positions:checked ~ .tab-bar label[for="tab-positions"],
+#tab-forecasts:checked ~ .tab-bar label[for="tab-forecasts"],
 #tab-notes:checked ~ .tab-bar label[for="tab-notes"],
 #tab-messages:checked ~ .tab-bar label[for="tab-messages"],
 #tab-feedback:checked ~ .tab-bar label[for="tab-feedback"],
@@ -574,6 +583,7 @@ nav.container-fluid .nav-burger { display: none; }
 #tab-settlements:checked ~ #panel-settlements,
 #tab-trades:checked ~ #panel-trades,
 #tab-positions:checked ~ #panel-positions,
+#tab-forecasts:checked ~ #panel-forecasts,
 #tab-notes:checked ~ #panel-notes,
 #tab-messages:checked ~ #panel-messages,
 #tab-feedback:checked ~ #panel-feedback,
@@ -2430,19 +2440,11 @@ details.strategy-skipped summary {
         display: inline-flex;
         align-items: center;
     }
-    /* The strip sticks while its panel scrolls (the phone topbar doesn't).
-       Edge shadows cue tabs past either end: they hold still while bg-colored
-       covers ride the scroll and hide them at the ends. */
+    /* The strip sticks while its panel scrolls (the phone topbar doesn't). */
     .tabs > .tab-bar {
         position: sticky;
         top: 0;
         z-index: 20;
-        background:
-            linear-gradient(to right, var(--bg) 40%, transparent) left / 1.5rem 100% no-repeat local,
-            linear-gradient(to left, var(--bg) 40%, transparent) right / 1.5rem 100% no-repeat local,
-            radial-gradient(farthest-side at 0 50%, color-mix(in srgb, var(--text) 25%, transparent), transparent) left / 0.6rem 100% no-repeat scroll,
-            radial-gradient(farthest-side at 100% 50%, color-mix(in srgb, var(--text) 25%, transparent), transparent) right / 0.6rem 100% no-repeat scroll,
-            var(--bg);
     }
 
     /* --- Session header density: compact stat grid instead of stacked cards,
@@ -2516,10 +2518,8 @@ details.strategy-skipped summary {
     /* --- Row cards drop the compare checkboxes, so nothing to tick --- */
     .compare-hint { display: none; }
 
-    /* --- The Stopped fold is home's way to a stopped session: a 44px target --- */
-    .group-fold > summary { min-height: 44px; align-content: center; }
-
-    /* --- The simulated note opens on a tap: a 44px target --- */
+    /* --- Folded sections and the simulated note open on a tap: a 44px target --- */
+    .section-fold > summary,
     .sim-caveat > summary { min-height: 44px; align-content: center; }
 
     /* --- Bigger tap targets for row selection --- */

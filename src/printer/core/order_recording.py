@@ -96,6 +96,7 @@ async def record_vbook_order_and_fill(
     spread_group_id: str | None = None,
     thesis: str | None = None,
     invalidation: str | None = None,
+    yes_probability: float | None = None,
     risk_price: Decimal | None,
 ) -> None:
     """Record order and optional immediate fill in virtual book.
@@ -132,6 +133,7 @@ async def record_vbook_order_and_fill(
                 spread_group_id=spread_group_id,
                 thesis=thesis,
                 invalidation=invalidation,
+                yes_probability=yes_probability,
                 risk_price=risk_price,
             ),
             log,

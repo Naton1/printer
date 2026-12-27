@@ -9,6 +9,7 @@ from typing import Any, NamedTuple
 from pydantic import ValidationError
 
 from printer.config import RiskLimits
+from printer.core.forecasts import MIN_RESOLVED, ForecastRow, score_forecasts
 from printer.core.risk import RiskUtilization, compute_risk_utilization
 from printer.dashboard.formatters import (
     agent_type_label,
@@ -20,7 +21,7 @@ from printer.dashboard.formatters import (
 )
 from printer.harnesses.models import CycleReport
 from printer.support.types import AgentRole
-from printer.support.utils import ZERO, dec_str, format_age, pnl_fraction, share_price
+from printer.support.utils import ZERO, dec_str, format_age, pluralize, pnl_fraction, share_price
 from printer.tracking.metrics import (
     RoundTrip,
     capital_base,
@@ -36,6 +37,7 @@ from printer.tracking.metrics import (
 from printer.tracking.models import (
     Cycle,
     FillEvent,
+    Forecast,
     LifecycleEvent,
     OrderFee,
     OrderLog,
@@ -54,6 +56,8 @@ from printer.tracking.models import (
     WatcherCheckStatus,
 )
 from printer.trading.models import Position
+from printer.trading.orders import contract_unit_price
+from printer.trading.prediction import parse_vbook_symbol
 
 _FmtFunc = Callable[[Decimal], str]
 
@@ -429,6 +433,20 @@ def build_cycle_rows(
 # ── Order formatting ─────────────────────────────────────────────────────────
 
 
+def _fmt_chance(chance: Decimal) -> str:
+    """A probability to a tenth of a percent at most: '92%', '99.5%'."""
+    return f"{dec_str(round(chance * 100, 1))}%"
+
+
+def _stated_probability(order: OrderLog) -> str:
+    """The chance recorded on a prediction order, for the side it trades; '' without one."""
+    if order.yes_probability is None:
+        return ""
+    chance = contract_unit_price(order.symbol, Decimal(str(order.yes_probability)))
+    side = parse_vbook_symbol(order.symbol)[1]
+    return f"{_fmt_chance(chance)} {side.value.upper()}"
+
+
 def format_order_rows(
     orders: list[OrderLog],
     *,
@@ -469,6 +487,7 @@ def format_order_rows(
             "order_id": t.order_id,
             "thesis": t.thesis or "",
             "invalidation": t.invalidation or "",
+            "stated": _stated_probability(t),
         }
         if include_limit:
             row["limit"] = _fmt_share_price(t.symbol, t.limit_price)
@@ -585,6 +604,90 @@ def format_settlement_rows(settlements: list[SettlementRecord]) -> list[dict[str
             }
         )
     return rows
+
+
+# ── Forecast formatting ──────────────────────────────────────────────────────
+
+
+def _forecast_row(row: ForecastRow) -> dict[str, str]:
+    return {
+        "label": row.label,
+        "events": str(row.events),
+        "stated": f"{row.stated:.0%}",
+        "price": f"{row.price:.0%}",
+        "won": f"{row.won} of {row.events}",
+        "range": f"{row.low * 100:.0f}\u2013{row.high * 100:.0f}%",
+    }
+
+
+def format_forecasts(
+    forecasts: Sequence[Forecast], *, buys_without_number: int, current_model: str | None
+) -> dict[str, Any]:
+    """The Forecasts tab's text and rows. *forecasts* are the session's, oldest first;
+    *current_model* is what it runs now, None when that says nothing."""
+    score = score_forecasts(forecasts)
+    counted, margins = score.counted, score.margins
+
+    counts = f"{pluralize(len(counted), 'event')} resolved, {score.open_events} open."
+    if n := buys_without_number:
+        counts += f" {pluralize(n, 'buy has', 'buys have')} no number recorded."
+    summary = [counts]
+    if counted and current_model is not None:
+        current = sum(f.model == current_model for f in counted)
+        summary.append(
+            f"{current or 'None'} of the {len(counted)} came from the model it runs now."
+        )
+    if n := score.unanswered_markets:
+        summary.append(f"{pluralize(n, 'market')} ended without a yes or no.")
+    below_price = ""
+    if below := score.below_price:
+        below_price = (
+            f"{pluralize(len(below), 'buy gives its', 'buys give their')} side a lower "
+            "chance than its price: a hedge, or a number entered for the wrong side. "
+            f"Latest: {below[-1].market}."
+        )
+
+    picks = f"Won {score.won} of {len(counted)}. Its order prices implied {score.implied:.1f}."
+    numbers = ""
+    if margins is not None:
+        ahead = score.won - score.implied
+        picks += (
+            f" That is {abs(ahead):.1f} {'more' if ahead >= 0 else 'fewer'}. "
+            f"Luck alone would rarely give more than {margins.picks_luck:.1f}."
+        )
+        # The gap between the scores as shown, so it adds up on the page.
+        brier, price_brier = round(margins.brier, 3), round(margins.price_brier, 3)
+        numbers = (
+            f"Brier score {brier}, against {price_brier} for its order prices. Lower is closer. "
+            f"That is {abs(price_brier - brier)} "
+            f"{'closer' if brier <= price_brier else 'further off'}. "
+            f"Luck alone would rarely give more than {margins.brier_luck:.3f}."
+        )
+    now = datetime.now(UTC)
+    return {
+        "summary": summary,
+        "below_price": below_price,
+        "picks": picks,
+        "numbers": numbers,
+        "min_resolved": MIN_RESOLVED,
+        "groups": [_forecast_row(r) for r in score.groups],
+        "bands": [_forecast_row(r) for r in score.bands],
+        "events_label": f"The {pluralize(len(counted), 'event')}",
+        "events": [
+            {
+                "time": f.placed_at.strftime(DATETIME_FMT),
+                "when": _fmt_when(f.placed_at, now),
+                "market": f.market,
+                "side": f.side.value.upper(),
+                "stated": _fmt_chance(f.stated),
+                "price": _fmt_chance(f.price),
+                "result": "Won" if f.won else "Lost",
+                "result_class": "positive" if f.won else "negative",
+                "filled": "Filled" if f.filled else "Never filled",
+            }
+            for f in reversed(counted)
+        ],
+    }
 
 
 # ── Round trip formatting ────────────────────────────────────────────────────
