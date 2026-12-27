@@ -120,7 +120,7 @@ async def sessions_page(
     )
     summary = await build_summary(store, sessions, figures)
     now = datetime.now(UTC)
-    setup = await build_setup(settings, manager)
+    setup = await build_setup(settings, manager, store)
     attention, catalog = await asyncio.gather(
         build_attention(store, manager.credentials, now),
         asyncio.to_thread(

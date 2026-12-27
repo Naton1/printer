@@ -156,7 +156,7 @@ class SimulatedKalshiBroker(KalshiBroker):
         """The market *request* is for, or the exchange's refusal of an order it wouldn't
         take from anyone."""
         (market, grid), exchange = await asyncio.gather(
-            self._market_and_grid(request.ticker), self.get_exchange_status()
+            self._market_and_grid(request.ticker), self._client.get_exchange_status()
         )
         # Kalshi answers an order on a finalized market as on one it doesn't have.
         if market.status is MarketStatus.FINALIZED:

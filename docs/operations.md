@@ -18,7 +18,7 @@ To start one:
 
 1. Create `.env` on the host first. Compose mounts it into the container and refuses to start without it. `uv run printer setup` creates it, or you can copy `.env.example` to `.env` and run `chmod 600 .env`.
 2. Set a dashboard password in `PRINTER_PASSWORD`. Setup generates one, or takes one of at least 15 characters, and writes a `PRINTER_API_TOKEN` for `ctl` beside it. The container listens on all its interfaces, so without a password the server exits at startup and Docker keeps restarting it. Run `docker compose logs printer` to see why.
-3. Add your broker keys. Setup takes them and checks them against the broker, or you can add them to `.env` by hand.
+3. Add your broker keys. Setup takes them and checks them against the broker, or you can add them to `.env` by hand. Kalshi on paper needs no keys, and setup won't ask for any.
 4. Build and start the container with `docker compose up -d --build` or `uv run s docker start`.
 5. If `custom_openai` runs on your ChatGPT plan, sign the container in ([Sign-ins in the container](#sign-ins-in-the-container)).
 
@@ -69,12 +69,12 @@ In the startup log, `agent_sandbox confined=True` means the sandbox is switched 
 
 ## Going live
 
-Live trading starts on a fresh database with the live account's keys. Each database belongs to one trading mode. Its books, open orders and account totals describe one broker account, and Printer refuses to start on it if `TRADING_MODE` differs. Nothing from paper carries over ([why](#what-carries-over-and-why)).
+Live trading starts on a fresh database with the live account's keys. Each database belongs to one trading mode. Its books, open orders and account totals describe one broker account, and Printer refuses to start on it if `TRADING_MODE` differs. A paper database with Kalshi orders also belongs to one Kalshi paper venue (simulated or the demo exchange). Printer refuses to start on it with the other venue and tells you what to set. Nothing from paper carries over ([why](#what-carries-over-and-why)).
 
 ### Before you start
 
 - **Use a broker account that holds nothing else.** Printer reconciles every position the broker reports against its sessions' books. If no session opened a position, Printer reports it as drift and no session manages or closes it.
-- **Get separate live keys.** Alpaca uses different keys for live and paper accounts. Kalshi's live exchange is kalshi.com, where you need a separate account from the one you use on the demo exchange for paper trading. The broker refuses the other mode's keys, so nothing trades. The startup check tells you which keys it expected.
+- **Get separate live keys.** Alpaca uses different keys for live and paper accounts. On paper, you used no Kalshi account unless you chose the demo exchange. Kalshi's live exchange is kalshi.com, and you need an account there and its keys. A demo account is separate, and its keys don't work live. The broker refuses the other mode's keys, so nothing trades. The startup check tells you which keys it expected.
 - **Give each strategy a small allocation and the limits you want live.** In live mode, a strategy needs a `capital_allocation` to start or resume. Use its `overrides.live` block to set a smaller allocation or tighter limits in live mode (see [`overrides`](strategies.md#overrides)). A session's allocation caps what it has invested at the allocation plus its realized P&L ([details](architecture.md#risk-management)). If the strategy or the global settings specify a `max_exposure` or `max_exposure_pct` limit, that limit replaces the cap, even when it allows more. After a session's first cycle, its Risk tab shows the limits in force.
 - **List anything you may not trade** in `PORTFOLIO_RISK__RESTRICTED_SYMBOLS`. Printer refuses orders in those symbols and their options in both directions, even if a strategy allows them.
 - **Set `ALERT_WEBHOOK_URL`** (Slack, Discord, ntfy, Telegram, or any URL that takes JSON). Without it, alerts go nowhere. If a session stops itself, a circuit breaker trips, a session fails to resume after a restart or a position turns up that no session opened, it shows on the dashboard or only in the log, and you find out only if you look.
@@ -113,8 +113,11 @@ Nothing carries into live because paper state describes the paper account. If a 
 ### What paper didn't test
 
 - **Fills.** Alpaca's paper account fills orders without checking their size against the quote, and doesn't model market impact, queue position, slippage from latency, price improvement, regulatory fees or dividends ([Alpaca's list](https://docs.alpaca.markets/docs/paper-trading)). Live fills come out worse in ways paper never showed.
-- **Prediction markets.** In paper mode, Printer trades on Kalshi's demo exchange using a [demo account](https://help.kalshi.com/en/articles/13823775-creating-and-using-a-demo-account) with separate keys. The demo exchange has different markets, prices and fills from the live exchange. [Kalshi](https://docs.kalshi.com/getting_started/demo_env) says they "may not be reflective of those in real markets". A paper run there shows the plumbing works. It doesn't tell you how a strategy would do live.
-- **What the live account allows.** Your options approval level, access to short selling and margin, and whether crypto trading is available where you live can all affect which orders go through. The live account can refuse an order the paper account accepted.
+- **Prediction markets (simulated).** In paper mode, Printer simulates fills against Kalshi's live order book. No order reaches the exchange. Orders that take displayed offers fill about as they would live. Resting orders fill later and less often than they would live, mostly when the price moves against them. Your own trades don't move the market. If you have several resting orders in one market, fills can run ahead of live in rare sequences. An order within about five seconds of an unscheduled halt or early close can still fill. Once you have working orders in about 40 markets, Printer matches each market less often, so fills come later.
+- **Prediction markets (demo exchange).** With `KALSHI_PAPER_VENUE=demo`, Printer trades on Kalshi's demo exchange using a [demo account](https://help.kalshi.com/en/articles/13823775-creating-and-using-a-demo-account)'s keys. The demo exchange has different markets, prices and fills from the live exchange. [Kalshi](https://docs.kalshi.com/getting_started/demo_env) says they "may not be reflective of those in real markets". A paper run there shows the plumbing works. It doesn't tell you how a strategy would do live.
+- **What the live account allows.** Your options approval level, access to short selling and margin, and whether crypto trading is available where you live can all affect which orders go through. The live account can refuse an order the paper account accepted. The same holds for Kalshi. Printer doesn't simulate refusals tied to your account, such as those based on location checks or funding per exchange index.
+
+`KALSHI_PAPER_BALANCE` sets the simulated account's starting cash ($100,000 by default). Raise it to add cash. A fresh database starts the simulated account over. If your install trades no prediction markets, it sends Kalshi nothing.
 
 ### After
 
@@ -128,11 +131,11 @@ The cap doesn't limit slippage past the price Printer checked the order at. With
 
 If a session can't resume when Printer restarts, it stays stopped and sends a "Session Not Resumed" alert. This happens, for example, when its strategy has no allocation in live mode. Fix the cause (restart Printer after a strategy edit), then resume the session from the dashboard or with `uv run printer ctl resume <session>`. Restarting Printer alone won't bring it back.
 
-To go back to paper, first liquidate the live sessions with `TRADING_MODE=live`, then follow the same process to switch modes. Otherwise the fresh database leaves their positions and orders open at the broker with nothing managing them. You also need fresh state if you switch to another broker account in the same mode or reset the paper account. Printer doesn't check either case for you.
+To go back to paper, first liquidate the live sessions with `TRADING_MODE=live`, then follow the same process to switch modes. Otherwise the fresh database leaves their positions and orders open at the broker with nothing managing them. You also need fresh state if you switch to another broker account in the same mode or reset the paper account. Printer doesn't check either case for you. Once a paper database holds Kalshi orders, you need a fresh database to switch Kalshi's paper venue. Printer does check for that change.
 
 ### Paper beside live
 
-The simplest setup is to run paper on one machine and live on another. As shipped, Printer runs one instance per machine.
+The simplest setup is to run paper on one machine and live on another. As shipped, Printer runs one instance per machine. If you run simulated and live Kalshi on the same machine, both read Kalshi's data from the same address and share that address's rate limit.
 
 From source, Printer keeps state in `~/.printer` and reads `.env` from the working directory. A second instance needs a separate home directory and clone. Its agents would run unconfined on the same machine as the live keys.
 
@@ -147,6 +150,8 @@ Point the CLI at the server with `--prod`. Create `.env.prod` in the directory y
 ## Updating a running instance
 
 Restarting Printer cuts off any cycle in flight. The session starts a new cycle when Printer's back. Before you restart for an update, run `uv run printer ctl drain` (with your flag) and restart when it prints "Drained". This waits until no session is in a cycle, for up to 20 minutes (`--timeout` takes seconds, up to 3600). If it times out, it names the sessions still in a cycle and exits with code 3. Restarting at that point cuts off their cycles just as it would without the drain. Note that the drain doesn't prevent new cycles from starting. If a cycle starts in the seconds between "Drained" and the restart, the restart still cuts it off.
+
+**Upgrading after paper trading on Kalshi.** If your paper database holds demo exchange orders, Printer won't start until you add `KALSHI_PAPER_VENUE=demo` to `.env` or move the database aside. In Docker, the container keeps restarting until then, and `docker compose logs printer` shows why.
 
 ## Model sign-ins
 

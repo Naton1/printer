@@ -823,7 +823,8 @@ class TestAttentionLine:
     async def test_setup_needed_leads_until_a_broker_and_a_sign_in_exist(
         self, make_app: Callable[..., FastAPI], broker: bool, login: bool, missing: str | None
     ):
-        """Until then nothing can trade, so the line never reads all clear."""
+        """Until then the line never reads all clear, though on paper a prediction strategy
+        needs no broker's keys: most people who set none have yet to."""
         settings: dict[str, object] = {"anthropic_api_key": "sk" if login else None}
         if not broker:
             settings |= {"alpaca_api_key": "", "alpaca_secret_key": ""}
@@ -1482,20 +1483,20 @@ class TestSimulatedKalshiCaveat:
             for path in ("/", "/portfolio", "/activity", "/sessions/s-1", f"/cycles/{cycle_id}"):
                 response = await client.get(path)
                 assert response.status_code == 200, path
-                caveat = "Fills are simulated against Kalshi's live order book." in response.text
-                assert caveat is shown, path
+                caveat = "Kalshi fills are simulated by Printer against the live order book."
+                assert (caveat in response.text) is shown, path
 
-    @pytest.mark.parametrize("trading_mode", list(TradingMode))
+    @pytest.mark.parametrize("settings", [{"trading_mode": "live"}, {"kalshi_paper_venue": "demo"}])
     async def test_other_venues_read_nothing_for_it(
         self,
         tracking_store: TrackingStore,
         make_app: Callable[..., FastAPI],
-        trading_mode: TradingMode,
+        settings: dict[str, object],
     ):
         """The Activity and cycle pages know their sessions only for the caveat."""
         await tracking_store.create_session("s-1", "example", "noop", "", MarketType.PREDICTION)
         cycle_id = await create_test_cycle(tracking_store, "s-1")
-        async with _client(make_app(settings={"trading_mode": trading_mode})) as client:
+        async with _client(make_app(settings=settings)) as client:
             with (
                 patch.object(tracking_store, "list_sessions") as every_session,
                 patch.object(tracking_store, "get_session") as one_session,
@@ -1517,25 +1518,24 @@ class TestSetup:
         assert '<h2 id="setup-title">Set up Printer</h2>' in card
         assert 'Alpaca <span class="dim">(crypto, options, stocks)</span>:\n' in card
         assert "configured" in card
-        assert "<code>KALSHI_API_KEY_ID</code> and <code>KALSHI_PRIVATE_KEY</code>" in card
+        assert "simulated on the live order book, no keys needed" in card
+        assert "KALSHI_API_KEY_ID" not in card
         assert 'Claude <span class="dim">(claude_agent_sdk)</span>: not signed in' in card
         assert '<input type="hidden" name="strategy_name" value="noop">' in card
         assert '<button type="submit" class="btn-sm">Start noop</button>' in card
         assert 'id="compare-chart"' not in page
 
-    async def test_simulated_kalshi_asks_for_no_keys(self, make_app: Callable[..., FastAPI]):
-        settings = {
-            "kalshi_paper_venue": "simulated",
-            "kalshi_api_key_id": "",
-            "kalshi_private_key": "",
-        }
-        async with _client(make_app(settings=settings)) as client:
+    @pytest.mark.parametrize("settings", [{"trading_mode": "live"}, {"kalshi_paper_venue": "demo"}])
+    async def test_a_kalshi_that_takes_keys_asks_for_them(
+        self, make_app: Callable[..., FastAPI], settings: dict[str, object]
+    ):
+        keyless = {"kalshi_api_key_id": "", "kalshi_private_key": ""}
+        async with _client(make_app(settings=settings | keyless)) as client:
             page = " ".join((await client.get("/")).text.split())
         assert (
-            'Kalshi <span class="dim">(prediction)</span>: '
-            "simulated on the live order book, no keys needed</li>"
+            'Kalshi <span class="dim">(prediction)</span>: set <code>KALSHI_API_KEY_ID</code> '
+            "and <code>KALSHI_PRIVATE_KEY</code> in <code>.env</code></li>"
         ) in page
-        assert "KALSHI_API_KEY_ID" not in page
 
     @pytest.mark.parametrize("mode", list(TradingMode))
     async def test_paper_keys_are_offered_only_on_paper(
@@ -1595,7 +1595,7 @@ class TestSetup:
             "printer.dashboard.routes.pages.strategy_catalog",
             lambda **_: StrategyCatalog([kalshi], []),
         )
-        async with _client(make_app()) as client:
+        async with _client(make_app(settings={"kalshi_paper_venue": "demo"})) as client:
             page = (await client.get("/")).text
         refusal = (
             "Needs Kalshi credentials for prediction: set KALSHI_API_KEY_ID and"
@@ -1605,8 +1605,63 @@ class TestSetup:
         start = f'<button type="submit" class="btn-sm" disabled title="{refusal}">Start</button>'
         assert start in page
 
+    @pytest.mark.parametrize(
+        ("keys", "traded", "title", "mark", "line"),
+        [
+            (False, False, "Set up Printer", "warning", "Setup needed: no broker configured"),
+            (True, False, "Start your first strategy", "positive", "All clear"),
+            (False, True, None, None, "All clear"),
+        ],
+        ids=["no keys", "Alpaca's keys", "no keys, trading prediction markets"],
+    )
+    async def test_the_broker_mark_waits_for_keys_not_a_simulated_venue(
+        self,
+        make_app: Callable[..., FastAPI],
+        tracking_store: TrackingStore,
+        keys: bool,
+        traded: bool,
+        title: str | None,
+        mark: str | None,
+        line: str,
+    ):
+        """Paper, with a model sign-in. The simulated venue needs no keys, so it can't show
+        that a person set any; someone already trading on it isn't sent back to set up."""
+        settings: dict[str, object] = {**_SIGNED_IN}
+        if not keys:
+            settings |= {"alpaca_api_key": "", "alpaca_secret_key": ""}
+        if traded:
+            await tracking_store.create_session("s-1", "example", "noop", "", MarketType.PREDICTION)
+        async with _client(make_app(settings=settings, confined=True)) as client:
+            page = (await client.get("/")).text
+            attention = (await client.get("/partials/attention")).text
+        assert line in page and line in attention
+        if title is None:
+            assert '<section id="setup"' not in page
+        else:
+            assert f'<h2 id="setup-title">{title}</h2>' in page
+            assert f'<span class="status-dot {mark}"></span>Broker keys' in page
+
+    @pytest.mark.parametrize(
+        ("venue", "market"),
+        [("simulated", MarketType.STOCKS), ("demo", MarketType.PREDICTION)],
+        ids=["stocks", "the demo exchange"],
+    )
+    async def test_sessions_that_need_keys_still_ask_for_them(
+        self,
+        make_app: Callable[..., FastAPI],
+        tracking_store: TrackingStore,
+        venue: str,
+        market: MarketType,
+    ):
+        """No broker's keys are set, and what these sessions trade needs some."""
+        await tracking_store.create_session("s-1", "example", "noop", "", market)
+        no_keys = {"alpaca_api_key": "", "alpaca_secret_key": "", "kalshi_paper_venue": venue}
+        async with _client(make_app(settings=_SIGNED_IN | no_keys, confined=True)) as client:
+            line = (await client.get("/partials/attention")).text
+        assert "Setup needed: no broker configured" in line
+
     async def test_sign_ins_are_read_from_each_harness(
-        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, tracking_store: TrackingStore
     ):
         """OpenAI from its auth, Claude from its sign-in or API key, Codex from its file:
         in the README's order."""
@@ -1623,7 +1678,7 @@ class TestSetup:
             openai_auth=MagicMock(status=lambda: AuthStatus("ChatGPT plan", "available", "")),
             refused_keys={},
         )
-        setup = await build_setup(Settings(), manager)
+        setup = await build_setup(Settings(), manager, tracking_store)
         details = [(login.label, login.detail) for login in setup.logins]
         assert details == [
             ("OpenAI", "ChatGPT plan"),
@@ -1659,6 +1714,7 @@ class TestSetup:
         assert "All clear" not in page + line
         assert "Setup needed: Alpaca refused its keys" in page
         assert "Setup needed: Alpaca refused its keys" in line
+        assert '<span class="status-dot warning"></span>Broker keys' in page
         assert (
             f'Alpaca <span class="dim">(crypto, options, stocks)</span>: refused when Printer '
             f"started. {answer} Alpaca refused these keys. {fix}"

@@ -48,6 +48,7 @@ from tests.helpers import (
     make_kalshi_settings,
     mock_mcp_host,
     mock_response,
+    seed_bought,
 )
 
 D = Decimal
@@ -1125,7 +1126,6 @@ class TestRefusals:
     async def test_an_unknown_market_is_refused_as_not_found(
         self, exchange: _Exchange, state: PredictionServerState
     ) -> None:
-        exchange.serve("/markets", mock_response(json_data={"markets": []}))
         exchange.serve(f"/markets/{TICKER}", mock_response(404, {"error": {"code": "not_found"}}))
         with pytest.raises(ToolError) as refused:
             await _place(state, 1, 0.40)
@@ -1175,6 +1175,26 @@ class TestRefusals:
         with pytest.raises(KalshiAPIError) as gone:
             await state.broker.get_order("never-placed")
         assert (gone.value.status_code, gone.value.error_code()) == (404, "not_found")
+
+
+class TestSomeoneWhoTradesNoPredictionMarkets:
+    async def test_reconcile_passes_ask_kalshi_nothing(
+        self, exchange: _Exchange, tracking_store: TrackingStore
+    ) -> None:
+        """Every paper install has this broker, asked for or not, and passes run on it all
+        day."""
+        await tracking_store.create_session(SESSION, "example", "noop", "", MarketType.STOCKS)
+        await seed_bought(tracking_store, SESSION, "AAPL", "10", "40")
+        broker = _broker(exchange, tracking_store)
+        for full in (False, True):
+            await run_reconciliation(
+                tracking_store,
+                _settings(),
+                structlog.get_logger(),
+                brokers={BrokerName.KALSHI: broker},
+                full=full,
+            )
+        assert exchange.calls == []
 
 
 class TestFeeTerms:

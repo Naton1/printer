@@ -52,6 +52,8 @@ def trial_settings(spec: TrialSpec) -> Settings:
         alpaca_secret_key=_INERT_KEY,
         kalshi_api_key_id=_INERT_KEY,
         kalshi_private_key=_inert_private_key(),
+        # The simulated venue takes no keys: it would answer from an account of its own.
+        kalshi_paper_venue="demo",
     )
 
 

@@ -21,9 +21,11 @@ from printer.core.readiness import (
 )
 from printer.core.strategy import Strategy, StrategyNotFoundError, load_strategy
 from printer.dashboard.formatters import fmt_decimal
+from printer.dashboard.routes._data import trade_prediction
 from printer.support.types import AgentHarnessType
 from printer.support.utils import dec_str, pluralize
 from printer.tracking.models import Session, SessionStatus
+from printer.tracking.store import TrackingStore
 
 #: The strategy a first run starts: the loop with no model, no orders.
 FIRST_STRATEGY = "noop"
@@ -69,16 +71,19 @@ class LoginSetup:
 
 @dataclass(frozen=True, slots=True)
 class Setup:
-    """What the instance holds to trade with. ``alerts_unset``: it trades live with no
-    alert webhook, so a stopped session or a tripped breaker goes unannounced."""
+    """What the instance holds to trade with. ``trades_without_keys``: it has sessions on
+    a simulated broker. ``alerts_unset``: it trades live with no alert webhook,
+    so a stopped session or a tripped breaker goes unannounced."""
 
     brokers: list[BrokerSetup]
     logins: list[LoginSetup]
+    trades_without_keys: bool
     alerts_unset: bool
 
     @property
     def has_broker(self) -> bool:
-        return any(b.configured and not b.refused for b in self.brokers)
+        """Some broker's keys are set and not refused; a simulated one has none to set."""
+        return any(b.configured and not b.simulated and not b.refused for b in self.brokers)
 
     @property
     def has_login(self) -> bool:
@@ -100,7 +105,8 @@ class Setup:
             its = "its" if len(refused) == 1 else "their"
             broker: str | None = f"{' and '.join(refused)} refused {its} keys"
         else:
-            broker = None if self.has_broker else "no broker configured"
+            has_any = self.has_broker or self.trades_without_keys
+            broker = None if has_any else "no broker configured"
         if self.has_login:
             return broker
         if broker == "no broker configured":
@@ -108,7 +114,7 @@ class Setup:
         return ", and ".join(part for part in (broker, "no model sign-in") if part)
 
 
-async def build_setup(settings: Settings, manager: StrategyManager) -> Setup:
+async def build_setup(settings: Settings, manager: StrategyManager, store: TrackingStore) -> Setup:
     """Each broker's keys and each model harness's sign-in, as this process holds them."""
     brokers = [
         BrokerSetup(
@@ -135,6 +141,8 @@ async def build_setup(settings: Settings, manager: StrategyManager) -> Setup:
             LoginSetup(label, harness, found.get(harness), sign_in_step(settings, harness))
             for harness, label in SIGN_IN_LABELS.items()
         ],
+        trades_without_keys=any(b.simulated for b in brokers)
+        and trade_prediction(await store.list_sessions(limit=None)),
         alerts_unset=not settings.is_paper and not (webhook and webhook.get_secret_value()),
     )
 

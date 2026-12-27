@@ -33,7 +33,7 @@ from printer.mcp.run_context import McpConfig
 from printer.mcp.tools.meta.structured_output import SUBMIT_FN_NAME
 from printer.support.credentials import Credential, Credentials
 from printer.support.paths import PROJECT_ROOT
-from printer.support.types import AgentHarnessType, AgentRole, TradingMode
+from printer.support.types import AgentHarnessType, AgentRole, KalshiVenue, TradingMode
 from printer.support.utils import DATETIME_FORMAT_FULL, split_stored_prompt
 from printer.tracking.models import CycleStatus
 from printer.tracking.store import TrackingStore
@@ -140,6 +140,17 @@ def test_trials_offer_the_tools_prod_offers(tmp_path: Path) -> None:
     # Prod offers every role the provider's own web search; a trial must too.
     assert settings.disabled_tools == Settings(_env_file=None).disabled_tools
     assert settings.native_web_search
+
+
+@pytest.mark.parametrize("mode", list(TradingMode))
+def test_a_trials_kalshi_is_a_real_exchange_on_inert_keys(
+    tmp_path: Path, mode: TradingMode
+) -> None:
+    """Simulated, it would answer the replayed agent from an empty account of its own."""
+    spec = _spec(tmp_path / "s.db", AgentRole.OPTIMIZER, "c")
+    settings = trial_settings(spec.model_copy(update={"trading_mode": mode}))
+    assert settings.has_kalshi
+    assert settings.kalshi_venue is not KalshiVenue.SIMULATED
 
 
 def test_an_output_either_ran_or_skipped() -> None:

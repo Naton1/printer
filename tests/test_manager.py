@@ -230,9 +230,10 @@ class TestBrokerCredentialValidation:
     async def test_kalshi_strategy_without_kalshi_creds_raises(
         self, settings: Settings, tracking_store: TrackingStore
     ):
-        """Starting a Kalshi strategy without Kalshi credentials should raise."""
-        manager = _make_manager(settings, tracking_store)
-        # Default settings have Alpaca credentials but not Kalshi
+        """Starting a Kalshi strategy without Kalshi credentials should raise, on the demo
+        exchange, which needs them."""
+        demo = settings.model_copy(update={"kalshi_paper_venue": "demo"})
+        manager = _make_manager(demo, tracking_store)
         with pytest.raises(ValueError, match="Kalshi credentials"):
             await manager.start_strategy("example-prediction-trader")
 

@@ -1804,6 +1804,8 @@ div.empty-state {
 .section-fold { margin-top: 1.5rem; }
 .section-fold > summary { line-height: inherit; }
 .section-fold > summary :is(h2, h3) { display: inline; }
+/* The simulated note: opened, its summary and text read as one paragraph */
+.sim-caveat > summary { line-height: inherit; }
 /* Home's session groups: Active, then Stopped folded below it */
 .group-title { font-size: var(--fs-base); font-weight: 600; color: var(--muted); margin: 0.75rem 0 0.25rem; }
 .group-fold { margin-top: 1rem; }
@@ -2516,6 +2518,9 @@ details.strategy-skipped summary {
 
     /* --- The Stopped fold is home's way to a stopped session: a 44px target --- */
     .group-fold > summary { min-height: 44px; align-content: center; }
+
+    /* --- The simulated note opens on a tap: a 44px target --- */
+    .sim-caveat > summary { min-height: 44px; align-content: center; }
 
     /* --- Bigger tap targets for row selection --- */
     .session-cb,

@@ -99,7 +99,8 @@ async def probe_alpaca_market_data(settings: Settings) -> list[Result]:
 async def probe_kalshi(settings: Settings) -> list[Result]:
     """Later probes take tickers the earlier listings return."""
     p = _Probes()
-    client = KalshiClient(settings)
+    # Paper keys are the demo exchange's; the simulated venue would leave them unused.
+    client = KalshiClient(settings.model_copy(update={"kalshi_paper_venue": "demo"}))
     try:
         matches = await p.run(
             "search_markets", client.search_markets("bitcoin"), lambda s: f"count={len(s)}"

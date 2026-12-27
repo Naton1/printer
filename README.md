@@ -39,9 +39,9 @@ The full design, including what Printer verifies and what it only estimates, is 
 
 - **macOS or Linux.** On Windows, use [WSL2](https://learn.microsoft.com/windows/wsl/install). It should work there, though I haven't tried it.
 - **[uv](https://docs.astral.sh/uv/)**, which installs the Python version Printer needs: `curl -LsSf https://astral.sh/uv/install.sh | sh`
-- **A broker account.** A strategy only needs keys for the markets it trades. Use an account that holds nothing else, paper ones included. Printer's sessions manage only positions they opened, and the dashboard flags all others as drift.
+- **A broker account.** A strategy only needs keys for the markets it trades. On paper, a prediction-market strategy needs no broker account or keys. Use an account that holds nothing else, paper ones included. Printer's sessions manage only positions they opened, and the dashboard flags all others as drift.
   - [Alpaca](https://app.alpaca.markets/) for stocks, options, and crypto. Alpaca's free paper account comes with separate keys from the live account. Options strategies need options approval: Level 2 to buy calls and puts, Level 3 for spreads.
-  - [Kalshi](https://kalshi.com/) for prediction markets. Paper trading runs on Kalshi's demo exchange and needs a [demo account](https://help.kalshi.com/en/articles/13823775-creating-and-using-a-demo-account) with separate keys.
+  - [Kalshi](https://kalshi.com/) for prediction markets. Paper trading needs no Kalshi account or keys. Printer reads Kalshi's live order book and simulates the fills. Live trading needs a kalshi.com account and its keys. To paper trade on Kalshi's demo exchange instead, set `KALSHI_PAPER_VENUE=demo` and use a [demo account](https://help.kalshi.com/en/articles/13823775-creating-and-using-a-demo-account)'s keys.
 - **A model sign-in** for agent strategies. For GPT, use a ChatGPT plan or an OpenAI API key. For Claude, use an Anthropic API key or a Claude subscription token. [Model sign-ins](docs/operations.md#model-sign-ins) has the steps for each.
 - **Optional:**
   - The Codex CLI (`npm install -g @openai/codex`) for the `codex` harness, which uses the CLI's own login.
@@ -98,7 +98,7 @@ Run Printer in Docker before you trade with real money, give agents a shell to w
 
 1. Install Docker and keep the host install from the Quickstart. `printer setup`, `printer demo`, `ctl`, and `s docker` all run on the host.
 2. Run `uv run printer setup` and set a dashboard password when setup offers one. The container requires it.
-3. The container starts with its own empty database, so sessions you ran from source stay in `~/.printer` and won't show up in the container. Their positions stay at the broker, so stop those sessions and liquidate their positions before you move.
+3. The container starts with its own empty database, so sessions you ran from source stay in `~/.printer` and won't show up in the container. Positions held at a broker stay there, so stop those sessions and liquidate those positions before you move. Simulated Kalshi positions exist only in the source install's database and stay there.
 4. Run `uv run s docker start` to build and start the container. The first build takes a few minutes, and the image is about 5 GB.
 5. A ChatGPT plan sign-in from setup stays on the host, so follow [Sign-ins in the container](docs/operations.md#sign-ins-in-the-container) to sign the container in.
 6. Open the dashboard at `http://localhost:8081`.

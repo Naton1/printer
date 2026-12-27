@@ -167,7 +167,8 @@ class TestClaudeCodeLogin:
 class TestRefusals:
     def test_a_broker_without_keys_names_the_keys(self):
         refusal = start_refusal(
-            Settings(), make_strategy(markets=[MarketType.PREDICTION], harness="noop")
+            Settings(kalshi_paper_venue="demo"),
+            make_strategy(markets=[MarketType.PREDICTION], harness="noop"),
         )
         assert refusal == (
             "Needs Kalshi credentials for prediction: set KALSHI_API_KEY_ID and "
@@ -175,12 +176,12 @@ class TestRefusals:
         )
 
     def test_prediction_strategy_is_ready_without_keys(self) -> None:
-        """On the simulated venue, in paper only: live prediction trading still needs them."""
+        """In paper, simulated by default: live prediction trading still needs them."""
         strategy = make_strategy(
             markets=[MarketType.PREDICTION], harness="noop", capital_allocation=Decimal(100)
         )
-        assert start_refusal(Settings(kalshi_paper_venue="simulated"), strategy) is None
-        live = Settings(kalshi_paper_venue="simulated", trading_mode="live")
+        assert start_refusal(Settings(), strategy) is None
+        live = Settings(trading_mode="live")
         assert "Needs Kalshi credentials" in (start_refusal(live, strategy) or "")
 
     @pytest.mark.parametrize(

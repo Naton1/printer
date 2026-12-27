@@ -78,22 +78,27 @@ class TestSettings:
         assert s.trading_mode == TradingMode.LIVE
         assert s.is_paper is False
 
-    def test_the_paper_venue_reads_its_name_and_starts_on_the_demo(
+    def test_the_paper_venue_is_simulated_unless_the_demo_is_named(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         settings = make_settings()
-        assert settings.kalshi_venue is KalshiVenue.DEMO
+        assert settings.kalshi_venue is KalshiVenue.SIMULATED
         assert settings.kalshi_paper_balance == Decimal(100_000)
 
-        monkeypatch.setenv("KALSHI_PAPER_VENUE", "simulated")
+        monkeypatch.setenv("KALSHI_PAPER_VENUE", "demo")
         monkeypatch.setenv("KALSHI_PAPER_BALANCE", "2500")
         settings = make_settings()
-        assert settings.kalshi_venue is KalshiVenue.SIMULATED
+        assert settings.kalshi_venue is KalshiVenue.DEMO
         assert settings.kalshi_paper_balance == Decimal(2500)
 
-    def test_paper_mode_cant_name_the_live_venue(self) -> None:
-        with pytest.raises(ValidationError, match="kalshi_paper_venue"):
-            make_settings(kalshi_paper_venue="live")
+    @pytest.mark.parametrize("venue", ["live", "Demo"])
+    def test_any_other_paper_venue_is_refused_with_the_two_to_type(self, venue: str) -> None:
+        """Start and setup tell people to type this line, and paper can't name the live one."""
+        with pytest.raises(ValidationError) as refused:
+            make_settings(kalshi_paper_venue=venue)
+        [error] = refused.value.errors()
+        assert error["loc"] == ("kalshi_paper_venue",)
+        assert error["msg"] == "Input should be 'demo' or 'simulated'"
 
     @pytest.mark.parametrize(
         ("disabled", "native"),

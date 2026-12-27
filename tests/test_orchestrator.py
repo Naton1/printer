@@ -5262,7 +5262,7 @@ class TestFetchSleepWindow:
 
     async def test_prediction_only_no_kalshi_creds(self) -> None:
         """Events-only with no Kalshi credentials returns None."""
-        settings = make_settings()
+        settings = make_settings(kalshi_paper_venue="demo")
         settings.kalshi_api_key_id = MagicMock()
         settings.kalshi_api_key_id.get_secret_value.return_value = ""
         settings.kalshi_private_key = MagicMock()
@@ -5306,7 +5306,7 @@ class TestFetchSleepWindow:
         mock_md_cls.return_value = AsyncMock(
             **{"get_bars.return_value": [], "get_news.return_value": []}
         )
-        settings = make_settings()
+        settings = make_settings(kalshi_paper_venue="demo")
         now = datetime.now(UTC)
         result = await fetch_sleep_window(
             settings,

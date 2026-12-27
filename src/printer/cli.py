@@ -17,9 +17,11 @@ from printer.cli_demo import demo
 from printer.cli_openai import openai_auth_app
 from printer.cli_setup import (
     BrokerCheck,
+    account_summary,
     bootstrap_codex_auth,
     check_broker,
     load_settings_or_exit,
+    missing_keys_note,
     setup,
 )
 from printer.config import Settings
@@ -179,8 +181,9 @@ _PREFLIGHT_TIMEOUT_SECONDS = 10.0
 
 
 def _broker_preflight(settings: Settings) -> dict[BrokerName, str]:
-    """Check every configured broker concurrently and print a status line for each;
-    returns the brokers that refused their keys, with what the check printed.
+    """Check the keys of every configured broker concurrently and print a status line for
+    each; returns the brokers that refused theirs, with what the check printed. A
+    simulated one has no keys to check, so nothing is asked of it.
 
     A failure, or no answer within ``_PREFLIGHT_TIMEOUT_SECONDS``, warns and boot
     continues, so an outage can't strand sessions. Keys no broker can be built from
@@ -198,28 +201,22 @@ def _broker_preflight(settings: Settings) -> dict[BrokerName, str]:
         )
         return {}
 
+    keyed = [spec for spec in configured if not spec.simulated(settings)]
+
     async def _check_all() -> list[BrokerCheck]:
         return await asyncio.gather(
-            *(
-                check_broker(spec, settings, timeout=_PREFLIGHT_TIMEOUT_SECONDS)
-                for spec in configured
-            )
+            *(check_broker(spec, settings, timeout=_PREFLIGHT_TIMEOUT_SECONDS) for spec in keyed)
         )
 
     mode_label = "PAPER" if settings.is_paper else "LIVE"
     unloadable = False
     refused: dict[BrokerName, str] = {}
-    for spec, check in zip(configured, asyncio.run(_check_all()), strict=True):
+    for spec, check in zip(keyed, asyncio.run(_check_all()), strict=True):
         label = spec.name.value.capitalize()
-        simulated = spec.simulated(settings)
         if check.summary is not None:
-            state = "simulated" if simulated else "connected"
-            console.print(f"[bold]{label} {state}[/bold] ({mode_label}) — {check.summary}")
-            if simulated and settings.has_kalshi:
-                console.print(
-                    "[dim]Your Kalshi keys are unused here. KALSHI_PAPER_VENUE=demo trades the "
-                    "demo exchange with demo keys instead.[/dim]"
-                )
+            console.print(
+                f"[bold]{label} connected[/bold] ({mode_label}) — {account_summary(check.summary)}"
+            )
         elif not check.keys_load:
             unloadable = True
             console.print(
@@ -238,6 +235,19 @@ def _broker_preflight(settings: Settings) -> dict[BrokerName, str]:
     if unloadable:
         console.print("Fix them in .env, or run [bold]printer setup[/bold], which checks them.")
         raise typer.Exit(1)
+    if settings.kalshi_venue is KalshiVenue.SIMULATED:
+        console.print(
+            f"[bold]Kalshi simulated[/bold] ({mode_label}) — live order book, simulated "
+            "fills, no account needed",
+            soft_wrap=True,
+        )
+        if settings.has_kalshi:
+            console.print(
+                "[dim]Your Kalshi keys are unused here. To trade Kalshi's demo exchange "
+                "with demo keys instead, set KALSHI_PAPER_VENUE=demo in .env.[/dim]"
+            )
+    if note := missing_keys_note(settings):
+        console.print(f"[dim]{note}[/dim]")
     return refused
 
 
@@ -298,21 +308,25 @@ def _claim_trading_mode(settings: Settings, db_path: Path) -> None:
         )
         if exc.recorded is KalshiVenue.DEMO:
             why = (
-                "holds Kalshi orders from the demo exchange, and paper Kalshi now trades "
-                "simulated on the live order book"
+                "holds orders from Kalshi's demo exchange, and paper trading on Kalshi is now "
+                "simulated on its live order book"
             )
-            fix = (
-                "To keep using it on the demo exchange, set KALSHI_PAPER_VENUE=demo. To trade "
-                "simulated, move it aside and start on a fresh database."
-            )
+            keep = "To go on as before, set KALSHI_PAPER_VENUE=demo in .env."
+            switch = "To trade simulated instead"
         else:
             why = "holds simulated Kalshi orders, and KALSHI_PAPER_VENUE is demo"
-            fix = (
-                "To keep using it, set KALSHI_PAPER_VENUE=simulated. To trade on the demo "
-                "exchange, move it aside and start on a fresh database."
-            )
+            keep = "To keep using it, take KALSHI_PAPER_VENUE=demo out of .env."
+            switch = "To trade on the demo exchange instead"
+        fresh = (
+            "docker compose down -v deletes this one, with its sessions, workspaces, backups "
+            "and ChatGPT sign-in"
+            if settings.agent_sandbox
+            else "move this one, and the files beside it that start with its name, to another "
+            "folder. Its sessions stay with it"
+        )
         console.print(
-            f"[red]Error:[/red] The database {db_path} {why}, so Printer won't start on it. {fix}",
+            f"[red]Error:[/red] The database {db_path} {why}, so Printer won't start on it. "
+            f"{keep} {switch}, start on a fresh database: {fresh}.",
             soft_wrap=True,
         )
         raise typer.Exit(1) from None

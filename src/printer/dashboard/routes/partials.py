@@ -314,7 +314,7 @@ async def attention_partial(
     return get_templates(request).TemplateResponse(
         request,
         "_shared/attention_partial.html",
-        {"attention": attention, "setup": await build_setup(settings, manager)},
+        {"attention": attention, "setup": await build_setup(settings, manager, store)},
     )
 
 

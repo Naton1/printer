@@ -36,7 +36,6 @@ from printer.support.utils import format_validation_error
 
 if TYPE_CHECKING:
     from printer.brokers import BrokerSpec
-    from printer.brokers.base import Broker
     from printer.brokers.names import BrokerName
 
 _ENV_EXAMPLE = Path(".env.example")
@@ -72,10 +71,10 @@ def load_settings_or_exit(hint: str) -> Settings:
 
 
 class BrokerCheck(NamedTuple):
-    """How one read-only call went."""
+    """How one read-only account call went."""
 
-    summary: str | None
-    """What it showed of the account, when it worked."""
+    summary: tuple[Decimal, Decimal, Decimal] | None
+    """``(equity, buying_power, cash)``, when the call worked."""
     error: str | None
     keys_load: bool = True
     """False when no broker could be built from the keys, such as a private key that
@@ -123,25 +122,29 @@ def refused_keys_hint(broker: BrokerName, mode: TradingMode) -> str:
     )
 
 
+def missing_keys_note(settings: Settings) -> str | None:
+    """Which markets wait for which broker's keys. None once a broker that uses keys has
+    them."""
+    from printer.brokers import BROKERS
+
+    if any(spec.creds_ok(settings) and not spec.simulated(settings) for spec in BROKERS.values()):
+        return None
+    return " ".join(
+        f"No {spec.name.value.capitalize()} keys in .env: strategies on its markets "
+        f"({', '.join(sorted(spec.markets))}) need them."
+        for spec in BROKERS.values()
+        if not spec.creds_ok(settings)
+    )
+
+
 def account_summary(summary: tuple[Decimal, Decimal, Decimal]) -> str:
     """A broker's ``(equity, buying_power, cash)`` as one line."""
     equity, buying_power, cash = summary
     return f"Equity: ${equity:,.2f}, Buying Power: ${buying_power:,.2f}, Cash: ${cash:,.2f}"
 
 
-async def _probe(broker: Broker, *, simulated: bool) -> str:
-    """The one read ``check_broker`` makes, as the line it prints."""
-    from printer.brokers.kalshi.broker import KalshiBroker
-
-    if simulated and isinstance(broker, KalshiBroker):
-        await broker.get_exchange_status()
-        return "live order book, simulated fills, no account needed"
-    return account_summary(await broker.get_account_summary())
-
-
 async def check_broker(spec: BrokerSpec, settings: Settings, *, timeout: float) -> BrokerCheck:
-    """Make one read-only account call to *spec*'s broker with *settings*' keys, or on a
-    simulated venue, which has neither, see that the exchange answers.
+    """Make one read-only account call to *spec*'s broker with *settings*' keys.
 
     A failure says why: the keys don't load, no answer within *timeout* seconds, the
     broker's error (with the likely cause when it refused the keys themselves), or a
@@ -153,12 +156,12 @@ async def check_broker(spec: BrokerSpec, settings: Settings, *, timeout: float) 
         return BrokerCheck(None, str(exc), keys_load=False)
     try:
         async with asyncio.timeout(timeout):
-            return BrokerCheck(await _probe(broker, simulated=spec.simulated(settings)), None)
+            return BrokerCheck(await broker.get_account_summary(), None)
     except TimeoutError:  # ahead of error_types, which includes TimeoutError
         return BrokerCheck(None, f"no answer within {timeout:g}s")
     except broker.error_types as exc:
         error = broker.format_error(exc).rstrip()
-        if broker.refuses_credentials(exc) and not spec.simulated(settings):
+        if broker.refuses_credentials(exc):
             error += f"\n{refused_keys_hint(spec.name, settings.trading_mode)}"
             return BrokerCheck(None, error, refused=True)
         return BrokerCheck(None, error)
@@ -206,7 +209,8 @@ def _setup_broker(spec: BrokerSpec, settings: Settings) -> None:
     if spec.simulated(settings):
         console.print(
             "Kalshi paper trading is simulated on the live order book and needs no account. "
-            "KALSHI_PAPER_VENUE=demo trades the demo exchange with demo keys instead."
+            "To trade Kalshi's demo exchange with demo keys instead, set "
+            "KALSHI_PAPER_VENUE=demo in .env and run setup again."
         )
         return
     name = spec.name.value.capitalize()
@@ -298,7 +302,7 @@ def _check_keys(spec: BrokerSpec, settings: Settings, keys: str) -> BrokerCheck:
     """Check *settings*' keys for *spec*, say how it went, and return the check."""
     check = asyncio.run(check_broker(spec, settings, timeout=_KEY_CHECK_TIMEOUT_SECONDS))
     if check.summary is not None:
-        console.print(f"[green]✓[/green] {keys} work — {check.summary}")
+        console.print(f"[green]✓[/green] {keys} work — {account_summary(check.summary)}")
     elif not check.keys_load:
         console.print(f"[red]✗[/red] {keys} don't load: {check.error}", soft_wrap=True)
     else:
@@ -729,9 +733,14 @@ def _print_setup_summary(env: Mapping[str, str | None], settings: Settings) -> N
             )
         )
     else:
+        note = missing_keys_note(settings)
+        keys = (
+            f"{note} Run [bold]uv run printer setup[/bold] again to add them.\n\n" if note else ""
+        )
         console.print(
             Panel(
-                f"Run [bold]uv run printer start[/bold] to launch the dashboard.\n\n{harnesses}",
+                "Run [bold]uv run printer start[/bold] to launch the dashboard.\n\n"
+                f"{keys}{harnesses}",
                 title="Ready",
                 border_style="green",
             )

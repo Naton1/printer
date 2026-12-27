@@ -20,7 +20,6 @@ import structlog
 
 from printer.brokers.kalshi.client import (
     MAX_PAGE_LIMIT,
-    ExchangeStatus,
     HistoricalCutoff,
     KalshiAPIError,
     KalshiClient,
@@ -282,9 +281,6 @@ class KalshiBroker:
 
     async def close(self) -> None:
         await self._client.close()
-
-    async def get_exchange_status(self) -> ExchangeStatus:
-        return await self._client.get_exchange_status()
 
     async def get_account_summary(self) -> tuple[Decimal, Decimal, Decimal]:
         # Kalshi has no margin — settled balance is both buying power and cash.

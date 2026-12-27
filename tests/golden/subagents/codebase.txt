@@ -272,7 +272,7 @@ Supported brokers:
 - **Alpaca**: stocks, crypto, options
 - **Kalshi**: prediction markets
 
-In paper mode Kalshi runs on one of two venues, set by `KALSHI_PAPER_VENUE`. On `simulated`, orders never reach the exchange: Printer reads Kalshi's live public market data with no account and fills orders itself, keeping the simulated account in its own journal. An order that crosses the book fills against displayed size. A resting order fills when a later public trade prints through its price, or at its price once the size displayed ahead of it has traded, or when the book crosses it, checked at most every 30 seconds per market and again on a cancel. A new order or a read of the book checks only whether the book crosses. Positions settle from the public result. On `demo`, orders go to Kalshi's demo exchange with a demo account's keys.
+In paper mode Kalshi runs on one of two venues, set by `KALSHI_PAPER_VENUE`. On `simulated`, the default, orders never reach the exchange: Printer reads Kalshi's live public market data with no account and fills orders itself, keeping the simulated account in its own journal. An order that crosses the book fills against displayed size. A resting order fills when a later public trade prints through its price, or at its price once the size displayed ahead of it has traded, or when the book crosses it, checked at most every 30 seconds per market and again on a cancel. A new order or a read of the book checks only whether the book crosses. Positions settle from the public result. On `demo`, orders go to Kalshi's demo exchange with a demo account's keys.
 
 ### Agent Philosophy
 

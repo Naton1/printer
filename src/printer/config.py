@@ -510,9 +510,10 @@ class Settings(BaseSettings):
     # Kalshi credentials
     kalshi_api_key_id: SecretStr = SecretStr("")
     kalshi_private_key: SecretStr = SecretStr("")
-    # Where paper prediction orders go: "demo" is Kalshi's demo exchange, with a demo
-    # account's keys; "simulated" fills them here against the live order book, with none.
-    kalshi_paper_venue: Literal[KalshiVenue.DEMO, KalshiVenue.SIMULATED] = KalshiVenue.DEMO
+    # Where paper prediction orders go: "simulated" fills them here against the live order
+    # book, with no keys; "demo" is Kalshi's demo exchange, with a demo account's.
+    # Plain names, not KalshiVenue's members: a mistyped one's error lists them as typed.
+    kalshi_paper_venue: Literal["demo", "simulated"] = "simulated"
     # The simulated account's starting cash, an Alpaca paper account's by default.
     kalshi_paper_balance: Decimal = Field(default=Decimal(100_000), gt=0)
 
@@ -739,7 +740,7 @@ class Settings(BaseSettings):
     @property
     def kalshi_venue(self) -> KalshiVenue:
         """Where prediction orders go. Live trading ignores the paper setting."""
-        return self.kalshi_paper_venue if self.is_paper else KalshiVenue.LIVE
+        return KalshiVenue(self.kalshi_paper_venue) if self.is_paper else KalshiVenue.LIVE
 
     @property
     def has_fmp(self) -> bool:
