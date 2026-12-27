@@ -139,6 +139,15 @@ def _read_structured_output(
 _USAGE_LIMIT_MARKER = "hit your usage limit"
 # What codex reports when its access token expired and no refresh succeeds.
 _AUTH_FAILURE_MARKER = "access token could not be refreshed"
+# How codex words a turn the provider failed, once its own retries run out.
+_SERVER_ERROR_MARKERS = (
+    "unexpected status 5",
+    "currently experiencing high demand",  # an HTTP 500
+    "Selected model is at capacity",
+    "stream disconnected before completion",
+)
+# Codex words this one as a dropped stream too, but the reply itself was filtered.
+_FILTERED_REPLY_MARKER = "reason: content_filter"
 
 # ``item.started`` types that are pure output. Everything else counts toward
 # ``tool_uses`` — over-counting is safe, while an under-count could report a run
@@ -179,9 +188,18 @@ class _CodexStreamState:
     rate_limit_message: str | None = None
     # Set when codex reports it can't refresh its access token.
     auth_failed: bool = False
+    # Set when codex gave up on a turn the provider kept failing.
+    server_error_message: str | None = None
     # Set when the event stream went quiet past STALL_TIMEOUT — surfaced as
     # error_type='stall' so failures stay diagnosable, as the custom harness does.
     stalled: bool = False
+
+
+def _is_server_error(message: str) -> bool:
+    """Whether a failed turn's *message* says the provider failed, not the run."""
+    return _FILTERED_REPLY_MARKER not in message and any(
+        marker in message for marker in _SERVER_ERROR_MARKERS
+    )
 
 
 def _copy_codex_auth(dest: Path) -> float | None:
@@ -552,8 +570,8 @@ class CodexHarness:
                 num_turns=stream_state.num_turns,
             )
 
-            # Replace `error` (stderr tail) with the cap text so the auto-stop
-            # alert shows the real cause instead of unrelated startup warnings.
+            # Replace `error` (stderr tail) with the provider's reason so the alerts
+            # show the real cause instead of unrelated startup warnings.
             error_type = ""
             if stream_state.rate_limit_message:
                 error_type = AgentErrorType.RATE_LIMIT
@@ -564,6 +582,9 @@ class CodexHarness:
                 or _access_token_expired(config_dir_path)
             ):
                 error_type = AgentErrorType.AUTH
+            elif stream_state.server_error_message:
+                error_type = AgentErrorType.TRANSIENT
+                error = stream_state.server_error_message
             elif stream_state.stalled:
                 error_type = AgentErrorType.STALL
             elif exit_code == 0 and output_model is not None and structured_output is None:
@@ -946,6 +967,8 @@ class CodexHarness:
                 )
                 if _USAGE_LIMIT_MARKER in error_msg:
                     state.rate_limit_message = error_msg
+                elif _is_server_error(error_msg):
+                    state.server_error_message = error_msg
                 state.auth_failed |= _AUTH_FAILURE_MARKER in error_msg
                 self._log.error("turn_failed", error=error_msg)
                 await sink.emit(ErrorEvent(content=f"Turn failed: {error_msg}"))

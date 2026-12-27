@@ -1109,6 +1109,101 @@ class TestJsonStreaming:
 
         assert result.error_type == "auth"
 
+    @pytest.mark.parametrize(
+        "msg",
+        [
+            pytest.param(
+                "We\u2019re currently experiencing high demand, which may cause temporary errors.",
+                id="http-500",
+            ),
+            pytest.param(
+                "unexpected status 503 Service Unavailable: upstream connect error,"
+                " url: https://api.example.com/v1/responses",
+                id="http-503",
+            ),
+            pytest.param(
+                "Selected model is at capacity. Please try a different model.", id="overloaded"
+            ),
+            pytest.param(
+                "stream disconnected before completion: stream closed before response.completed",
+                id="stream-ended",
+            ),
+            pytest.param(
+                "stream disconnected before completion: An error occurred while processing your"
+                " request.",
+                id="response-failed",
+            ),
+        ],
+    )
+    async def test_server_error_marks_transient(self, msg: str) -> None:
+        """A turn codex gave up on after the provider failed is a provider error, and
+        the run's error is the reason rather than codex's stderr."""
+        events = [
+            {"type": "turn.started"},
+            {"type": "error", "message": f"Reconnecting... 5/5 ({msg})"},
+            {"type": "error", "message": msg},
+            {"type": "turn.failed", "error": {"message": msg}},
+        ]
+        process = make_json_streaming_process(events, returncode=1)
+        process.stderr = asyncio.StreamReader()
+        process.stderr.feed_data(b"WARNING: unrelated startup warning\n")
+        process.stderr.feed_eof()
+
+        with patch(_MOCK_TARGET, return_value=process):
+            result = await _run(CodexHarness(), "test", AsyncMock())
+
+        assert result.error_type == "transient" and result.is_transient
+        assert result.error == msg
+
+    @pytest.mark.parametrize(
+        "msg",
+        [
+            pytest.param(
+                "stream disconnected before completion: Incomplete response returned,"
+                " reason: content_filter",
+                id="filtered-reply",
+            ),
+            pytest.param(
+                "unexpected status 403 Forbidden: forbidden,"
+                " url: https://api.example.com/v1/responses",
+                id="http-403",
+            ),
+            pytest.param(
+                "Codex ran out of room in the model's context window. Start a new thread or"
+                " clear earlier history before retrying.",
+                id="context-window",
+            ),
+        ],
+    )
+    async def test_a_failure_not_the_providers_is_not_transient(self, msg: str) -> None:
+        events = [{"type": "turn.failed", "error": {"message": msg}}]
+        with patch(_MOCK_TARGET, return_value=make_json_streaming_process(events, returncode=1)):
+            result = await _run(CodexHarness(), "test", AsyncMock())
+
+        assert result.error_type == ""
+
+    async def test_a_server_error_codex_recovers_from_is_not_the_runs(self) -> None:
+        """Codex reports each retry as an error event; one it recovers from says
+        nothing about how the run ended."""
+        events = [
+            {
+                "type": "error",
+                "message": "Reconnecting... 2/5 (unexpected status 503 Service Unavailable)",
+            },
+            {"type": "turn.completed", "usage": {"input_tokens": 10, "output_tokens": 5}},
+        ]
+        with patch(_MOCK_TARGET, return_value=make_json_streaming_process(events, returncode=0)):
+            result = await CodexHarness().run(
+                "test",
+                SAMPLE_MCP,
+                SAMPLE_SESSION_ID,
+                output=AsyncMock(),
+                output_model=CycleReport,
+                spawn=UNCONFINED,
+            )
+
+        assert result.error_type == "missing_output"
+
     async def test_unrelated_turn_failed_not_rate_limit(self) -> None:
         """turn.failed without the usage-cap marker leaves error_type empty."""
         harness = CodexHarness()
