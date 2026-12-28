@@ -89,7 +89,7 @@ from printer.support.credentials import (
 from printer.support.sandbox import Spawn
 from printer.support.task_registry import BackgroundTaskRegistry
 from printer.support.types import AgentHarnessType, AgentRole, MarketType, TradingMode
-from printer.support.utils import generate_id
+from printer.support.utils import ZERO, generate_id
 from printer.tracking._converters import row_to_watcher
 from printer.tracking._helpers import _now, _now_iso
 from printer.tracking._positions import _UPSERT_POSITION_SQL
@@ -763,7 +763,8 @@ class AlpacaOrders:
     fills left in the account.
 
     A replacement names the order it replaced and carries that order's fills in its own
-    totals. A market order fills right after its answer. Once an order is placed or replaced,
+    totals. A group's exits have IDs of the broker's own and hold the shares they sell. A
+    market order fills right after its answer. Once an order is placed or replaced,
     ``on_accept`` runs: a response it returns goes out in place of the answer.
     """
 
@@ -789,6 +790,49 @@ class AlpacaOrders:
         self.orders[order["id"]] = order
         return order
 
+    def _add_exits(self, terms: dict[str, Any]) -> list[dict[str, Any]]:
+        """The exits of the order about to be added, which date from just before it."""
+        shared = {k: terms[k] for k in ("symbol", "qty", "time_in_force", "order_class")}
+        shared |= {"group_id": f"group-{len(self.orders)}", "side": "sell", "status": "held"}
+        shared |= {"filled_qty": "0", "filled_avg_price": None}
+        kinds = [("stop_loss", {"type": "stop"})]
+        if "take_profit" in terms and terms["order_class"] != "oco":
+            kinds.append(("take_profit", {"type": "limit"}))
+        return [
+            self._add(
+                shared
+                | terms[role]
+                | kind
+                | {"group_role": role, "client_order_id": f"broker-{len(self.orders)}-{role}"}
+            )
+            for role, kind in kinds
+        ]
+
+    def group(self, order_id: str) -> dict[str, dict[str, Any]]:
+        """The orders of *order_id*'s group by role, the latest of each."""
+        group_id = self.orders[order_id]["group_id"]
+        return {o["group_role"]: o for o in self.orders.values() if o.get("group_id") == group_id}
+
+    def _end_group(self, order: dict[str, Any]) -> None:
+        if "group_id" in order:
+            for other in self.group(order["id"]).values():
+                if other["status"] not in TERMINAL_ORDER_STATUSES:
+                    other["status"] = "canceled"
+
+    def _free(self, symbol: str) -> Decimal:
+        """What is held of *symbol* and no working sell holds, one group's exits once."""
+        working: dict[str, Decimal] = {}
+        for o in self.orders.values():
+            entry = self.group(o["id"]).get("entry") if "group_id" in o else None
+            waits = entry is not None and entry["status"] != "filled"
+            if (o["symbol"], o["side"]) != (symbol, "sell") or waits:
+                continue
+            if o["status"] not in TERMINAL_ORDER_STATUSES:
+                key = o.get("group_id", o["id"])
+                left = Decimal(o["qty"]) - Decimal(o["filled_qty"])
+                working[key] = max(left, working.get(key, ZERO))
+        return self.held[symbol] - sum(working.values())
+
     def fill(self, order_id: str, qty: str, price: str) -> None:
         order, new, at = self.orders[order_id], Decimal(qty), Decimal(price)
         before = Decimal(order["filled_qty"])
@@ -796,6 +840,8 @@ class AlpacaOrders:
         cost = before * Decimal(order["filled_avg_price"] or 0) + new * at
         order["filled_qty"], order["filled_avg_price"] = str(total), str(cost / total)
         order["status"] = "filled" if total == Decimal(order["qty"]) else "partially_filled"
+        if order["status"] == "filled" and order.get("group_role", "entry") != "entry":
+            self._end_group(order)
         symbol, buy = order["symbol"], order["side"] == "buy"
         self.held[symbol] += new if buy else -new
         if "/" not in symbol:
@@ -814,7 +860,10 @@ class AlpacaOrders:
         body = json.loads(request.content or "{}")
         match request.method, request.url.path.removeprefix("/v2/").split("/"):
             case "GET", ["orders"]:
-                return httpx.Response(200, json=[*reversed(self.orders.values())])
+                newest_first = sorted(
+                    self.orders.values(), key=lambda o: str(o["submitted_at"]), reverse=True
+                )
+                return httpx.Response(200, json=newest_first)
             case "GET", ["orders", order_id]:
                 return httpx.Response(200, json=self.orders[order_id])
             case "GET", ["positions"]:
@@ -829,9 +878,15 @@ class AlpacaOrders:
                 fees = request.url.params["activity_types"] == "CFEE"
                 return httpx.Response(200, json=self.fee_records if fees else [])
             case "POST", ["orders"]:
+                if body["side"] == "sell" and Decimal(body["qty"]) > self._free(body["symbol"]):
+                    return httpx.Response(403, json={"message": "insufficient qty available"})
                 unfilled = {"filled_qty": "0", "filled_avg_price": None, "status": "new"}
+                exits = self._add_exits(body) if "stop_loss" in body else []
+                if exits:
+                    role = "take_profit" if body["order_class"] == "oco" else "entry"
+                    unfilled |= {"group_id": exits[0]["group_id"], "group_role": role}
                 order = self._add(body | unfilled)
-                answer = httpx.Response(200, json=order)
+                answer = httpx.Response(200, json={"legs": exits} | order)
                 if body["type"] == "market":
                     self.fill(order["id"], body["qty"], "3.00")
                 return await self.on_accept() or answer
@@ -850,6 +905,7 @@ class AlpacaOrders:
                 if order["status"] in TERMINAL_ORDER_STATUSES:
                     return httpx.Response(422, json={"message": "order is not cancelable"})
                 order["status"] = "canceled"
+                self._end_group(order)
                 return httpx.Response(204)
             case _:
                 raise AssertionError(f"Unexpected request: {request.method} {request.url}")
@@ -1119,7 +1175,7 @@ async def make_populated_registry(
 
 def mock_mcp_host(
     *,
-    alpaca: AsyncMock | None = None,
+    alpaca: AsyncMock | AlpacaBroker | None = None,
     kalshi: AsyncMock | None = None,
 ) -> AsyncMock:
     """Build a duck-typed ``McpHost`` mock that yields the given broker mocks.

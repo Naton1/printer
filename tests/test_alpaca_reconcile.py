@@ -14,7 +14,7 @@ from collections import defaultdict
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
-from typing import Any, NamedTuple, cast
+from typing import Any, NamedTuple
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
@@ -32,6 +32,7 @@ from printer.brokers.alpaca.reconcile import (
 )
 from printer.brokers.names import BrokerName
 from printer.config import PortfolioRiskLimits, RiskLimits
+from printer.core.external_close import record_external_close
 from printer.core.ledger_check import verify_session_ledger
 from printer.core.manager import LiquidationResult, StrategyManager
 from printer.core.reconciliation import run_reconciliation
@@ -58,12 +59,14 @@ from printer.mcp.tools.market.trading import (
     place_stock_order,
     replace_stock_order,
 )
+from printer.mcp.tools.orders import cancel_order, get_orders
 from printer.support.alerts import AlertEvent
 from printer.support.types import MarketType
 from printer.support.utils import ZERO
 from printer.tracking.models import OrderLog, Session, SessionStatus, StopReason
 from printer.tracking.store import TrackingStore
 from printer.trading.models import (
+    TERMINAL_ORDER_STATUSES,
     Bar,
     Order,
     OrderClass,
@@ -491,15 +494,15 @@ class _Desk:
         self.symbol = self.tools.symbols[0]
         self.venue, self.settings = AlpacaOrders(), make_settings(**settings)
         self.broker = self.venue.broker
+        self.alerts = MagicMock()
         self.contexts: dict[str, Any] = {}
 
     def session_id(self, symbol: str | None = None) -> str:
         session_id: str = self.contexts[symbol or self.symbol].lifespan_context.session_id
         return session_id
 
-    async def order(self, side: str, *, filled: str = "2", symbol: str | None = None) -> str:
-        """A new session's limit order for 5 at 4.00, *filled* of it filled and booked. A
-        session that sells holds 9 bought at 3.00."""
+    async def open(self, *, holds: int, symbol: str | None = None) -> None:
+        """A session trading *symbol*, *holds* of it bought at 3.00."""
         symbol = symbol or self.symbol
         session_id = uuid.uuid4().hex[:16]
         await self.store.create_session(session_id, "test-strategy", "noop", "m", self.market)
@@ -522,16 +525,23 @@ class _Desk:
         )
         self.contexts[symbol] = ctx = make_ctx(
             self.tools.state(
-                **base | {"virtual_book": self.store.virtual_book},
+                **base | {"virtual_book": self.store.virtual_book, "alert_manager": self.alerts},
                 broker=self.broker,
                 market_data=quotes,
                 market=self.market,
                 default_time_in_force=TimeInForce.GTC,
             )
         )
-        if side == "sell":
-            await self.tools.place(symbol=symbol, side="buy", qty=9, order_type="market", ctx=ctx)
+        if holds:
+            await self.tools.place(
+                symbol=symbol, side="buy", qty=holds, order_type="market", ctx=ctx
+            )
             await self.passes()
+
+    async def order(self, side: str, *, filled: str = "2", symbol: str | None = None) -> str:
+        """A new session's limit order for 5 at 4.00, *filled* of it filled and booked. A
+        session that sells holds 9."""
+        await self.open(holds=9 if side == "sell" else 0, symbol=symbol)
         placed = await self.place(side, 5, 4.00, symbol=symbol)
         if Decimal(filled):
             self.venue.fill(placed.id, filled, "4.00")
@@ -539,7 +549,7 @@ class _Desk:
         return placed.id
 
     async def place(
-        self, side: str, qty: int, price: float = 4.10, *, symbol: str | None = None
+        self, side: str, qty: int, price: float = 4.10, *, symbol: str | None = None, **terms: Any
     ) -> Order:
         symbol = symbol or self.symbol
         return await self.tools.place(
@@ -549,6 +559,7 @@ class _Desk:
             order_type="limit",
             limit_price=price,
             ctx=self.contexts[symbol],
+            **terms,
         )
 
     async def reprice(
@@ -557,29 +568,36 @@ class _Desk:
         """Re-price an order to 4.10 and return its replacement's ID. *lost* is how the
         replacement goes unrecorded, if it does."""
         ctx = self.contexts[symbol or self.symbol]
-        replace = functools.partial(self.tools.replace, order_id=order_id, limit_price=4.10)
-        match lost:
+        await self.lose(lost, self.tools.replace(order_id=order_id, limit_price=4.10, ctx=ctx))
+        return next(reversed(self.venue.orders))
+
+    async def lose(self, how: str | None, call: Awaitable[Order]) -> None:
+        """Make an order *call* that the broker accepts and *how* keeps out of the book."""
+        locked = sqlite3.OperationalError("database is locked")
+        match how:
             case None:
-                await replace(ctx=ctx)
+                await call
             case "row":
-                locked = sqlite3.OperationalError("database is locked")
                 with patch.object(self.store, "record_session_order", side_effect=locked):
-                    await replace(ctx=ctx)
+                    await call
+            case "exits' rows":
+                book = self.store.virtual_book
+                with patch.object(book, "record_leg_orders", side_effect=locked):
+                    await call
             case "process":
                 self.venue.on_accept.side_effect = asyncio.CancelledError
                 with pytest.raises(asyncio.CancelledError):
-                    await replace(ctx=ctx)
+                    await call
                 del self.store.virtual_book  # the restarted process opens its own
             case _:
                 self.venue.on_accept.side_effect = {
                     "504": [httpx.Response(504, text="gateway timeout")],
                     "timeout": httpx.ReadTimeout("timed out"),
                     "dropped": httpx.RemoteProtocolError("server disconnected"),
-                }[lost]
+                }[how]
                 with pytest.raises(ToolError, match="Order outcome unknown"):
-                    await replace(ctx=ctx)
+                    await call
         self.venue.on_accept.side_effect = None
-        return next(reversed(self.venue.orders))
 
     async def passes(self, count: int = 1, *, full: bool = True) -> None:
         """*count* reconcile passes over every session."""
@@ -592,6 +610,18 @@ class _Desk:
                 session_ids={self.session_id(symbol) for symbol in self.contexts},
                 full=full,
             )
+
+    async def liquidate(self) -> LiquidationResult | None:
+        """Stop the session and liquidate it, as the operator does."""
+        sid = self.session_id()
+        await self.store.complete_session(sid, SessionStatus.STOPPED, reason=StopReason.GRACEFUL)
+        manager = StrategyManager(
+            self.settings, self.store, credentials={}, clear_refs_fd=None, refused_keys={}
+        )
+        host = mock_mcp_host(alpaca=self.broker)
+        manager.configure_mcp(RunContextRegistry(), "http://test-mcp", host=host)
+        with patch("printer.core.manager._SETTLE_SECONDS", 0.1):
+            return await manager.liquidate_session(sid)
 
     async def counted(self, side: str) -> Decimal:
         """The quantity of the *side* orders the risk checks count: what is booked of them
@@ -615,6 +645,22 @@ class _Desk:
             booked[fill.order_id] += fill.fill_qty
         return dict(booked)
 
+    async def shown(self, symbol: str) -> list[dict[str, Any]]:
+        """What ``get_orders`` shows of *symbol*'s session, each order by its kind and not by
+        what tells the session apart."""
+        names: dict[str | None, str | None] = {None: None}
+        orders = (await get_orders(ctx=self.contexts[symbol])).orders
+        for o in orders:
+            names[o.order_id] = f"{o.side} {o.order_type} {o.limit_price or o.stop_price}"
+        own = {"order_id", "client_order_id", "symbol", "created_at", "updated_at"}
+        rows = [
+            {"order": names[o.order_id]}
+            | o.model_dump(exclude=own)
+            | {"parent_order_id": names[o.parent_order_id]}
+            for o in orders
+        ]
+        return sorted(rows, key=lambda row: str(row["order"]))
+
     async def rows(self, symbol: str | None = None) -> list[tuple[str, str | None]]:
         """Each order's status and the order it replaced, oldest first."""
         rows = await self.store.get_session_orders(self.session_id(symbol))
@@ -624,20 +670,280 @@ class _Desk:
         """The session's position and each order's totals, to the sixth decimal."""
         session_id = self.session_id(symbol)
         row = await self.store.get_session_position(session_id, symbol)
-        assert row is not None
         fees = await self.store.get_order_fees_for_replay(session_id)
         return (
-            [round(row[k], 6) for k in ("qty", "avg_entry_price", "realized_pnl")],
-            [
-                (o.status, o.filled_qty, round(o.filled_avg_price or ZERO, 6), o.total_fees)
+            row and [round(row[k], 6) for k in ("qty", "avg_entry_price", "realized_pnl")],
+            sorted(
+                (
+                    str(o.order_type),
+                    o.order_class,
+                    o.status,
+                    o.filled_qty,
+                    round(o.filled_avg_price or ZERO, 6),
+                    o.total_fees,
+                )
                 for o in await self.store.get_session_orders(session_id)
-            ],
+            ),
             sorted(f.fees for f in fees),
         )
 
 
 _EVERY_MARKET = pytest.mark.parametrize("market", list(_TOOLS))
 _BOTH_SIDES = pytest.mark.parametrize("side", ["buy", "sell"])
+
+
+_GROUPS: dict[str, dict[str, Any]] = {
+    "bracket": {"side": "buy", "price": 4.00, "take_profit_limit_price": 5.00},
+    "oto": {"side": "buy", "price": 4.00},
+    "oco": {"side": "sell", "price": 5.00},
+}
+
+
+class TestAdoptedWithItsExits:
+    """The broker took a bracket, OTO or OCO that Printer didn't record, or not its exits.
+    The next full pass adopts the exits with their entry, as the tool records them."""
+
+    @staticmethod
+    async def _group(
+        desk: _Desk, order_class: str, lost: str | None, symbol: str | None = None
+    ) -> dict[str, dict[str, Any]]:
+        """A new session's group of 5 with a stop at 2.00: the broker's orders by role."""
+        await desk.open(holds=5 if order_class == "oco" else 0, symbol=symbol)
+        terms = _GROUPS[order_class] | {"order_class": order_class, "stop_loss_stop_price": 2.00}
+        await desk.lose(lost, desk.place(qty=5, symbol=symbol, **terms))
+        return desk.venue.group(next(reversed(desk.venue.orders)))
+
+    @pytest.mark.parametrize("order_class", list(_GROUPS))
+    @pytest.mark.parametrize(
+        ("lost", "fills"),
+        [
+            *((lost, {"entry": "5"}) for lost in ("504", "process", "row", "exits' rows")),
+            ("timeout", {}),
+            ("timeout", {"entry": "2"}),
+            ("timeout", {"entry": "5", "take_profit": "2"}),
+            ("timeout", {"entry": "5", "stop_loss": "2"}),
+            ("timeout", {"entry": "5", "stop_loss": "5"}),
+        ],
+        ids=lambda value: value if isinstance(value, str) else "-".join(value) or "unfilled",
+    )
+    async def test_it_ends_as_one_whose_answer_arrived(
+        self, tracking_store: TrackingStore, order_class: str, lost: str, fills: dict[str, str]
+    ) -> None:
+        """Two sessions place the group and one's goes unrecorded; each then has *fills*
+        when the pass reads it, and its stop fills what is left after."""
+        desk = _Desk(tracking_store, MarketType.STOCKS)
+        groups = [
+            await self._group(desk, order_class, how, symbol)
+            for symbol, how in zip(desk.tools.symbols, (None, lost), strict=True)
+        ]
+        for group in groups:
+            for role, qty in fills.items():
+                if role in group:
+                    desk.venue.fill(group[role]["id"], qty, "4.00")
+        await desk.passes(2)
+
+        async def end(symbol: str) -> object:
+            await desk.booked(symbol)
+            return await desk.shown(symbol), await desk.totals(symbol)
+
+        recorded, unrecorded = [await end(symbol) for symbol in desk.tools.symbols]
+        assert unrecorded == recorded
+        assert len(await desk.shown(desk.tools.symbols[1])) == len(groups[1]) + (
+            order_class == "oco"  # the buy it exits
+        )
+
+        for group in groups:
+            for role in ("entry", "stop_loss"):
+                order = group.get(role)
+                if order and order["status"] not in TERMINAL_ORDER_STATUSES:
+                    left = Decimal(order["qty"]) - Decimal(order["filled_qty"])
+                    desk.venue.fill(order["id"], str(left), "2.00")
+        await desk.passes(2)
+        recorded, unrecorded = [await end(symbol) for symbol in desk.tools.symbols]
+        assert unrecorded == recorded
+
+    @pytest.mark.parametrize("order_class", list(_GROUPS))
+    @pytest.mark.parametrize("way", ["close", "liquidate"])
+    async def test_its_position_can_be_closed(
+        self, tracking_store: TrackingStore, order_class: str, way: str
+    ) -> None:
+        """The broker holds the shares for the exits, so they are cancelled first."""
+        desk = _Desk(tracking_store, MarketType.STOCKS)
+        group = await self._group(desk, order_class, "504")
+        if order_class != "oco":
+            desk.venue.fill(group["entry"]["id"], "5", "4.00")
+        await desk.passes()
+
+        if way == "close":
+            await desk.tools.close(symbol=desk.symbol, ctx=desk.contexts[desk.symbol])
+        else:
+            result = await desk.liquidate()
+            assert result == LiquidationResult(closed=1, cancel_failed=[], close_failed={})
+        await desk.passes(2)
+
+        await desk.booked()
+        assert desk.venue.held[desk.symbol] == ZERO
+        assert all(o["status"] in TERMINAL_ORDER_STATUSES for o in desk.venue.orders.values())
+
+    async def test_an_exit_can_be_repriced_and_cancelled(
+        self, tracking_store: TrackingStore
+    ) -> None:
+        desk = _Desk(tracking_store, MarketType.STOCKS)
+        group = await self._group(desk, "bracket", "504")
+        desk.venue.fill(group["entry"]["id"], "5", "4.00")
+        await desk.passes()
+        ctx = desk.contexts[desk.symbol]
+
+        moved = await desk.tools.replace(
+            order_id=group["stop_loss"]["id"], stop_price=2.50, ctx=ctx
+        )
+        row = await tracking_store.get_session_order(moved.id)
+        assert row is not None and row.parent_order_id == group["entry"]["id"]
+
+        cancelled = await cancel_order(order_id=moved.id, ctx=ctx)
+        assert cancelled.status == "canceled"
+        assert {leg.order_id: leg.status for leg in cancelled.linked_orders} == {
+            group["entry"]["id"]: "filled",
+            group["take_profit"]["id"]: "canceled",
+        }
+
+    @pytest.mark.parametrize(
+        ("role", "group_lost", "replace_lost"),
+        [("entry", None, "504"), ("take_profit", None, "504"), ("entry", "exits' rows", None)],
+    )
+    async def test_one_of_its_orders_replaced_before_the_pass(
+        self,
+        tracking_store: TrackingStore,
+        role: str,
+        group_lost: str | None,
+        replace_lost: str | None,
+    ) -> None:
+        """Two sessions re-price one order of a bracket; one's bracket or its replacement
+        goes unrecorded."""
+        desk = _Desk(tracking_store, MarketType.STOCKS)
+        recorded_symbol, symbol = desk.tools.symbols
+        group = await self._group(desk, "bracket", None, recorded_symbol)
+        await desk.reprice(group[role]["id"], symbol=recorded_symbol)
+        group = await self._group(desk, "bracket", group_lost, symbol)
+        await desk.reprice(group[role]["id"], replace_lost, symbol=symbol)
+        await desk.passes(2)
+
+        recorded, unrecorded = [await desk.shown(symbol) for symbol in desk.tools.symbols]
+        assert unrecorded == recorded
+
+    @pytest.mark.parametrize("lost", [None, "504"], ids=["recorded", "lost"])
+    async def test_an_exit_repriced_on_the_brokers_site(
+        self, tracking_store: TrackingStore, lost: str | None
+    ) -> None:
+        """Its replacement's client order ID is the broker's too, and its totals carry the 2 of
+        5 the exit had filled."""
+        desk = _Desk(tracking_store, MarketType.STOCKS)
+        group = await self._group(desk, "bracket", lost)
+        stop = group["stop_loss"]["id"]
+        desk.venue.fill(group["entry"]["id"], "5", "4.00")
+        desk.venue.fill(stop, "2", "2.00")
+        moved = await desk.broker.replace_order(
+            stop, stop_price=Decimal("2.50"), client_order_id="made-on-the-site"
+        )
+        desk.venue.fill(moved.id, "3", "2.50")
+        await desk.passes(2)
+
+        assert await desk.booked() == {
+            group["entry"]["id"]: Decimal("5"),
+            stop: Decimal("2"),
+            moved.id: Decimal("3"),
+        }
+        row = await tracking_store.get_session_order(moved.id)
+        assert row is not None
+        assert (row.replaces_order_id, row.parent_order_id) == (stop, group["entry"]["id"])
+
+    async def test_a_pass_that_adopts_it_before_its_answer(
+        self, tracking_store: TrackingStore
+    ) -> None:
+        desk = _Desk(tracking_store, MarketType.STOCKS)
+        desk.venue.on_accept.side_effect = desk.passes
+        group = await self._group(desk, "bracket", None)
+
+        assert {o.order_id for o in await tracking_store.get_session_orders(desk.session_id())} == {
+            order["id"] for order in group.values()
+        }
+        desk.alerts.send_nowait.assert_not_called()
+
+    async def test_an_exit_whose_fill_was_recorded_by_hand_is_not_booked_again(
+        self, tracking_store: TrackingStore
+    ) -> None:
+        """A build that adopted the entry alone missed the stop's fill, and the operator
+        recorded the close. The first pass to know the group reads that stop, filled."""
+        desk = _Desk(tracking_store, MarketType.STOCKS)
+        group = await self._group(desk, "bracket", "504")
+        desk.venue.fill(group["entry"]["id"], "5", "4.00")
+        with patch("printer.brokers.alpaca.reconcile._group_parents", return_value={}):
+            await desk.passes()
+            desk.venue.fill(group["stop_loss"]["id"], "5", "2.00")
+            await desk.passes()
+        sid = desk.session_id()
+        await record_external_close(tracking_store, sid, desk.symbol, Decimal("2.00"))
+
+        await desk.passes(2)
+
+        assert await desk.booked() == {group["entry"]["id"]: Decimal("5")}
+        assert await tracking_store.get_session_order(group["stop_loss"]["id"]) is None
+
+
+class TestAdoptedBeforeItsAnswer:
+    """A full pass that reads the broker between an order's acceptance and its answer
+    adopts it, and the tool then finds the row there."""
+
+    @pytest.mark.parametrize("saved", [True, False], ids=["adopted", "not-saved"])
+    @pytest.mark.parametrize("call", ["place", "replace"])
+    async def test_only_an_order_with_no_row_pages_the_operator(
+        self,
+        tracking_store: TrackingStore,
+        monkeypatch: pytest.MonkeyPatch,
+        call: str,
+        saved: bool,
+    ) -> None:
+        desk = _Desk(tracking_store, MarketType.STOCKS)
+        first = await desk.order("buy")
+        if saved:
+            desk.venue.on_accept.side_effect = desk.passes
+        else:
+            locked = AsyncMock(side_effect=sqlite3.OperationalError("database is locked"))
+            monkeypatch.setattr(tracking_store, "record_session_order", locked)
+
+        if call == "place":
+            answer = await desk.place("buy", 1)
+        else:
+            answer = await desk.tools.replace(
+                order_id=first, limit_price=4.10, ctx=desk.contexts[desk.symbol]
+            )
+
+        assert answer.client_order_id == desk.venue.orders[answer.id]["client_order_id"]
+        assert (await tracking_store.get_session_order(answer.id) is not None) == saved
+        pages = [c.kwargs["cooldown_scope"] for c in desk.alerts.send_nowait.call_args_list]
+        assert pages == ([] if saved else [answer.id])
+
+    async def test_the_answers_older_status_is_not_written_over_the_passs(
+        self, tracking_store: TrackingStore
+    ) -> None:
+        """The answer has 2 of 5 filled. The pass that ran before it arrived read all 5."""
+        desk = _Desk(tracking_store, MarketType.STOCKS)
+        await desk.order("buy")
+        order_id = f"order-{len(desk.venue.orders) + 1}"
+
+        async def fill_the_rest_and_pass() -> httpx.Response:
+            desk.venue.fill(order_id, "2", "4.10")
+            answer = httpx.Response(200, json=desk.venue.orders[order_id])
+            desk.venue.fill(order_id, "3", "4.10")
+            await desk.passes()
+            return answer
+
+        desk.venue.on_accept.side_effect = fill_the_rest_and_pass
+        answer = await desk.place("buy", 5)
+
+        assert (answer.status, answer.filled_qty) == ("partially_filled", Decimal("2"))
+        assert (await desk.booked())[order_id] == Decimal("5")
+        assert (await desk.rows())[-1] == ("filled", None)
 
 
 class TestReplacedBeforeItsFillsAreBooked:
@@ -910,18 +1216,7 @@ class TestReplacementNeverRecorded:
         desk = _Desk(tracking_store, market)
         replacement = await desk.reprice(await desk.order(side), "504")
         desk.venue.fill(replacement, "1", "4.10")
-        sid = desk.session_id()
-        await tracking_store.complete_session(
-            sid, SessionStatus.STOPPED, reason=StopReason.GRACEFUL
-        )
-        manager = StrategyManager(
-            desk.settings, tracking_store, credentials={}, clear_refs_fd=None, refused_keys={}
-        )
-        host = mock_mcp_host(alpaca=cast(AsyncMock, desk.broker))
-        manager.configure_mcp(RunContextRegistry(), "http://test-mcp", host=host)
-
-        with patch("printer.core.manager._SETTLE_SECONDS", 0.1):
-            result = await manager.liquidate_session(sid)
+        result = await desk.liquidate()
         await desk.passes(2)
 
         assert result == LiquidationResult(closed=1, cancel_failed=[], close_failed={})

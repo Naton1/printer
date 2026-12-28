@@ -372,6 +372,7 @@ class BrokerOrderInfo(NamedTuple):
     extended_hours: bool | None = None
     order_class: str = "simple"
     created_time: datetime | None = None
+    parent_order_id: str | None = None
     spread_group_id: str | None = None
     risk_price: Decimal | None = None
     replaces: str | None = None  # ID of the order it replaced
@@ -1690,10 +1691,13 @@ class VirtualBook:
         """Recover orders on the broker that are missing from the session order map.
 
         Scans broker orders whose client_order_id matches this session's
-        prefix (ptr-{session_id[:8]}-).
+        prefix (ptr-{session_id[:8]}-), and the exits attached to them, whose
+        client_order_id the broker made.
         If an order is not tracked, it is recorded and any fills are processed. One
         that replaced an order of the session is recorded as its replacement, so
-        that order's fills, which its totals carry, aren't booked again.
+        that order's fills, which its totals carry, aren't booked again. An exit with
+        fills is left out when the position was corrected since it was placed (a close
+        recorded by hand, an adjustment): the correction may already count them.
 
         Args:
             broker_orders: Broker-agnostic order infos (use ``BrokerOrderInfo``).
@@ -1703,19 +1707,38 @@ class VirtualBook:
         session_prefix = session_order_prefix(session_id)
         recovered = 0
 
-        # Sort chronologically so a sell never applies before its buy (newest-first APIs).
+        by_id = {o.order_id: o for o in broker_orders}
+
+        def placed(o: BrokerOrderInfo) -> BrokerOrderInfo:
+            """The order Printer placed: *o*, or the parent *o* is an exit of."""
+            return by_id[o.parent_order_id] if o.parent_order_id else o
+
+        def created(o: BrokerOrderInfo) -> datetime:
+            return o.created_time or datetime.min.replace(tzinfo=UTC)
+
+        # Sort chronologically so a sell never applies before its buy (newest-first APIs),
+        # an exit after its entry, which the broker can date a moment later.
         sorted_orders = sorted(
             broker_orders,
-            key=lambda o: o.created_time or datetime.min.replace(tzinfo=UTC),
+            key=lambda o: (max(created(o), created(placed(o))), o.parent_order_id is not None),
         )
 
         for order in sorted_orders:
             if order.client_order_id is None:
                 continue
-            if not order.client_order_id.startswith(session_prefix):
+            if not (placed(order).client_order_id or "").startswith(session_prefix):
                 continue
 
             if await self.is_session_order(session_id, order.order_id):
+                continue
+
+            if (
+                order.parent_order_id
+                and order.filled_qty > ZERO
+                and await self._store.adjusted_or_settled_since(
+                    session_id, order.symbol, created(order)
+                )
+            ):
                 continue
 
             self._log.warning(
@@ -1758,6 +1781,7 @@ class VirtualBook:
                     time_in_force=order.time_in_force,
                     expires_at=order.expires_at,
                     extended_hours=order.extended_hours,
+                    parent_order_id=order.parent_order_id,
                     order_class=order.order_class,
                     spread_group_id=order.spread_group_id,
                     risk_price=order.risk_price,

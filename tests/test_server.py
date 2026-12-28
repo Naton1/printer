@@ -5158,8 +5158,7 @@ class TestUnrecordedOrderAlerts:
         assert record.await_count == 2
         assert self._one_alert(state, "ord-1").endswith(
             "An order reserves nothing until a full reconcile that covers its session adopts "
-            "it, and then only what its limit or stop price commits. Exit legs are never "
-            "adopted: a fill on one shows as drift."
+            "it with its exit legs, and then only what its limit or stop price commits."
         )
 
     async def test_unrecorded_bracket_legs_alert(

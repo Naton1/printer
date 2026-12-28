@@ -256,7 +256,9 @@ class OrdersMixin(OrderVersionsMixin):
         filled_avg_price: Decimal | None = None,
         total_fees: Decimal = ZERO,
     ) -> None:
-        """Record an order in the orders table, opening at the given fill state."""
+        """Record an order in the orders table, opening at the given fill state. One
+        already there is left as it is: a reconcile pass can adopt an order from the
+        broker's list before the tool that placed it has its answer."""
         now = _now_iso()
         await self._write(
             "INSERT INTO orders (order_id, client_order_id, session_id, "
@@ -267,7 +269,7 @@ class OrdersMixin(OrderVersionsMixin):
             "cycle_id, parent_order_id, order_class, spread_group_id, thesis, invalidation, "
             "yes_probability, replaces_order_id, risk_price) "
             "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, "
-            "?, ?, ?, ?, ?)",
+            "?, ?, ?, ?, ?) ON CONFLICT (order_id) DO NOTHING",
             (
                 order_id,
                 client_order_id,

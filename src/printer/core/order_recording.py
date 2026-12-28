@@ -34,8 +34,7 @@ def alert_unrecorded(
         "Order accepted but not recorded",
         f"Strategy: {strategy}\nThe broker accepted {what} {order_id}, but saving failed: "
         f"{error}\nAn order reserves nothing until a full reconcile that covers its session "
-        "adopts it, and then only what its limit or stop price commits. Exit legs are never "
-        "adopted: a fill on one shows as drift.",
+        "adopts it with its exit legs, and then only what its limit or stop price commits.",
         severity="critical",
         session_id=session_id,
         strategy=strategy,
@@ -159,8 +158,15 @@ async def record_vbook_order_and_fill(
     if not has_fill:
         return
     try:
+        # A pass that adopted the order first has the newer status.
         await vbook.record_fill_and_status(
-            order_id, filled_qty, filled_avg_price, status, fee=fee, broker=broker
+            order_id,
+            filled_qty,
+            filled_avg_price,
+            status,
+            fee=fee,
+            broker=broker,
+            expected_status="submitted",
         )
     except Exception as e:
         # Not lost: the order stays working, so the next reconcile pass settles it.

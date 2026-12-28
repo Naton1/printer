@@ -195,6 +195,8 @@ def parse_order(data: dict[str, Any]) -> Order:
         legs=legs,
         replaced_by=data.get("replaced_by"),
         replaces=data.get("replaces"),
+        group_id=data.get("group_id"),
+        group_role=data.get("group_role"),
         position_intent=position_intent,
         ratio_qty=ratio_qty,
     )

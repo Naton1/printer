@@ -1857,6 +1857,7 @@ def _make_broker_order(
     filled_avg_price: Decimal | None = None,
     status: str = "filled",
     created_time: datetime | None = None,
+    parent_order_id: str | None = None,
     replaces: str | None = None,
 ) -> BrokerOrderInfo:
     return BrokerOrderInfo(
@@ -1869,6 +1870,7 @@ def _make_broker_order(
         filled_avg_price=filled_avg_price,
         status=status,
         created_time=created_time,
+        parent_order_id=parent_order_id,
         replaces=replaces,
     )
 
@@ -2041,6 +2043,60 @@ class TestReconcileOrphanedOrders:
         assert await vbook.reconcile_orphaned_orders("sess-1xx", "strat1", [sell, buy]) == 1
         qty, realized = await closed_position_row(tracking_store, "sess-1xx", "AAPL")
         assert (qty, realized) == (Decimal("0"), Decimal("50"))
+
+    @pytest.mark.parametrize("entry_client_id", ["ptr-sess-2xx-abc", "manual-order-123"])
+    async def test_ignores_exits_of_an_entry_that_is_not_the_sessions(
+        self, vbook: VirtualBook, tracking_store: TrackingStore, entry_client_id: str
+    ) -> None:
+        orders = [
+            _make_broker_order("ord-1", "AAPL", entry_client_id),
+            _make_broker_order(
+                "ord-2", "AAPL", "broker-made", side=OrderSide.SELL, parent_order_id="ord-1"
+            ),
+        ]
+        assert await vbook.reconcile_orphaned_orders("sess-1xx", "strat1", orders) == 0
+        assert await tracking_store.get_session_order("ord-2") is None
+
+    async def test_leaves_out_only_an_exit_whose_fill_a_correction_may_count(
+        self, vbook: VirtualBook, tracking_store: TrackingStore
+    ) -> None:
+        """A close of the first entry was recorded by hand. Its filled stop is left out; its
+        unfilled exit, an entry from before the close and a group from after it are not."""
+        now = datetime.now(UTC)
+
+        def order(
+            order_id: str, minutes: int, parent: str | None = None, filled: str = "10"
+        ) -> BrokerOrderInfo:
+            return _make_broker_order(
+                order_id,
+                "AAPL",
+                "broker-made" if parent else f"ptr-sess-1xx-{order_id}",
+                side=OrderSide.SELL if parent else OrderSide.BUY,
+                filled_qty=Decimal(filled),
+                filled_avg_price=Decimal("100"),
+                status="filled" if Decimal(filled) else "new",
+                created_time=now + timedelta(minutes=minutes),
+                parent_order_id=parent,
+            )
+
+        entry = order("entry-1", -60)
+        await vbook.reconcile_orphaned_orders("sess-1xx", "strat1", [entry])
+        assert await vbook.record_settlement("sess-1xx", "AAPL", Decimal("100"))
+
+        orders = [
+            order("stop-2", 5, "entry-2"),
+            order("entry-2", 5),
+            order("entry-0", -30),
+            order("target-1", -60, "entry-1", filled="0"),
+            order("stop-1", -60, "entry-1"),
+            entry,
+        ]
+        await vbook.reconcile_orphaned_orders("sess-1xx", "strat1", orders)
+
+        fills = await tracking_store.get_fill_events_for_replay("sess-1xx")
+        assert [f.order_id for f in fills] == ["entry-1", "entry-0", "entry-2", "stop-2"]
+        assert await tracking_store.get_session_order("target-1") is not None
+        assert await tracking_store.get_session_order("stop-1") is None
 
     @staticmethod
     async def _part_filled(vbook: VirtualBook, session_id: str) -> None:

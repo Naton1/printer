@@ -517,6 +517,10 @@ class Order(BaseModel):
     legs: list[Order] | None = None
     replaced_by: str | None = None
     replaces: str | None = None
+    # The bracket, OTO or OCO group and the order's part in it (entry, take_profit or
+    # stop_loss): the one link between an exit and its entry in the broker's order list.
+    group_id: str | None = Field(default=None, exclude=True)
+    group_role: str | None = Field(default=None, exclude=True)
     position_intent: PositionIntent | None = None
     # null on flat GET /v2/orders/{leg_id}; refetch via parent.
     ratio_qty: int | None = None

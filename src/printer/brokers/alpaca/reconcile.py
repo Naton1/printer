@@ -12,7 +12,7 @@ A full pass goes on to:
 
 3. Crypto fees, trued up to the broker's fee records: a sell's, charged in
    dollars, in its fees; a buy's, taken in the coin, in the position it filled.
-4. Orphans: a session's orders the broker has and its book doesn't.
+4. Orphans: a session's orders the broker has and its book doesn't, exits included.
 5. Expired options: settled at intrinsic value once the broker drops them.
 6. Drift: books against broker positions, announced splits applied.
 7. Income: dividends and distributions credited to the sessions that held.
@@ -370,7 +370,11 @@ def _build_orphan_broker_infos(all_orders: list[Order]) -> list[BrokerOrderInfo]
     is on the parent and isn't carried into the leg row); they carry the
     ``risk_price`` a placed spread's legs carry, from the parent's max loss,
     unless the spread is of a shape Printer doesn't place.
+
+    A bracket's, OTO's or OCO's exits are orders of their own in the list, and get the
+    parent and class a placed group's exit rows have.
     """
+    parents = _group_parents(all_orders)
     infos: list[BrokerOrderInfo] = []
     for o in all_orders:
         if o.order_class is OrderClass.MLEG:
@@ -411,8 +415,23 @@ def _build_orphan_broker_infos(all_orders: list[Order]) -> list[BrokerOrderInfo]
                 spread = [i._replace(risk_price=p) for i, p in zip(spread, prices, strict=True)]
             infos.extend(spread)
             continue
-        infos.append(order_info(o))
+        info = order_info(o)
+        parent = parents.get(o.group_id) if o.group_id else None
+        if parent is not None and parent.group_role != o.group_role:
+            info = info._replace(parent_order_id=parent.id, order_class=OrderClass.SIMPLE.value)
+        infos.append(info)
     return infos
+
+
+def _group_parents(all_orders: list[Order]) -> dict[str, Order]:
+    """Each group's parent in *all_orders* (newest first), by group ID: a bracket's or OTO's
+    entry, an OCO's take-profit, the latest when it was replaced."""
+    return {
+        o.group_id: o
+        for o in reversed(all_orders)
+        if o.group_id
+        and o.group_role == ("take_profit" if o.order_class is OrderClass.OCO else "entry")
+    }
 
 
 async def _expiry_close(
