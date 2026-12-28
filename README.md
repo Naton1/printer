@@ -131,6 +131,12 @@ To write your own, see [docs/writing-strategies.md](docs/writing-strategies.md),
 
 ## Common questions
 
+### Isn't it crazy to let an AI trade your money?
+
+Yeah, a bit crazy, but that's what makes it interesting. People used to think letting AI write your code was crazy too.
+
+Printer trades on paper until you switch it to live, and the limits you set cap how much it can lose. Code outside the model checks every order the agent places against those limits (order size, position size, and loss), so the agent can't get around them.
+
 ### Does it make money?
 
 What a session earns depends on the mandate you write, the market it trades, and luck. The example strategies are starting points, not recommendations.
