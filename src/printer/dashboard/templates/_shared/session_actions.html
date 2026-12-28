@@ -55,7 +55,7 @@
                 hx-post="/api/sessions/{{ sid }}/liquidate" data-live
                 hx-target="#toast-area"
                 hx-swap="beforeend"
-                hx-confirm="{% if positions %}Cancels its resting orders and sends closing orders for its {{ positions }} open position{{ 's' if positions != 1 }}; closes may fill late or only in part.{% else %}Cancels its resting orders.{% endif %} The session stays stopped and resumable."
+                hx-confirm="{% if positions %}Cancels its resting orders and sends closing orders for its {{ positions }} open position{{ 's' if positions != 1 }}, except where a market close is already working; closes may fill late or only in part.{% else %}Cancels its resting orders.{% endif %} The session stays stopped and resumable."
                 data-confirm-title="Liquidate {{ strategy }}?" data-confirm-ok="Liquidate">Liquidate</button>
         {% endif %}
         {%- set closes %}its {{ positions }} open position{{ 's' if positions != 1 }}{% endset %}

@@ -1264,11 +1264,13 @@ def _fail_toast(msg: str) -> str:
 def _torn_down(
     closed: int = 1,
     cancel_failed: tuple[str, ...] = (),
-    close_failed: Mapping[str, str] | None = None,
+    close_failed: Mapping[str, str | None] | None = None,
     still_working: tuple[str, ...] = (),
     held: tuple[str, ...] = (),
     left_open: Mapping[str, str] | None = None,
     left_working: tuple[str, ...] = (),
+    left_unread: tuple[str, ...] = (),
+    maybe_opened: tuple[str, ...] = (),
 ) -> LiquidationResult:
     return LiquidationResult(
         closed=closed,
@@ -1278,6 +1280,8 @@ def _torn_down(
         held=list(held),
         left_open={symbol: Decimal(qty) for symbol, qty in (left_open or {}).items()},
         left_working=list(left_working),
+        left_unread=list(left_unread),
+        maybe_opened=list(maybe_opened),
     )
 
 
@@ -1288,8 +1292,13 @@ _KEPT = (
 )
 _YES = "KXEXMPL-27JAN01-T1:yes"
 _WASH = "potential wash trade detected. use complex orders"
-_LEFT_OPEN = f"Sent 2 closing orders; still held: AAPL 10, {_YES} 1"
 _PLACED = " (closing order already placed)"
+_LEFT_OPEN = f"Sent 2 closing orders; still held: AAPL 10{_PLACED}, XYZ -5{_PLACED}"
+_UNREAD = " (no close sent: the broker couldn't be read after its order was cancelled)"
+_IN_DOUBT = (
+    " (its close may have gone through: check the broker before trying again; if it did, Printer "
+    "books it by itself)"
+)
 
 
 _Request = tuple[str, str, dict[str, object]]
@@ -1301,7 +1310,7 @@ _TEARDOWN_FAILURES: list[tuple[str, object, int, str | dict[str, str]]] = [
         "cancel-failed",
         _torn_down(cancel_failed=("o1", "o2")),
         409,
-        "Failed to cancel orders: o1, o2",
+        "Failed to cancel orders: o1, o2. No position was closed.",
     ),
     # A position left held blocks the delete: wiping the ledger would orphan it at the broker.
     (
@@ -1326,11 +1335,27 @@ _TEARDOWN_FAILURES: list[tuple[str, object, int, str | dict[str, str]]] = [
             ),
         },
     ),
+    # One the broker may have taken isn't said to have failed.
+    (
+        "close-unanswered",
+        _torn_down(closed=0, close_failed={"AAPL": None, "MSFT": "", "NVDA": None}),
+        409,
+        {
+            "delete_session": (
+                f"Nothing deleted: positions still open: AAPL{_IN_DOUBT}, MSFT, NVDA{_IN_DOUBT}"
+            ),
+            "liquidate_session": (
+                "The broker gave no clear answer to the close of AAPL, NVDA, so it may have gone "
+                "through: check there before liquidating again. If it did, Printer books it by "
+                "itself. Couldn't close MSFT: its close failed and it's still held."
+            ),
+        },
+    ),
     (
         "both-failed",
         _torn_down(cancel_failed=("o1",), close_failed={"AAPL": ""}),
         409,
-        "Failed to cancel orders: o1",
+        "Failed to cancel orders: o1. No position was closed.",
     ),
     # An order the cancel didn't end could still fill: the session it books to stays.
     (
@@ -1387,11 +1412,56 @@ _TEARDOWN_FAILURES: list[tuple[str, object, int, str | dict[str, str]]] = [
             "liquidate_session": f"{_KEPT} Also still held: {_SHORT} -1{_PLACED}.",
         },
     ),
+    # One sent no close because the broker couldn't be read says so in the same places.
+    (
+        "close-failed-and-left-unread",
+        _torn_down(close_failed={"AAPL": ""}, left_open={"MSFT": "5"}, left_unread=("MSFT",)),
+        409,
+        {
+            "delete_session": f"Nothing deleted: positions still open: AAPL, MSFT{_UNREAD}",
+            "liquidate_session": (
+                "Couldn't close AAPL: its close failed and it's still held. "
+                f"Also still held: MSFT 5{_UNREAD}."
+            ),
+        },
+    ),
+    # Alone, it fails the liquidation too, whatever closes went out for others.
+    (
+        "left-unread",
+        _torn_down(
+            left_open={"AAPL": "10", "MSFT": "5"}, left_working=("MSFT",), left_unread=("AAPL",)
+        ),
+        409,
+        {
+            "delete_session": (
+                f"Nothing deleted: positions still open: AAPL{_UNREAD}, MSFT{_PLACED}"
+            ),
+            "liquidate_session": (
+                f"Sent 1 closing order; still held: AAPL 10{_UNREAD}, MSFT 5{_PLACED}"
+            ),
+        },
+    ),
+    # A cancelled order that may have opened a position fails it as well.
+    (
+        "maybe-opened",
+        _torn_down(left_open={"AAPL": "10"}, left_working=("AAPL",), maybe_opened=("F", "XYZ")),
+        409,
+        {
+            "liquidate_session": (
+                "The broker couldn't be read after the orders in F, XYZ were cancelled, so they "
+                "may have filled: liquidate again once it answers. "
+                f"Also still held: AAPL 10{_PLACED}."
+            ),
+        },
+    ),
     (
         "left-open",
         _torn_down(left_open={"AAPL": "10"}),
         409,
-        {"delete_session": "Nothing deleted: positions still open: AAPL"},
+        {
+            "delete_session": "Nothing deleted: positions still open: AAPL",
+            "liquidate_session": "Sent 1 closing order; still held: AAPL 10",
+        },
     ),
     ("in-progress", LiquidationInProgressError("already <running>"), 409, "already <running>"),
 ]
@@ -1552,11 +1622,13 @@ _MANAGER_ACTIONS = [
         )
         for closed, toast in [(1, "Sent 1 closing order"), (2, "Sent 2 closing orders")]
     ),
-    # A close that filled in part, or not yet, leaves its position held: the answer says so,
-    # the quantities without the book's trailing zeros, in the toast's negative style.
+    # A close still working leaves its position held: the answer says so, the quantities
+    # without the book's trailing zeros, in the toast's negative style.
     pytest.param(
         "liquidate_session",
-        _torn_down(closed=2, left_open={"AAPL": "10.00", _YES: "1.00"}),
+        _torn_down(
+            closed=2, left_open={"AAPL": "10.00", "XYZ": "-5.00"}, left_working=("AAPL", "XYZ")
+        ),
         ("POST", "/api/sessions/s1/liquidate", {}),
         (200, _fail_toast(_LEFT_OPEN) + _REFRESH),
         ("POST", "/api/ctl/sessions/s1/liquidate", {}),
@@ -1564,32 +1636,22 @@ _MANAGER_ACTIONS = [
             200,
             {
                 "closed": 2,
-                "left_open": {"AAPL": "10", _YES: "1"},
-                "left_working": [],
+                "left_open": {"AAPL": "10", "XYZ": "-5"},
+                "left_working": ["AAPL", "XYZ"],
                 "label": _LEFT_OPEN,
             },
         ),
         id="liquidate-left-open",
     ),
-    # A position whose close is still working at the broker says so; only that one.
+    # Only the one whose close is working is marked, and the other fails the liquidation:
+    # a contract's close, say, fills what it can at once and is over.
     pytest.param(
         "liquidate_session",
-        _torn_down(closed=2, left_open={"AAPL": "10", "MSFT": "5"}, left_working=("AAPL",)),
+        _torn_down(closed=2, left_open={"AAPL": "10", _YES: "1.00"}, left_working=("AAPL",)),
         ("POST", "/api/sessions/s1/liquidate", {}),
-        (
-            200,
-            _fail_toast(f"Sent 2 closing orders; still held: AAPL 10{_PLACED}, MSFT 5") + _REFRESH,
-        ),
+        (409, _fail_toast(f"Sent 2 closing orders; still held: AAPL 10{_PLACED}, {_YES} 1")),
         ("POST", "/api/ctl/sessions/s1/liquidate", {}),
-        (
-            200,
-            {
-                "closed": 2,
-                "left_open": {"AAPL": "10", "MSFT": "5"},
-                "left_working": ["AAPL"],
-                "label": f"Sent 2 closing orders; still held: AAPL 10{_PLACED}, MSFT 5",
-            },
-        ),
+        (409, {"detail": f"Sent 2 closing orders; still held: AAPL 10{_PLACED}, {_YES} 1"}),
         id="liquidate-one-left-working",
     ),
     # A long kept to cover a short fails the liquidation.

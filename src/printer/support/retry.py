@@ -45,10 +45,8 @@ class BrokerAPIError(Exception):
     @property
     def reason(self) -> str:
         """Why the API refused the request: the message a JSON error body gives, at its
-        top level or under ``error``. '' for a body with none, and for a server error
-        (5xx), which isn't a refusal: the request may have been carried out."""
-        if self.status_code >= 500:
-            return ""
+        top level or under ``error``; '' for a body with none. A server error isn't a
+        refusal (``outcome_unknown``)."""
         try:
             data = json.loads(self.body)
         except ValueError:
@@ -202,6 +200,19 @@ TRANSIENT_NETWORK_ERRORS: tuple[type[Exception], ...] = (
 def is_retryable_network(e: Exception) -> bool:
     """Check if an exception is a retryable network/transient error."""
     return isinstance(e, TRANSIENT_NETWORK_ERRORS)
+
+
+# Raised before a connection is open, so nothing was sent.
+_NEVER_SENT = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
+
+
+def outcome_unknown(e: Exception) -> bool:
+    """Whether the request that raised *e* may have been carried out: its connection was
+    lost or timed out once open, or the API answered with a server error (5xx), which
+    isn't a refusal."""
+    if isinstance(e, BrokerAPIError):
+        return e.status_code >= 500
+    return is_retryable_network(e) and not isinstance(e, _NEVER_SENT)
 
 
 def retry_after_seconds(headers: Mapping[str, str | None]) -> float | None:

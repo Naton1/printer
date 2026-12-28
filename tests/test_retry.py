@@ -14,11 +14,13 @@ from printer.support.retry import (
     MAX_ATTEMPTS,
     MAX_RETRY_AFTER_SECONDS,
     MAX_THROTTLE_WAIT_SECONDS,
+    BrokerAPIError,
     http_status_code,
     is_retryable_http,
     is_retryable_http_no_timeout,
     is_retryable_network,
     is_retryable_page_fetch,
+    outcome_unknown,
     proxy_connect_status,
     retry_after_hint,
     retry_after_seconds,
@@ -113,6 +115,29 @@ class TestIsRetryableNetwork:
 
     def test_httpx_unsupported_protocol_not_retryable(self) -> None:
         assert is_retryable_network(httpx.UnsupportedProtocol("ftp://")) is False
+
+
+@pytest.mark.parametrize(
+    ("error", "unknown"),
+    [
+        (httpx.ReadTimeout("no answer"), True),
+        (httpx.WriteTimeout("cut off"), True),
+        (httpx.ReadError("reset"), True),
+        (httpx.RemoteProtocolError("disconnected"), True),
+        (httpx.ConnectError("refused"), False),
+        (httpx.ConnectTimeout("no route"), False),
+        (httpx.PoolTimeout("no free connection"), False),
+        (BrokerAPIError(500, "server error"), True),
+        (BrokerAPIError(504, "gateway timeout"), True),
+        (BrokerAPIError(403, "refused"), False),
+        (RuntimeError("something broke"), False),
+    ],
+    ids=lambda v: v if isinstance(v, bool) else f"{type(v).__name__}-{v}",
+)
+def test_outcome_unknown(error: Exception, unknown: bool) -> None:
+    """A request may have been carried out once it could have been sent, unless the API
+    refused it."""
+    assert outcome_unknown(error) is unknown
 
 
 # ── is_retryable_http (curl_cffi) ───────────────────────────────────────────

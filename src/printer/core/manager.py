@@ -42,7 +42,7 @@ import structlog
 from printer.agents.background.ops_monitor import has_reviewable_sessions, ops_harness
 from printer.agents.sleep.feed_streams import FeedStreamManager
 from printer.agents.sleep.relevance import EmbeddingGate
-from printer.brokers import BrokerName, SessionBrokers, uses_broker
+from printer.brokers import BrokerName, SessionBrokers
 from printer.brokers.base import Broker
 from printer.config import Settings, effective_risk_limits
 from printer.core.external_close import (
@@ -95,6 +95,7 @@ from printer.support.utils import (
 )
 from printer.tracking.models import (
     LIVE_SESSION_STATUSES,
+    OrderLog,
     ResumeReason,
     Session,
     SessionStatus,
@@ -128,6 +129,9 @@ _FORCE_STOP_SECONDS = 5.0
 # How long a liquidation waits for its closes to fill, and a long option for its side's
 # short to be bought back, before it answers. A close with a bid books within a pass or two.
 _SETTLE_SECONDS = 10.0
+
+# How long a liquidation's first pass, a full one, may hold up its closes.
+_FIRST_PASS_SECONDS = 10.0
 
 
 def _gb(value: int) -> str:
@@ -191,28 +195,39 @@ class LiquidationResult:
     resting order), so ``closed`` is 0.  Otherwise ``closed`` counts the positions this
     teardown sent a close for, less those in ``close_failed``, which maps each symbol
     whose close failed and is still held to the broker's reason when it refused the
-    close ('' otherwise); ``held`` lists the long options never sold because a short of
+    close, to None when the broker gave no clear answer and may have taken it, and to ''
+    otherwise; ``held`` lists the long options never sold because a short of
     their side was still held. A position whose working close was left in place is in
     none of these.
     ``left_open`` maps every other position the book still holds after the closes
     (one whose close filled in part or not yet, or a fill that raced a cancel) to its
-    quantity, and ``left_working`` lists those of them with a close still working when
-    it answers.
+    quantity. Of those, ``left_working`` lists the ones with a close still working when
+    it answers, and ``left_unread`` the ones sent no close because the broker couldn't be
+    read after an order on them was cancelled. ``maybe_opened`` lists the symbols the book
+    doesn't hold whose order was cancelled and couldn't be read since: it may have filled.
     From a delete ``still_working`` lists the symbols of orders still open after them.
     """
 
     closed: int
     cancel_failed: list[str]
-    close_failed: dict[str, str]
+    close_failed: dict[str, str | None]
     still_working: list[str] = field(default_factory=list)
     held: list[str] = field(default_factory=list)
     left_open: dict[str, Decimal] = field(default_factory=dict)
     left_working: list[str] = field(default_factory=list)
+    left_unread: list[str] = field(default_factory=list)
+    maybe_opened: list[str] = field(default_factory=list)
 
     @property
     def open_symbols(self) -> list[str]:
         """Every symbol the session still holds after the teardown, sorted."""
         return sorted({*self.close_failed, *self.held, *self.left_open})
+
+    @property
+    def unclosed(self) -> bool:
+        """Whether a position is still held, or may be, with no close working for it: the
+        liquidation has failed."""
+        return bool(self.maybe_opened or set(self.open_symbols) - set(self.left_working))
 
 
 class LiquidationInProgressError(Exception):
@@ -693,14 +708,18 @@ class StrategyManager:
         Cancels the session's open orders except a working close it keeps
         (``working_closes``, as the pre-close pass reads them), then closes every other
         position via the symbol-routed broker (operator teardown — risk checks bypassed),
-        recording each close, and any fill its receipt carries, in the virtual
-        book. It then waits, booking fills, until no order of the session is still
-        working or ``_SETTLE_SECONDS`` have passed, runs a full reconcile when the book
-        held positions, and snapshots the result. A long option beside a short of its
-        side is sold only once the book shows that short gone; one still covering when
-        the wait ends stays held and is listed in ``held``, and every other position
-        still held in ``close_failed`` or ``left_open``.  The session stays STOPPED and
-        resumable with intact history.
+        recording each close, and any fill its receipt carries, in the virtual book. The
+        pre-close pass is a full one, so it adopts a close the broker took whose answer
+        was lost.
+
+        It then waits, booking fills, until no order of the session is still working or
+        ``_SETTLE_SECONDS`` have passed, runs a full reconcile when the book held positions,
+        and snapshots the result. Two kinds of position may close only in the wait: a long
+        option beside a short of its side, sold once the book shows that short gone, and
+        one whose order was cancelled, closed once a pass has read the broker since. A long
+        still covering when the wait ends stays held and is listed in ``held``, and every
+        other position still held in ``close_failed`` or ``left_open``. The session stays
+        STOPPED and resumable with intact history.
 
         Returns the outcome, or None if the session isn't found or isn't stopped.
         Raises :class:`LiquidationInProgressError` while another liquidation of
@@ -784,53 +803,82 @@ class StrategyManager:
         log = self._log.bind(component="liquidate", session_id=session_id)
         vbook = self._store.virtual_book
         brokers = self._get_reconcile_brokers()
+        # A full pass reads every broker it is given, and another's outage would fail it.
+        # Cancels and closes go to any: a session whose strategy moved to the other broker
+        # can hold orders and positions there, which its passes don't read.
+        read_brokers = self._session_brokers_for(session.market_types).by_name
 
-        async def reconcile(*, full: bool, failed_event: str) -> bool:
+        # Orders cancelled that no pass has read since. One may have filled first,
+        # unbooked, so ``close_ready`` sends nothing for their symbols.
+        unread: list[OrderLog] = []
+        cancelled: set[str] = set()
+
+        async def reconcile(*, full: bool, failed_event: str, within: float | None = None) -> bool:
             # Best-effort bookkeeping: an outage is logged and left to the
             # background loop rather than failing the whole operation. Returns
-            # whether the pass ran.
+            # whether the pass ran, in *within* seconds if given.
             try:
-                await run_reconciliation(
-                    self._store,
-                    self._settings,
-                    log,
-                    brokers=brokers,
-                    session_ids={session_id},
-                    full=full,
-                    alert_manager=self.alert_manager,
-                )
+                async with asyncio.timeout(within):
+                    await run_reconciliation(
+                        self._store,
+                        self._settings,
+                        log,
+                        brokers=read_brokers,
+                        session_ids={session_id},
+                        full=full,
+                        alert_manager=self.alert_manager,
+                    )
+                ran, left = True, vbook.unsettled_orders
             except Exception:
+                # A pass that failed may still have ended some orders in the book, as a
+                # cancel the venue confirms does.
                 log.warning(failed_event, exc_info=True)
-                return False
-            return True
+                rows = await vbook.get_session_orders(session_id, open_only=True)
+                ran, left = False, {o.order_id for o in rows}
+            # Any order a pass couldn't read or book keeps them all: a spread's read leg may
+            # cover its unread one.
+            if left.isdisjoint(o.order_id for o in unread):
+                unread.clear()
+            return ran
+
+        async def cancel(orders: list[OrderLog]) -> list[str]:
+            unread.extend(orders)
+            cancelled.update(o.order_id for o in orders)
+            return await cancel_session_orders(orders, brokers, vbook)
 
         # Pull resting orders before closing so they can't oversell. If cancels
         # fail, leave positions untouched — closing would race the open order. A
         # close already working stays: cancelling it to send it again races it.
         open_orders = await vbook.get_session_orders(session_id, open_only=True)
-        closes: set[str] = set()
-        if open_orders:
-            closes = working_closes(open_orders, await vbook.get_positions(session_id))
-            cancel_failed = await cancel_session_orders(
-                [o for o in open_orders if o.order_id not in closes], brokers, vbook
-            )
+        positions = await vbook.get_positions(session_id)
+        exposed = bool(positions)
+        closing: set[str] = set()
+        if open_orders or positions:
+            closes = working_closes(open_orders, positions)
+            cancel_failed = await cancel([o for o in open_orders if o.order_id not in closes])
             if not cancel_failed:
                 # Book any fill that raced a cancel before sizing the closes from the
-                # book, then keep only what the pass still shows closing a position
-                # whole. Unread, a kept close may have ended, so with no pass none is.
-                kept = [o for o in open_orders if o.order_id in closes]
+                # book, and find a close the broker took whose answer was lost: only a
+                # full pass adopts an order the book never recorded.
                 ran = await reconcile(
-                    full=False, failed_event="liquidate_pre_close_reconcile_failed"
+                    full=True,
+                    failed_event="liquidate_first_reconcile_failed",
+                    within=_FIRST_PASS_SECONDS,
                 )
-                if not ran:
-                    closes = set()
-                elif kept:
-                    rows = await vbook.get_session_orders(session_id, open_only=True)
-                    kept = [o for o in rows if o.order_id in closes]
-                    closes = working_closes(kept, await vbook.get_positions(session_id))
+                if not ran and await vbook.count_session_orders(session_id, open_only=True):
+                    ran = await reconcile(
+                        full=False, failed_event="liquidate_pre_close_reconcile_failed"
+                    )
+                # Keep only what the pass still shows closing a position whole. Unread, a
+                # kept close may have ended, so with no pass none is.
+                rows = await vbook.get_session_orders(session_id, open_only=True)
+                kept = [o for o in rows if o.order_id not in cancelled]
+                positions = await vbook.get_positions(session_id)
+                closes = working_closes(kept, positions) if ran else set()
+                closing = {o.symbol for o in kept if o.order_id in closes}
                 dropped = [o for o in kept if o.order_id not in closes]
-                cancel_failed = await cancel_session_orders(dropped, brokers, vbook)
-                if ran and dropped and not cancel_failed:
+                cancel_failed = await cancel(dropped)
+                if dropped and not cancel_failed:
                     # Likewise for a fill that raced the cancel of a dropped close.
                     await reconcile(full=False, failed_event="liquidate_pre_close_reconcile_failed")
             if cancel_failed:
@@ -838,28 +886,29 @@ class StrategyManager:
                 return LiquidationResult(closed=0, cancel_failed=cancel_failed, close_failed={})
 
         positions = await vbook.get_positions(session_id)
-        held = longs_covering_shorts(positions)
-        kept_symbols = {o.symbol for o in open_orders if o.order_id in closes}
-        to_settle = [p for p in positions if p.symbol not in kept_symbols]
-        close_failed = await close_session_positions(
-            session,
-            [p for p in to_settle if p.symbol not in held],
-            brokers,
-            vbook,
-            self.alert_manager,
-        )
+        waiting = {p.symbol for p in positions} - closing
+        held: set[str] = set()
+        close_failed: dict[str, str | None] = {}
+        sent = 0
+
+        async def close_ready() -> None:
+            nonlocal held, sent
+            book = await vbook.get_positions(session_id)
+            held = waiting & longs_covering_shorts(book)
+            blocked = held | {o.symbol for o in unread}
+            ready = [p for p in book if p.symbol in waiting - blocked]
+            waiting.intersection_update(blocked)
+            sent += len(ready)
+            close_failed.update(
+                await close_session_positions(session, ready, brokers, vbook, self.alert_manager)
+            )
+
+        await close_ready()
         if positions or open_orders:
             deadline = time.monotonic() + _SETTLE_SECONDS
             while True:
-                if held:
-                    book = await vbook.get_positions(session_id)
-                    covering = longs_covering_shorts(book)
-                    freed = [p for p in book if p.symbol in held and p.symbol not in covering]
-                    if freed:
-                        close_failed |= await close_session_positions(
-                            session, freed, brokers, vbook, self.alert_manager
-                        )
-                    held &= covering
+                if waiting:
+                    await close_ready()
                 working = await vbook.count_session_orders(session_id, open_only=True)
                 remaining = deadline - time.monotonic()
                 if not working or remaining <= 0:
@@ -872,24 +921,34 @@ class StrategyManager:
             await reconcile(full=True, failed_event="liquidate_reconcile_failed")
         # Read even when nothing was held: a fill that raced a cancel can book a position.
         book = await vbook.get_positions(session_id)
-        still_held = {p.symbol for p in book}
-        close_failed = {s: r for s, r in close_failed.items() if s in still_held}
-        held &= still_held
-        left_open = {
-            p.symbol: p.qty
-            for p in sorted(book, key=lambda p: p.symbol)
-            if p.symbol not in held and p.symbol not in close_failed
+        still_held = {p.symbol: p.qty for p in sorted(book, key=lambda p: p.symbol)}
+        # Read after the full pass, not from the keep: a kept close may have ended since. An
+        # order cancelled here may still say it is working.
+        rows = await vbook.get_session_orders(session_id, open_only=True)
+        with_close = symbols_closing([o for o in rows if o.order_id not in cancelled], still_held)
+        # One the last pass found a close working for is no failure: its answer was lost, or
+        # an earlier close, adopted since, held the shares.
+        close_failed = {
+            symbol: reason
+            for symbol, reason in close_failed.items()
+            if symbol in still_held and symbol not in with_close
         }
-        # Read after the full pass, not from the keep: a kept close may have ended since.
-        left_working = (
-            symbols_closing(await vbook.get_session_orders(session_id, open_only=True), left_open)
-            if left_open
-            else []
+        held &= still_held.keys()
+        left_open = {
+            symbol: qty
+            for symbol, qty in still_held.items()
+            if symbol not in held and symbol not in close_failed
+        }
+        left_working = [symbol for symbol in with_close if symbol in left_open]
+        left_unread = [symbol for symbol in left_open if symbol in waiting]
+        open_ids = {o.order_id for o in rows}
+        maybe_opened = sorted(
+            {o.symbol for o in unread if o.order_id in open_ids} - still_held.keys()
         )
         if final_snapshot:
-            await self._snapshot_stopped(session, log, final_exit=bool(positions))
+            await self._snapshot_stopped(session, log, final_exit=exposed or bool(positions))
 
-        closed = len(to_settle) - len(close_failed) - len(held)
+        closed = sent - len(close_failed)
         log.info(
             "session_liquidated",
             strategy=session.strategy_name,
@@ -898,6 +957,8 @@ class StrategyManager:
             held=sorted(held),
             left_open={symbol: dec_str(qty) for symbol, qty in left_open.items()},
             left_working=left_working,
+            left_unread=left_unread,
+            maybe_opened=maybe_opened,
         )
         return LiquidationResult(
             closed=closed,
@@ -906,6 +967,8 @@ class StrategyManager:
             held=sorted(held),
             left_open=left_open,
             left_working=left_working,
+            left_unread=left_unread,
+            maybe_opened=maybe_opened,
         )
 
     async def delete_session(self, session_id: str) -> LiquidationResult | None:
@@ -1187,12 +1250,6 @@ class StrategyManager:
         if not positions and realized_pnl == ZERO:
             return
 
-        cached_brokers = self._get_reconcile_brokers()
-        # Filter the cached broker map to those the strategy's markets use.
-        brokers_for_snapshot = {
-            name: broker for name, broker in cached_brokers.items() if uses_broker(name, markets)
-        }
-
         await snapshot_portfolio(
             self._settings,
             self._store,
@@ -1200,7 +1257,7 @@ class StrategyManager:
             markets,
             log.bind(strategy=strategy.name, session_id=session_id),
             session_id=session_id,
-            brokers=brokers_for_snapshot,
+            brokers=self._session_brokers_for(markets).by_name,
             positions=positions,
             realized_pnl=realized_pnl,
             # A stopped book holding nothing has no benchmark exposure: an

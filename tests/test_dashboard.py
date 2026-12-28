@@ -91,6 +91,7 @@ from tests.helpers import (
     seed_report_cycle,
     seed_session,
     seed_snapshot_at,
+    seed_stopped_session,
     seed_watcher_check,
     status_badge_html,
     summary_tiles,
@@ -2066,6 +2067,28 @@ class TestSessionDetailPage:
                 confirm = "Cancels its resting orders. The session stays stopped and resumable."
                 assert f'hx-confirm="{confirm}"' in resp.text, url
                 assert "<span>1 order</span>" in resp.text, url
+
+    @pytest.mark.parametrize(
+        ("symbols", "held"),
+        [(["AAPL"], "1 open position"), (["AAPL", "MSFT"], "2 open positions")],
+        ids=["one", "two"],
+    )
+    async def test_liquidate_confirm_says_what_it_leaves_in_place(
+        self,
+        tracking_store: TrackingStore,
+        make_app: Callable[..., FastAPI],
+        symbols: list[str],
+        held: str,
+    ):
+        sid = await seed_stopped_session(tracking_store, positions=dict.fromkeys(symbols, "10"))
+        async with _client(make_app()) as client:
+            page = (await client.get(f"/sessions/{sid}")).text
+        confirm = (
+            f"Cancels its resting orders and sends closing orders for its {held}, except where a "
+            "market close is already working; closes may fill late or only in part. The session "
+            "stays stopped and resumable."
+        )
+        assert f'hx-confirm="{confirm}"' in page
 
     async def test_header_refresh_keeps_the_live_hero_pnl(
         self,

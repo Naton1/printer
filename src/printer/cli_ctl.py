@@ -629,13 +629,15 @@ def liquidate(
     the rest held.
     The command waits up to 10 seconds for its closes to fill and names every position
     still held. A long option covering a short is sold only once the short is bought
-    back; one still covering when the command answers is kept, and the command fails
-    naming it. The session stays stopped and resumable.
+    back, and a position whose order was cancelled is closed only once the broker has
+    been read since. The command fails if a position is still held, or may be, with no
+    close working for it. The session stays stopped and resumable.
     """
     cfg: CtlConfig = ctx.obj
     session_id = _resolve_target(cfg, target, _EXACT)
     if not yes and not typer.confirm(
-        "Cancel this session's open orders and send an order to close each position?"
+        "Cancel this session's open orders and send an order to close each position,"
+        " except where a market close is already working?"
         " Closes may fill late or only in part."
     ):
         raise typer.Exit(0)

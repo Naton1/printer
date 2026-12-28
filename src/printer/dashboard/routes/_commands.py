@@ -138,7 +138,7 @@ async def delete_session(manager: StrategyManager, session_id: str) -> Liquidati
     for a position the broker still holds."""
     result = await _torn_down(manager.delete_session(session_id))
     if result.open_symbols:
-        still_open = ", ".join(f"{s}{_closing(result, s)}" for s in result.open_symbols)
+        still_open = ", ".join(f"{s}{_mark(result, s)}" for s in result.open_symbols)
         raise HTTPException(409, detail=f"Nothing deleted: positions still open: {still_open}")
     if result.still_working:
         raise HTTPException(
@@ -153,15 +153,23 @@ async def delete_session(manager: StrategyManager, session_id: str) -> Liquidati
 
 async def liquidate_session(manager: StrategyManager, session_id: str) -> LiquidationResult:
     """Close a stopped session's positions and cancel its other orders, keeping the
-    session stopped and resumable. Fails naming any position whose close failed, with
-    the broker's reason when it refused the close, and any long option kept to cover a
-    short, and with them any other position still held."""
+    session stopped and resumable. Fails when a position is still held, or may be, with
+    no close working for it, naming every position still held."""
     result = await _torn_down(manager.liquidate_session(session_id))
-    by_reason: dict[str, list[str]] = {}
+    if not result.unclosed:
+        return result
+    by_reason: dict[str | None, list[str]] = {}
     for symbol, reason in result.close_failed.items():
         by_reason.setdefault(reason, []).append(symbol)
     failures: list[str] = []
     for reason, symbols in by_reason.items():
+        if reason is None:
+            failures.append(
+                f"The broker gave no clear answer to the close of {', '.join(symbols)}, so it "
+                "may have gone through: check there before liquidating again. If it did, "
+                "Printer books it by itself"
+            )
+            continue
         why = f"the broker refused its close ({reason})" if reason else "its close failed"
         failures.append(f"Couldn't close {', '.join(symbols)}: {why} and it's still held")
     if result.held:
@@ -169,28 +177,40 @@ async def liquidate_session(manager: StrategyManager, session_id: str) -> Liquid
             f"Kept {', '.join(result.held)} so no short option is left uncovered: "
             "liquidate again, after the open if the market is closed"
         )
-    if failures:
-        if result.left_open:
-            failures.append(f"Also still held: {_held_positions(result)}")
-        raise HTTPException(409, detail=". ".join(failures) + ".")
-    return result
+    if result.maybe_opened:
+        failures.append(
+            f"The broker couldn't be read after the orders in {', '.join(result.maybe_opened)} "
+            "were cancelled, so they may have filled: liquidate again once it answers"
+        )
+    if failures and result.left_open:
+        failures.append(f"Also still held: {_held_positions(result)}")
+    detail = ". ".join(failures) + "." if failures else liquidated_label(result)
+    raise HTTPException(409, detail=detail)
 
 
-def _closing(result: LiquidationResult, symbol: str) -> str:
-    """The mark on a position still held whose close is working at the broker."""
+def _mark(result: LiquidationResult, symbol: str) -> str:
+    """The mark on a position still held whose close is working at the broker or may have
+    gone through there, or that was sent none because the broker couldn't be read."""
+    if result.close_failed.get(symbol, "") is None:
+        return (
+            " (its close may have gone through: check the broker before trying again; if it "
+            "did, Printer books it by itself)"
+        )
+    if symbol in result.left_unread:
+        return " (no close sent: the broker couldn't be read after its order was cancelled)"
     return " (closing order already placed)" if symbol in result.left_working else ""
 
 
 def _held_positions(result: LiquidationResult) -> str:
     """The positions left open as ``SYMBOL QTY`` pairs, for an operator's answer."""
     return ", ".join(
-        f"{symbol} {dec_str(qty)}{_closing(result, symbol)}"
+        f"{symbol} {dec_str(qty)}{_mark(result, symbol)}"
         for symbol, qty in result.left_open.items()
     )
 
 
 def liquidated_label(result: LiquidationResult) -> str:
-    """The answer to a liquidation that sent its closes: how many, and what is still held."""
+    """The answer to a liquidation: how many closes it sent, and what is still held."""
     sent = f"Sent {pluralize(result.closed, 'closing order')}"
     if not result.left_open:
         return sent
@@ -233,7 +253,8 @@ async def _torn_down(teardown: Awaitable[LiquidationResult | None]) -> Liquidati
     if result is None:
         raise HTTPException(404, detail="Session not found or not stopped")
     if result.cancel_failed:
+        symbols = ", ".join(result.cancel_failed)
         raise HTTPException(
-            409, detail=f"Failed to cancel orders: {', '.join(result.cancel_failed)}"
+            409, detail=f"Failed to cancel orders: {symbols}. No position was closed."
         )
     return result

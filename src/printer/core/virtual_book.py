@@ -442,6 +442,9 @@ class VirtualBook:
         # state; without this memo it would re-query the broker's announcements
         # feed (and re-log gate rejections) on every full pass forever.
         self._ca_no_action: dict[str, Decimal] = {}
+        # The working orders the last ``reconcile_pending_orders`` couldn't read, or whose
+        # reported fill it couldn't book.
+        self.unsettled_orders: set[str] = set()
         self._fill_listener: Callable[[BookedFill], None] | None = None
 
     @property
@@ -1522,7 +1525,8 @@ class VirtualBook:
         """Reconcile all pending orders in the virtual book.
 
         Fetches current status from the broker for each non-terminal order.
-        Updates fills and terminal statuses.
+        Updates fills and terminal statuses. An order it can't read or book is
+        skipped, and left in ``unsettled_orders``.
 
         Args:
             get_order_fn: Fetches the broker's current order for a pending row. It
@@ -1540,6 +1544,7 @@ class VirtualBook:
                 pending.extend(await self._store.get_pending_session_orders(session_id=sid))
         else:
             pending = await self._store.get_pending_session_orders()
+        self.unsettled_orders = {o.order_id for o in pending}
         if not pending:
             return 0
 
@@ -1567,6 +1572,8 @@ class VirtualBook:
                 # The order stays working, so the next pass retries it.
                 self._log.error("reconcile_order_update_failed", order_id=oid, error=error_text(e))
                 continue
+            if not result.fill_pending:
+                self.unsettled_orders.discard(oid)
             if result.changed:
                 changed += 1
                 symbols.add(pending_order.symbol)

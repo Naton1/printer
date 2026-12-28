@@ -581,9 +581,8 @@ async def liquidate_session(
     back. Returns the number of positions a closing order went out for, ``left_open``:
     each position still held when it answers, with its quantity, ``left_working``:
     those of them with a close still working, and ``label``, the answer in words. 409
-    if an order couldn't be cancelled, a close failed and left its position held, a
-    long option was kept because the short it covers is still held, or a liquidation
-    is already running.
+    if an order couldn't be cancelled, a position is still held, or may be, with no close
+    working for it, or a liquidation is already running.
     """
     result = await commands.liquidate_session(manager, session_id)
     return {

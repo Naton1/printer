@@ -3033,6 +3033,15 @@ class TestCtlResolveByScope:
         ]
         assert "NVDA: 10 closed at $110, P&L -$8.90; 0 left" in accepted.output
 
+    def test_liquidate_asks_first_and_says_what_it_leaves_in_place(self) -> None:
+        result, calls = _invoke_against([_OLD], "liquidate", "0123456789ab")
+
+        assert (result.exit_code, calls) == (1, [])
+        assert (
+            "Cancel this session's open orders and send an order to close each position, except "
+            "where a market close is already working? Closes may fill late or only in part. [y/N]"
+        ) in " ".join(result.output.split())
+
     @staticmethod
     def _liquidate(answer: httpx.Response) -> tuple[Result, list[object]]:
         """``ctl liquidate`` of session 0123456789ab, the server answering the POST with

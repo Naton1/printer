@@ -125,11 +125,6 @@ BROKERS: Mapping[BrokerName, BrokerSpec] = MappingProxyType(
 )
 
 
-def uses_broker(name: BrokerName, markets: frozenset[MarketType]) -> bool:
-    """Whether any of the given market types is served by the named broker."""
-    return bool(BROKERS[name].markets & markets)
-
-
 def unconfigured_broker(
     settings: Settings, markets: Iterable[MarketType]
 ) -> tuple[BrokerSpec, MarketType] | None:

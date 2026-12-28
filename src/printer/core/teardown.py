@@ -25,7 +25,7 @@ import structlog
 
 from printer.brokers import BrokerName, broker_for_market, classify_symbol
 from printer.core.order_recording import record_vbook_order_and_fill
-from printer.support.retry import ORDER_GONE_STATUSES, BrokerAPIError
+from printer.support.retry import ORDER_GONE_STATUSES, BrokerAPIError, outcome_unknown
 from printer.support.utils import ZERO, gather_bounded, is_options_symbol
 from printer.trading.models import (
     FINAL_ORDER_STATUSES,
@@ -171,7 +171,7 @@ async def close_session_positions(
     brokers: Mapping[BrokerName, Broker],
     vbook: VirtualBook,
     alert_manager: AlertManager,
-) -> dict[str, str]:
+) -> dict[str, str | None]:
     """Close open positions via the symbol-routed broker.
 
     Submits sized close orders (not account-level close) so only this session's
@@ -181,10 +181,11 @@ async def close_session_positions(
 
     Returns the symbols whose close raised (see ``Broker.close_position``) or came
     back final with nothing filled, each with the broker's reason when it refused the
-    close ('' otherwise). Any other close may still not fill, so callers that need the
-    book actually flat must re-read it.
+    close, None when the broker may have taken it all the same (``outcome_unknown``), and
+    '' otherwise. Any other close may still not fill, so callers that need the book
+    actually flat must re-read it.
     """
-    failed: dict[str, str] = {}
+    failed: dict[str, str | None] = {}
 
     async def _close(pos: Position) -> None:
         broker = broker_for_symbol(pos.symbol, brokers)
@@ -204,7 +205,10 @@ async def close_session_positions(
             return
         except Exception as e:
             logger.warning("position_close_failed", symbol=pos.symbol, exc_info=True)
-            failed[pos.symbol] = e.reason if isinstance(e, BrokerAPIError) else ""
+            if outcome_unknown(e):
+                failed[pos.symbol] = None
+            else:
+                failed[pos.symbol] = e.reason if isinstance(e, BrokerAPIError) else ""
             return
         await record_vbook_order_and_fill(
             vbook,

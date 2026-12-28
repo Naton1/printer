@@ -1,4 +1,4 @@
-"""Registry tests — BROKERS, broker_for_market, classify_symbol, uses_broker.
+"""Registry tests — BROKERS, broker_for_market, classify_symbol.
 
 These were added as follow-ups to PR #1's initial review: the registry
 functions were untested in isolation, which becomes risky the moment
@@ -17,7 +17,6 @@ from printer.brokers import (
     broker_for_market,
     classify_symbol,
     market_data_for,
-    uses_broker,
     validate_broker_protocols,
 )
 from printer.brokers.alpaca.broker import AlpacaBroker
@@ -144,32 +143,6 @@ class TestClassifySymbol:
         )
         with pytest.raises(RuntimeError, match="claimed by multiple brokers"):
             classify_symbol("AAPL")
-
-
-class TestUsesBroker:
-    def test_alpaca_with_stocks(self) -> None:
-        assert uses_broker(BrokerName.ALPACA, frozenset({MarketType.STOCKS}))
-
-    def test_alpaca_with_crypto(self) -> None:
-        assert uses_broker(BrokerName.ALPACA, frozenset({MarketType.CRYPTO}))
-
-    def test_alpaca_with_prediction_is_false(self) -> None:
-        assert not uses_broker(BrokerName.ALPACA, frozenset({MarketType.PREDICTION}))
-
-    def test_kalshi_with_events(self) -> None:
-        assert uses_broker(BrokerName.KALSHI, frozenset({MarketType.PREDICTION}))
-
-    def test_kalshi_with_stocks_is_false(self) -> None:
-        assert not uses_broker(BrokerName.KALSHI, frozenset({MarketType.STOCKS}))
-
-    def test_mixed_markets_match_either(self) -> None:
-        mixed = frozenset({MarketType.STOCKS, MarketType.PREDICTION})
-        assert uses_broker(BrokerName.ALPACA, mixed)
-        assert uses_broker(BrokerName.KALSHI, mixed)
-
-    def test_empty_markets_matches_nothing(self) -> None:
-        assert not uses_broker(BrokerName.ALPACA, frozenset())
-        assert not uses_broker(BrokerName.KALSHI, frozenset())
 
 
 class TestMarketDataFor:

@@ -42,6 +42,7 @@ from printer.agents.sleep.health import SleepAgentHealth
 from printer.agents.sleep.numeric_triggers import OptimizedWatcher
 from printer.agents.sleep.relevance import EmbeddingGate
 from printer.brokers import SessionBrokers
+from printer.brokers.alpaca.broker import AlpacaBroker
 from printer.brokers.alpaca.client import CryptoFees
 from printer.brokers.kalshi.broker import KalshiBroker
 from printer.config import RiskLimits, Settings
@@ -743,6 +744,17 @@ def kalshi_broker_over(routes: Callable[[httpx.Request], httpx.Response]) -> Kal
     return broker
 
 
+def alpaca_broker_over(
+    routes: Callable[[httpx.Request], httpx.Response | Awaitable[httpx.Response]],
+) -> AlpacaBroker:
+    """A real AlpacaBroker whose HTTP requests go to ``routes``."""
+    broker = AlpacaBroker(make_settings())
+    broker._client._http = httpx.AsyncClient(
+        base_url="https://broker.test", transport=httpx.MockTransport(routes)
+    )
+    return broker
+
+
 SIM_ORDER_AT = datetime(2026, 12, 1, 15, 0, tzinfo=UTC)
 
 
@@ -951,7 +963,7 @@ def mock_session_brokers(
     alpaca: AsyncMock | None = None,
     kalshi: AsyncMock | None = None,
 ) -> SessionBrokers:
-    """Build a ``SessionBrokers`` with the given mocks in ``stocks``/``crypto``/``prediction``.
+    """Build a ``SessionBrokers`` with *alpaca* in its three slots and *kalshi* in ``prediction``.
 
     Dataclass annotations aren't enforced at runtime, so ``AsyncMock`` instances
     slot in fine.  Pass the result via ``session_brokers=mock_session_brokers(...)``
@@ -962,6 +974,7 @@ def mock_session_brokers(
     return SessionBrokers(
         stocks=alpaca,  # type: ignore[arg-type]
         crypto=alpaca,  # type: ignore[arg-type]
+        options=alpaca,  # type: ignore[arg-type]
         prediction=kalshi,  # type: ignore[arg-type]
     )
 
@@ -1024,7 +1037,10 @@ def mock_mcp_host(
     if kalshi is not None:
         by_name[BrokerName.KALSHI] = kalshi
     host.brokers_by_name = by_name
-    host.session_brokers = lambda _markets=None: mock_session_brokers(alpaca=alpaca, kalshi=kalshi)
+    brokers = mock_session_brokers(alpaca=alpaca, kalshi=kalshi)
+    host.session_brokers = lambda markets=None: (
+        brokers if markets is None else brokers.for_markets(markets)
+    )
     return host
 
 
