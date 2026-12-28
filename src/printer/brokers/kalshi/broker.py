@@ -77,6 +77,8 @@ RESOLVE_BATCH_SIZE = 100
 _ARCHIVE_CURSOR = "historical:"
 # Scans share the order-placing key's read limit, so page requests from all of them queue here.
 _MAX_CONCURRENT_PAGE_REQUESTS = 2
+# How long reading its market's price grid may hold up a close.
+_CLOSE_GRID_SECONDS = 5.0
 
 _KALSHI_ERROR_TYPES: tuple[type[BaseException], ...] = (KalshiAPIError, *TRANSIENT_NETWORK_ERRORS)
 # A read that failed outright or came back malformed (ValueError: bad JSON, failed validation).
@@ -191,6 +193,14 @@ def off_grid_remedy(yes_price: Decimal, grid: list[PriceBand]) -> str:
     )
 
 
+def _lowest_sale_price(side: ContractSide, grid: list[PriceBand]) -> Decimal:
+    """The yes_price that sells *side* for the least its market's *grid* allows; a cent for
+    an empty one."""
+    if side is ContractSide.YES:
+        return min((band.start + band.step for band in grid), default=Decimal("0.01"))
+    return max((band.end - band.step for band in grid), default=Decimal("0.99"))
+
+
 def contract_order_info(o: ContractOrder, symbol: str, side: OrderSide) -> BrokerOrderInfo:
     """Order *o* as the book records it, under the composite *symbol* and the *side*
     it took on that contract, which a read of the order can't tell."""
@@ -295,7 +305,8 @@ class KalshiBroker:
         is_long: bool,
         client_order_id: str,
     ) -> BrokerOrderInfo:
-        """Sell ``qty`` of the composite ``symbol`` immediate-or-cancel at an aggressive price.
+        """Sell ``qty`` of the composite ``symbol`` immediate-or-cancel at its lowest price: one
+        step of its market's grid, or a cent if the grid can't be read.
 
         The sell is reduce-only at the exchange, so it never sells more of the
         contract than the account holds; what it can't fill at once is canceled.
@@ -307,13 +318,14 @@ class KalshiBroker:
         if not is_prediction_vbook_symbol(symbol):
             raise ValueError(f"Malformed Kalshi symbol (expected TICKER:side): {symbol}")
         ticker, contract_side = parse_vbook_symbol(symbol)
+        grid = await self._price_grid(ticker, within=_CLOSE_GRID_SECONDS)
         order = await self.submit_order(
             ContractOrderRequest(
                 ticker=ticker,
                 action=ContractAction.SELL,
                 side=contract_side,
                 count=qty,
-                yes_price=Decimal("0.01") if contract_side == ContractSide.YES else Decimal("0.99"),
+                yes_price=_lowest_sale_price(contract_side, grid),
                 tif=ContractTimeInForce.IOC,
                 client_order_id=client_order_id,
             )
@@ -333,21 +345,20 @@ class KalshiBroker:
         except KalshiAPIError as e:
             if e.error_code() != "invalid_price":
                 raise
-            remedy = await self._off_grid_remedy(request)
+            # Kalshi's body is just "invalid price": name the market's grid.
+            remedy = off_grid_remedy(request.yes_price, await self._price_grid(request.ticker))
             if not remedy:
                 raise
             raise KalshiAPIError(e.status_code, e.body, remedy=remedy) from e
 
-    async def _off_grid_remedy(self, request: ContractOrderRequest) -> str:
-        """Kalshi's body is just "invalid price": name the market's grid, or '' when it can't."""
+    async def _price_grid(self, ticker: str, *, within: float | None = None) -> list[PriceBand]:
+        """The market's price grid, read in *within* seconds if given; empty when it can't be."""
         try:
-            grid = await self._client.get_price_grid(request.ticker)
+            async with asyncio.timeout(within):
+                return await self._client.get_price_grid(ticker)
         except _READ_ERRORS as e:
-            logger.warning(
-                "kalshi_price_grid_unavailable", ticker=request.ticker, error=error_text(e)
-            )
-            return ""
-        return off_grid_remedy(request.yes_price, grid)
+            logger.warning("kalshi_price_grid_unavailable", ticker=ticker, error=error_text(e))
+            return []
 
     async def get_order(self, order_id: str) -> ContractOrder:
         return await self._client.get_order(order_id)

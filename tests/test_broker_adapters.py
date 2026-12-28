@@ -49,8 +49,14 @@ from printer.trading.prediction import (
     Event,
     Market,
     MarketStatus,
+    PriceBand,
 )
-from tests.helpers import alpaca_receipt, kalshi_test_pem, make_kalshi_settings, make_settings
+from tests.helpers import (
+    alpaca_receipt,
+    kalshi_test_pem,
+    make_kalshi_settings,
+    make_settings,
+)
 
 
 @pytest.fixture
@@ -485,10 +491,86 @@ def _close_receipt(kalshi: KalshiBroker, **fields: str) -> None:
     kalshi._client.submit_order.side_effect = submit  # type: ignore[attr-defined]
 
 
+def _grid(*bands: tuple[str, str, str]) -> list[PriceBand]:
+    return [
+        PriceBand(start=Decimal(start), end=Decimal(end), step=Decimal(step))
+        for start, end, step in bands
+    ]
+
+
+# The grids Kalshi's markets have.
+_CENT_GRID = _grid(("0", "1", "0.01"))
+_TENTH_CENT_ENDS_GRID = _grid(("0", "0.1", "0.001"), ("0.1", "0.9", "0.01"), ("0.9", "1", "0.001"))
+_HUNDREDTH_CENT_ENDS_GRID = _grid(
+    ("0", "0.01", "0.0001"), ("0.01", "0.99", "0.001"), ("0.99", "1", "0.0001")
+)
+
+
 class TestKalshiClosePosition:
     @pytest.fixture(autouse=True)
     def _filled(self, kalshi: KalshiBroker) -> None:
         _close_receipt(kalshi)
+        kalshi._client.get_price_grid.return_value = _CENT_GRID  # type: ignore[attr-defined]
+
+    @staticmethod
+    async def _close_price(kalshi: KalshiBroker, side: str) -> Decimal:
+        """The yes_price a close of *side* is sent at."""
+        async with asyncio.timeout(1):
+            await kalshi.close_position(
+                f"T:{side}", Decimal("5"), is_long=True, client_order_id="ptr-test-c"
+            )
+        kalshi._client.submit_order.assert_awaited_once()  # type: ignore[attr-defined]
+        request = kalshi._client.submit_order.call_args.args[0]  # type: ignore[attr-defined]
+        assert isinstance(request, ContractOrderRequest)
+        return request.yes_price
+
+    @pytest.mark.parametrize(
+        ("grid", "yes", "no"),
+        [
+            pytest.param(_CENT_GRID, "0.01", "0.99", id="a cent"),
+            pytest.param(_TENTH_CENT_ENDS_GRID, "0.001", "0.999", id="a tenth of a cent"),
+            pytest.param(_HUNDREDTH_CENT_ENDS_GRID, "0.0001", "0.9999", id="a hundredth"),
+        ],
+    )
+    async def test_sells_at_the_lowest_step_of_the_markets_grid(
+        self, kalshi: KalshiBroker, grid: list[PriceBand], yes: str, no: str
+    ) -> None:
+        kalshi._client.get_price_grid.return_value = grid  # type: ignore[attr-defined]
+        assert await self._close_price(kalshi, "yes") == Decimal(yes)
+        kalshi._client.get_price_grid.assert_awaited_once_with("T")  # type: ignore[attr-defined]
+        kalshi._client.submit_order.reset_mock()  # type: ignore[attr-defined]
+        assert await self._close_price(kalshi, "no") == Decimal(no)
+
+    @pytest.mark.parametrize(
+        "answer",
+        [
+            pytest.param([[]], id="a market with no grid"),
+            pytest.param(KalshiAPIError(503, "down"), id="a server error"),
+            pytest.param(httpx.ReadTimeout("slow"), id="a timeout"),
+            pytest.param(ValueError("not JSON"), id="a malformed answer"),
+        ],
+    )
+    @pytest.mark.parametrize(("side", "price"), [("yes", "0.01"), ("no", "0.99")])
+    async def test_sells_at_a_cent_when_the_grid_cant_be_read(
+        self,
+        kalshi: KalshiBroker,
+        answer: list[list[PriceBand]] | Exception,
+        side: str,
+        price: str,
+    ) -> None:
+        kalshi._client.get_price_grid.side_effect = answer  # type: ignore[attr-defined]
+        assert await self._close_price(kalshi, side) == Decimal(price)
+
+    async def test_a_grid_read_with_no_answer_holds_the_close_up_for_its_bound_only(
+        self, kalshi: KalshiBroker, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        async def never(ticker: str) -> list[PriceBand]:
+            await asyncio.Event().wait()
+            raise AssertionError(ticker)
+
+        monkeypatch.setattr("printer.brokers.kalshi.broker._CLOSE_GRID_SECONDS", 0.01)
+        kalshi._client.get_price_grid.side_effect = never  # type: ignore[attr-defined]
+        assert await self._close_price(kalshi, "yes") == Decimal("0.01")
 
     async def test_submits_aggressive_sell_ioc_on_yes_side(self, kalshi: KalshiBroker) -> None:
         await kalshi.close_position(
@@ -502,24 +584,13 @@ class TestKalshiClosePosition:
         assert req.side is ContractSide.YES
         assert req.count == 10
         assert req.tif is ContractTimeInForce.IOC
-        # Aggressive YES close price = $0.01 (floor of the book)
-        assert req.yes_price == Decimal("0.01")
 
     async def test_closes_a_fractional_holding_in_full(self, kalshi: KalshiBroker) -> None:
         await kalshi.close_position(
             "DEMO-TICKER:no", Decimal("4.15"), is_long=True, client_order_id="ptr-test-c"
         )
         req = kalshi._client.submit_order.call_args.args[0]  # type: ignore[attr-defined]
-        assert req.count == Decimal("4.15")
-
-    async def test_no_side_uses_upper_bound_price(self, kalshi: KalshiBroker) -> None:
-        await kalshi.close_position(
-            "DEMO-TICKER:no", Decimal("5"), is_long=True, client_order_id="ptr-test-c"
-        )
-        req = kalshi._client.submit_order.call_args.args[0]  # type: ignore[attr-defined]
-        assert req.side is ContractSide.NO
-        # Aggressive NO close price = $0.99 (ceiling)
-        assert req.yes_price == Decimal("0.99")
+        assert (req.side, req.count) == (ContractSide.NO, Decimal("4.15"))
 
     async def test_is_long_ignored_for_predictions(self, kalshi: KalshiBroker) -> None:
         """Protocol says prediction brokers ignore ``is_long`` — verify the order is identical."""

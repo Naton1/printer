@@ -812,17 +812,22 @@ class TestSettlement:
         assert summary == (equity,) * 3 == (D("100005.19"),) * 3
 
 
-class TestLiquidation:
-    async def _stopped(self, state: PredictionServerState) -> StrategyManager:
-        """A manager over the venue, the session stopped."""
-        await state.tracker.complete_session(SESSION, SessionStatus.STOPPED)
-        manager = StrategyManager(
-            state.settings, state.tracker, credentials={}, clear_refs_fd=None, refused_keys={}
-        )
-        host = mock_mcp_host(kalshi=cast(AsyncMock, state.broker))
-        manager.configure_mcp(RunContextRegistry(), "http://test-mcp", host=host)
-        return manager
+async def _stopped(state: PredictionServerState) -> StrategyManager:
+    """A manager over the venue, the session stopped."""
+    await state.tracker.complete_session(SESSION, SessionStatus.STOPPED)
+    manager = StrategyManager(
+        state.settings, state.tracker, credentials={}, clear_refs_fd=None, refused_keys={}
+    )
+    host = mock_mcp_host(kalshi=cast(AsyncMock, state.broker))
+    manager.configure_mcp(RunContextRegistry(), "http://test-mcp", host=host)
+    return manager
 
+
+async def _liquidate(state: PredictionServerState) -> LiquidationResult | None:
+    return await (await _stopped(state)).liquidate_session(SESSION)
+
+
+class TestLiquidation:
     async def test_liquidating_a_session_flattens_it_and_the_account(
         self, exchange: _Exchange, state: PredictionServerState
     ) -> None:
@@ -830,10 +835,9 @@ class TestLiquidation:
         exchange.book(yes={"0.35": "50.00"}, no={"0.60": "6.00"})
         await _place(state, 6, 0.40)
         await _place(state, 5, 0.30)
-        manager = await self._stopped(state)
         exchange.tape(_print("0.29", "2.00", after=20))
 
-        result = await manager.liquidate_session(SESSION)
+        result = await _liquidate(state)
 
         assert result == LiquidationResult(closed=1, cancel_failed=[], close_failed={})
         assert await _held(state) == ZERO
@@ -854,7 +858,7 @@ class TestLiquidation:
             failing = AsyncMock(side_effect=RuntimeError("database or disk is full"))
             patched.setattr(state.virtual_book, "record_order", failing)
             await _place(state, 10, 0.40)
-        manager = await self._stopped(state)
+        manager = await _stopped(state)
 
         run = manager.delete_session if delete else manager.liquidate_session
         result = await run(SESSION)
@@ -863,6 +867,39 @@ class TestLiquidation:
         assert await _held(state) == ZERO
         assert await state.broker.get_positions() == []
         assert await state.tracker.get_working_sim_orders() == []
+
+    @pytest.mark.parametrize(
+        ("side", "bought_at", "limit"), [("yes", 0.05, "0.001"), ("no", 0.95, "0.999")]
+    )
+    async def test_a_position_bid_under_a_cent_is_closed(
+        self,
+        exchange: _Exchange,
+        state: PredictionServerState,
+        side: str,
+        bought_at: float,
+        limit: str,
+    ) -> None:
+        """On a market in tenths of a cent at its ends."""
+        exchange.market(
+            price_ranges=[
+                {"start": "0.0000", "end": "0.1000", "step": "0.0010"},
+                {"start": "0.1000", "end": "0.9000", "step": "0.0100"},
+                {"start": "0.9000", "end": "1.0000", "step": "0.0010"},
+            ]
+        )
+        other = "no" if side == "yes" else "yes"
+        exchange.book(**{other: {"0.9500": "50.00"}})
+        await _place(state, 50, bought_at, side=side)
+        exchange.book(**{side: {"0.0020": "100.00", "0.0040": "30.00"}})
+
+        result = await _liquidate(state)
+
+        assert result == LiquidationResult(closed=1, cancel_failed=[], close_failed={})
+        assert await _held(state, side) == ZERO
+        assert await state.broker.get_positions() == []
+        [close, _] = await state.tracker.get_session_orders(SESSION)
+        # 30 at 0.004 and 20 at 0.002.
+        assert (close.limit_price, close.filled_avg_price) == (D(limit), D("0.0032"))
 
 
 class TestAccount:

@@ -2463,7 +2463,15 @@ class TestLiquidateSession:
             symbol, name = "KXEXAMPLE-27JAN01-T1:yes", BrokerName.KALSHI
             sid = await seed_stopped_session(tracking_store, market=market)
             await seed_bought(tracking_store, sid, symbol, "2", "0.30")
-            adapter = kalshi_broker_over(KalshiRoutes({"/portfolio/events/orders": refusal}))
+            market_row = mock_response(json_data={"market": {"ticker": "KXEXAMPLE-27JAN01-T1"}})
+            adapter = kalshi_broker_over(
+                KalshiRoutes(
+                    {
+                        "/markets/KXEXAMPLE-27JAN01-T1": market_row,
+                        "/portfolio/events/orders": refusal,
+                    }
+                )
+            )
         else:
             symbol, name = "AAPL", BrokerName.ALPACA
             sid = await seed_stopped_session(tracking_store, positions={symbol: "10"})
