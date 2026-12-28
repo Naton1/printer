@@ -21,13 +21,14 @@ import structlog.testing
 
 from printer.brokers import BrokerName
 from printer.brokers.alpaca.broker import AlpacaBroker
-from printer.brokers.alpaca.client import CryptoFees
+from printer.brokers.alpaca.client import AlpacaAPIError, AlpacaClient, CryptoFees
 from printer.brokers.alpaca.fees import CRYPTO_FEE_RATE, CRYPTO_QTY_QUANTUM
 from printer.brokers.alpaca.reconcile import _reconcile_alpaca_drift, _reconcile_alpaca_sessions
+from printer.core.external_close import record_external_close
 from printer.core.ledger_check import verify_session_ledger
 from printer.core.reconciliation import ReconciliationError, run_reconciliation
 from printer.core.trade_replay import load_trade_journal, replay_trades
-from printer.core.virtual_book import AdjustmentPlan, VirtualBook
+from printer.core.virtual_book import AdjustmentPlan, VirtualBook, session_order_prefix
 from printer.support.types import AgentRole, MarketType
 from printer.support.utils import ZERO
 from printer.tracking.models import (
@@ -511,7 +512,7 @@ class TestCryptoFeeTrueUp:
         settings = make_settings()
         alpaca = mock_alpaca_client()
         alpaca.get_positions.return_value = []
-        alpaca.get_orders_since.return_value = []
+        alpaca.get_orders_since.return_value = [_make_broker_order("ord-cfee", "BTC/USD")]
         alpaca.get_crypto_fee_activities.return_value = CryptoFees(
             {"ord-cfee": Decimal("1.50")}, {}, None
         )
@@ -545,7 +546,9 @@ class TestCryptoFeeTrueUp:
         monkeypatch.setattr(VirtualBook, "correct_fill_fee", correct)
         alpaca = mock_alpaca_client()
         alpaca.get_positions.return_value = []
-        alpaca.get_orders_since.return_value = []
+        alpaca.get_orders_since.return_value = [
+            _make_broker_order(order_id, "BTC/USD") for order_id in ("ord-broken", "ord-cfee")
+        ]
         alpaca.get_crypto_fee_activities.return_value = CryptoFees(
             {"ord-broken": Decimal("9"), "ord-cfee": Decimal("1.50")}, {}, None
         )
@@ -828,6 +831,28 @@ class TestCryptoFeeTrueUpOfReplacements:
                 2,
             )
 
+    async def test_a_record_of_a_fill_the_book_never_took_charges_nothing(
+        self, tracking_store: TrackingStore, alpaca: AsyncMock
+    ) -> None:
+        """The broker suspends s2 before it sells, which ends the book's polling, and
+        fills it afterwards."""
+        await self._sell_replaced(tracking_store, alpaca)
+        s2_suspended = _sell("s2", "0.024", "41000", OrderStatus.SUSPENDED, replaces="s")
+        await self._pass(tracking_store, alpaca, [self._s_replaced(), s2_suspended], {})
+
+        for _ in range(2):
+            await self._pass(
+                tracking_store,
+                alpaca,
+                [self._s_replaced(), _S2_FILLED],
+                {"s": "2.46", "s2": "3.64"},
+            )
+            assert await self._books(tracking_store) == (
+                Decimal("21.54"),  # s's 24 of gains less its 2.46
+                {"b": ZERO, "s": Decimal("2.46"), "s2": ZERO},
+                0,
+            )
+
 
 # ── Crypto buy fees: the coin true-up ────────────────────────────────────
 
@@ -839,17 +864,20 @@ class _Execution:
     qty: Decimal
     price: Decimal
     rate: Decimal  # the fee rate the broker charged it
+    at: datetime  # when, and when its fee record was created
 
 
 class _Venue:
-    """The broker and its account in a coin true-up test.
+    """The broker and its account in a fee true-up test.
 
     Orders are recorded in the book as the order tools record them and fill at
     the broker in executions. Each execution posts one fee record, its rate on
     its size rounded up: a buy's in the coin, at 9 places, a sell's in dollars,
     to the cent. The account holds every buy execution less its record, less
-    every sell and what was swept. *clock* is the store's and the book's, each
-    reading a microsecond after the last so writes keep their order.
+    every sell and what was swept. Its order list and its fee records, which the real
+    client reads over HTTP, honor a read's start. *clock* is the store's, the book's
+    and the pass's, each reading a microsecond after the last so writes keep their
+    order.
     """
 
     def __init__(self, store: TrackingStore, alpaca: AsyncMock, clock: Any) -> None:
@@ -863,12 +891,14 @@ class _Venue:
         self.unlisted: set[str] = set()  # orders the pass's batch leaves out
         self.stray_coin: dict[str, Decimal] = {}  # coin records no buy explains
         self.complete_after: datetime | None = None
+        self.filters_by_date = False  # a read's start is compared with a record's date
         self.swept = ZERO
+        self.client = AlpacaClient(make_settings())
+        self.client._http.request = AsyncMock(side_effect=self._fee_rows)  # type: ignore[method-assign]
         alpaca.estimate_fee_in_base = partial(AlpacaBroker.estimate_fee_in_base, alpaca)
-        alpaca.get_orders_since.side_effect = lambda *_a, **_k: [
-            o for o in self.reports.values() if o.id not in self.unlisted
-        ]
-        alpaca.get_crypto_fee_activities.side_effect = lambda _after: self.fees()
+        alpaca.get_orders_since.side_effect = self._orders_since
+        alpaca.get_order.side_effect = lambda order_id: self.reports[order_id]
+        alpaca.get_crypto_fee_activities.side_effect = self.fees
 
     async def session(self, sid: str) -> None:
         """A crypto session, asleep between cycles."""
@@ -890,7 +920,7 @@ class _Venue:
             order_type=OrderType.LIMIT,
             time_in_force=TimeInForce.GTC,
             status=OrderStatus.ACCEPTED,
-            submitted_at=self.clock.last,
+            submitted_at=self.clock.now(UTC),
         )
         if recorded:
             await self.record(sid, order_id)
@@ -923,12 +953,17 @@ class _Venue:
         )  # fmt: skip
         self.reports[order_id] = old.model_copy(update={"status": OrderStatus.REPLACED})
         self.reports[new_id] = old.model_copy(
-            update={"id": new_id, "status": OrderStatus.ACCEPTED, "replaces": order_id}
+            update={
+                "id": new_id,
+                "status": OrderStatus.ACCEPTED,
+                "replaces": order_id,
+                "submitted_at": self.clock.now(UTC),
+            }
         )
 
     def execute(self, order_id: str, qty: str, price: str, rate: Decimal = CRYPTO_FEE_RATE) -> None:
         """The broker fills *qty* of the order at *price*, charging *rate*."""
-        execution = _Execution(Decimal(qty), Decimal(price), rate)
+        execution = _Execution(Decimal(qty), Decimal(price), rate, self.clock.now(UTC))
         self.executions[order_id].append(execution)
         report = self.reports[order_id]
         filled = report.filled_qty + execution.qty
@@ -954,13 +989,41 @@ class _Venue:
         notional = execution.qty * execution.price
         return (notional * execution.rate).quantize(Decimal("0.01"), ROUND_UP)
 
-    def fees(self) -> CryptoFees:
-        usd: dict[str, Decimal] = {}
-        coin = dict(self.stray_coin)
+    async def _orders_since(self, after: str, **_: object) -> list[Order]:
+        start = datetime.fromisoformat(after)
+        return [
+            o
+            for o in self.reports.values()
+            if o.id not in self.unlisted and o.submitted_at is not None and o.submitted_at > start
+        ]
+
+    async def _fee_rows(self, *_: object, params: dict[str, Any]) -> httpx.Response:
+        """A page of the posted records from the read's start on, each dated by New
+        York's day, by which they page newest first."""
+        start = datetime.fromisoformat(params["after"])
+        rows = []
         for order_id in self.posted:
-            total = sum((self._record(order_id, e) for e in self.executions[order_id]), ZERO)
-            (coin if self._bought(order_id) else usd)[order_id] = total
-        return CryptoFees(usd, coin, self.complete_after)
+            for n, e in enumerate(self.executions[order_id]):
+                day = datetime.combine(e.at.astimezone(ET), time(), tzinfo=UTC)
+                if (day if self.filters_by_date else e.at) <= start:
+                    continue
+                fee = str(-self._record(order_id, e))
+                row = {"id": f"{day:%Y%m%d}000000000::{order_id}-{n}", "order_id": order_id}
+                charged = (
+                    {"symbol": "BTCUSD", "qty": fee, "net_amount": "0"}
+                    if self._bought(order_id)
+                    else {"net_amount": fee}
+                )
+                rows.append(row | charged)
+        rows.sort(key=lambda row: row["id"], reverse=True)
+        if (token := params.get("page_token")) is not None:
+            rows = [row for row in rows if row["id"] < token]
+        return mock_response(json_data=rows[: params["page_size"]])
+
+    async def fees(self, since: datetime) -> CryptoFees:
+        read = await self.client.get_crypto_fee_activities(since)
+        cut = self.complete_after or read.complete_after
+        return CryptoFees(read.usd, self.stray_coin | read.coin, cut)
 
     def held(self) -> Decimal:
         """The coin the account holds."""
@@ -993,13 +1056,15 @@ class _Venue:
         self.execute(order_id, qty, price)
         await self.full_pass()
 
-    async def full_pass(self) -> None:
+    async def full_pass(self, *sids: str) -> None:
+        """A full pass over *sids*, as a session's cycle start runs for it alone, or
+        over every session."""
         await run_reconciliation(
             self.store,
             make_settings(),
             structlog.get_logger(),
             brokers={BrokerName.ALPACA: self.alpaca},
-            session_ids=set(self.sessions),
+            session_ids=set(sids or self.sessions),
         )
 
     async def pass_later(self) -> None:
@@ -1042,6 +1107,18 @@ class _Venue:
         return sum((t.pnl for t in trips), ZERO) - realized
 
 
+@pytest.fixture
+def venue(tracking_store: TrackingStore, monkeypatch: pytest.MonkeyPatch) -> _Venue:
+    clock = ticking_datetime(datetime.now(UTC), timedelta(microseconds=1))
+    for module in (
+        "printer.tracking._helpers",
+        "printer.core.virtual_book",
+        "printer.brokers.alpaca.reconcile",
+    ):
+        monkeypatch.setattr(f"{module}.datetime", clock)
+    return _Venue(tracking_store, mock_alpaca_client(), clock)
+
+
 class TestCryptoCoinFeeTrueUp:
     """A crypto buy's fee is taken in the coin: the book holds each fill less the
     taker estimate, the account each fill less the broker's per-execution records.
@@ -1052,13 +1129,6 @@ class TestCryptoCoinFeeTrueUp:
     0.000400003 taken in two executions the book saw as one, booked 0.003392201,
     held 0.0033922 (records of 0.000007502 and 0.000001001 against 0.000008502).
     """
-
-    @pytest.fixture
-    def venue(self, tracking_store: TrackingStore, monkeypatch: pytest.MonkeyPatch) -> _Venue:
-        clock = ticking_datetime(datetime.now(UTC), timedelta(microseconds=1))
-        for module in ("printer.tracking._helpers", "printer.core.virtual_book"):
-            monkeypatch.setattr(f"{module}.datetime", clock)
-        return _Venue(tracking_store, mock_alpaca_client(), clock)
 
     # ── When a correction applies ──
 
@@ -1160,6 +1230,32 @@ class TestCryptoCoinFeeTrueUp:
         await venue.pass_later()
 
         assert await venue.settle() == {"S": Decimal("0.009985")} == {"S": venue.held()}
+        assert await venue.coin_corrections() == []
+
+    async def test_a_part_closed_by_hand_while_it_waits_stops_it(self, venue: _Venue) -> None:
+        """The operator sells part of the position at the broker and records it: how much
+        of the fee's difference went with the part is unknown."""
+        await venue.session("S")
+        await venue.maker_buy()
+        venue.swept = Decimal("0.004")
+        await record_external_close(venue.store, "S", "BTC/USD", Decimal("47000"), qty=venue.swept)
+        venue.posted.add("b")
+
+        await venue.pass_later()
+
+        assert await venue.settle() == {"S": Decimal("0.005975")}
+        assert await venue.coin_corrections() == []
+
+    async def test_a_fill_from_before_the_fee_journal_is_left_alone(self, venue: _Venue) -> None:
+        """What it booked as its coin fee isn't on record, so nor is the difference."""
+        await venue.session("S")
+        await venue.maker_buy()
+        await venue.store._write("UPDATE fill_events SET fee = NULL, fee_in_base = NULL", ())
+        venue.posted.add("b")
+
+        await venue.pass_later()
+
+        assert await venue.settle() == {"S": Decimal("0.009975")}
         assert await venue.coin_corrections() == []
 
     async def test_a_swept_residue_never_joins_the_next_position(self, venue: _Venue) -> None:
@@ -1461,6 +1557,301 @@ class TestCryptoCoinFeeTrueUp:
         assert warning["log_level"] == "warning"
         assert await venue.settle() == {"S": Decimal("0.004975")}
         assert await venue.store.get_fee_corrections_for_replay("S") == []
+
+
+@pytest.mark.parametrize("side", [OrderSide.BUY, OrderSide.SELL])
+class TestCryptoFeeReadStart:
+    """An order that rests can fill in parts hours apart, each with its own fee record.
+    A read that starts between two of them holds part of the order's fee, never to be
+    booked as the whole.
+
+    S's order x rests and fills 0.024, then the rest. As a buy of 0.04 BTC, 0.0001 of
+    it is booked as the fee and the records are 0.000036 and 0.000024. As a sell of the
+    0.0399 S holds, at 50,000, $4.99 is booked and the records are $1.80 and $1.20.
+    """
+
+    @staticmethod
+    def _figures(side: OrderSide) -> tuple[Decimal, Decimal]:
+        """x's fee as booked at the taker rate, and by its records."""
+        if side == OrderSide.BUY:
+            return Decimal("0.0001"), Decimal("0.00006")
+        return Decimal("4.99"), Decimal("3.00")
+
+    @staticmethod
+    async def _place(venue: _Venue, side: OrderSide, *, recorded: bool = True) -> None:
+        """Place x: a sell of what a taker buy left S, or a buy."""
+        if side == OrderSide.SELL:
+            await venue.place("S", "held", OrderSide.BUY, "0.04")
+            venue.execute("held", "0.04", "46000")
+            await venue.full_pass()
+        qty = "0.04" if side == OrderSide.BUY else "0.0399"
+        await venue.place("S", "x", side, qty, recorded=recorded)
+
+    @staticmethod
+    def _fill(venue: _Venue, side: OrderSide, *, rest: bool = False) -> None:
+        """Fill x's first part, or the *rest* of it, at the maker rate."""
+        part = "0.024" if not rest else "0.016" if side == OrderSide.BUY else "0.0159"
+        venue.execute("x", part, "46000" if side == OrderSide.BUY else "50000", _MAKER)
+
+    @staticmethod
+    async def _fee(venue: _Venue, side: OrderSide) -> Decimal:
+        """x's fee in S's books, whose journals replay its ledger."""
+        assert await verify_session_ledger(venue.store, "S") == []
+        if side == OrderSide.BUY:
+            return Decimal("0.04") - await venue.book("S")
+        order = await venue.store.get_session_order("x")
+        assert order is not None
+        return order.total_fees
+
+    @staticmethod
+    async def _closes_whole(venue: _Venue, side: OrderSide) -> None:
+        """S's book is the account's, and once flat its round trips are its realized P&L."""
+        assert await venue.book("S") == venue.held()
+        if side == OrderSide.BUY:
+            await venue.sell("close", str(venue.held()), "50000")
+        assert abs(await venue.trips_gap("S")) <= Decimal("1E-8")
+
+    async def test_a_younger_sessions_pass_reads_back_to_an_older_order(
+        self, venue: _Venue, side: OrderSide
+    ) -> None:
+        """T starts between x's parts, so x is in the batch of none of its passes."""
+        booked, actual = self._figures(side)
+        await venue.session("S")
+        await self._place(venue, side)
+        self._fill(venue, side)
+        await venue.full_pass()
+        venue.clock.last += timedelta(hours=6)
+        await venue.session("T")
+        self._fill(venue, side, rest=True)
+        await venue.full_pass()
+        assert await self._fee(venue, side) == booked
+        venue.posted.add("x")
+
+        for sid in ("T", "S", "T"):
+            venue.wait()
+            await venue.full_pass(sid)
+            assert await self._fee(venue, side) == actual
+        assert len(await venue.corrections()) == 1
+        await self._closes_whole(venue, side)
+
+    @pytest.mark.parametrize("down", [False, True])
+    async def test_an_order_whose_first_record_left_the_window_keeps_its_true_fee(
+        self, venue: _Venue, side: OrderSide, down: bool
+    ) -> None:
+        """30 days on, a read starts between x's records, then after both. With Printer
+        *down* while x filled, the book dates its first fill after both."""
+        booked, actual = self._figures(side)
+        await venue.session("S")
+        await self._place(venue, side)
+        self._fill(venue, side)
+        if not down:
+            await venue.full_pass()
+        venue.clock.last += timedelta(hours=6)
+        self._fill(venue, side, rest=True)
+        await venue.full_pass()
+        assert await self._fee(venue, side) == booked
+        venue.posted.add("x")
+        await venue.pass_later()
+        assert await self._fee(venue, side) == actual
+
+        for days in (29.9, 1, 1):
+            venue.clock.last += timedelta(days=days)
+            await venue.full_pass()
+            assert await self._fee(venue, side) == actual
+        assert len(await venue.corrections()) == 1
+        await self._closes_whole(venue, side)
+
+    @pytest.mark.parametrize(("first", "rest"), [(31, 0), (20, 15)])
+    async def test_an_order_that_rested_out_of_the_batch_is_trued(
+        self, venue: _Venue, side: OrderSide, first: int, rest: int
+    ) -> None:
+        """x rests *first* days before its first part and *rest* more before the other."""
+        booked, actual = self._figures(side)
+        await venue.session("S")
+        await self._place(venue, side)
+        venue.clock.last += timedelta(days=first)
+        self._fill(venue, side)
+        await venue.full_pass()
+        venue.clock.last += timedelta(days=rest)
+        self._fill(venue, side, rest=True)
+        await venue.full_pass()
+        assert await self._fee(venue, side) == booked
+        venue.posted.add("x")
+
+        for days in (0, 16, 13, 2):  # to past 30 days after each part
+            venue.clock.last += timedelta(days=days)
+            await venue.pass_later()
+            assert await self._fee(venue, side) == actual
+        assert len(await venue.corrections()) == 1
+        await self._closes_whole(venue, side)
+
+    async def test_a_recovered_order_is_read_from_its_submission_not_its_recovery(
+        self, venue: _Venue, side: OrderSide
+    ) -> None:
+        """x's first part fills on day 1, the book recovers x on day 29, and the rest
+        fills on day 33. A read from the recovery, or from T's y of day 5, would hold the
+        second record alone."""
+        booked, actual = self._figures(side)
+        await venue.session("S")
+        await self._place(venue, side, recorded=False)
+        venue.reports["x"].client_order_id = f"{session_order_prefix('S')}x"
+        venue.clock.last += timedelta(days=1)
+        self._fill(venue, side)
+        venue.clock.last += timedelta(days=4)
+        await venue.session("T")
+        await venue.place("T", "y", OrderSide.BUY, "0.01")
+        venue.clock.last += timedelta(days=24)
+        await venue.full_pass()
+        venue.clock.last += timedelta(days=4)
+        self._fill(venue, side, rest=True)
+        venue.execute("y", "0.01", "46000", _MAKER)
+        await venue.full_pass()
+        venue.posted.add("x")
+        await venue.pass_later()
+        assert await self._fee(venue, side) == booked
+
+        venue.clock.last += timedelta(days=27)
+        await venue.full_pass()
+        assert await self._fee(venue, side) == actual
+
+    async def _two_rested(self, venue: _Venue, side: OrderSide) -> None:
+        """x fills its first part on day 1, T's z fills on day 2, and T's y is placed on
+        day 5. x's rest and y fill on day 35."""
+        await venue.session("S")
+        await self._place(venue, side)
+        venue.clock.last += timedelta(days=1)
+        self._fill(venue, side)
+        await venue.full_pass()
+        venue.clock.last += timedelta(days=1)
+        await venue.session("T")
+        await venue.place("T", "z", OrderSide.BUY, "0.02")
+        venue.execute("z", "0.01", "46000")
+        venue.execute("z", "0.01", "46000")
+        await venue.full_pass()
+        venue.clock.last += timedelta(days=3)
+        await venue.place("T", "y", OrderSide.BUY, "0.01")
+        venue.clock.last += timedelta(days=30)
+        self._fill(venue, side, rest=True)
+        venue.execute("y", "0.01", "46000", _MAKER)
+        await venue.full_pass()
+        venue.posted |= {"x", "y", "z"}
+
+    async def test_a_rested_order_the_broker_no_longer_has_keeps_its_booked_fee(
+        self, venue: _Venue, side: OrderSide
+    ) -> None:
+        """The read starts at y's submission, so it holds x's second record alone."""
+        booked, actual = self._figures(side)
+        await self._two_rested(venue, side)
+
+        async def without_x(order_id: str) -> Order:
+            if order_id == "x":
+                raise AlpacaAPIError(404, "order not found")
+            return venue.reports[order_id]
+
+        venue.alpaca.get_order.side_effect = without_x
+        with structlog.testing.capture_logs() as captured:
+            await venue.pass_later()
+
+        [unread] = [e for e in captured if e["event"] == "crypto_fee_order_read_failed"]
+        assert (unread["order_id"], unread["log_level"]) == ("x", "warning")
+        assert await self._fee(venue, side) == booked
+        assert [c.order_id for c in await venue.corrections()] == ["y"]
+
+        venue.alpaca.get_order.side_effect = lambda order_id: venue.reports[order_id]
+        await venue.pass_later()
+        assert await self._fee(venue, side) == actual
+
+    async def test_the_page_cap_leaves_out_a_rested_order_and_none_of_the_batch(
+        self, venue: _Venue, side: OrderSide, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Four records of a read that goes back to x's submission: the batch's, x's
+        second, y's, and one of z's from day 2, short of x's first."""
+        booked, _ = self._figures(side)
+        await self._two_rested(venue, side)
+        monkeypatch.setattr("printer.brokers.alpaca.client._ACTIVITIES_PAGE_SIZE", 2)
+        monkeypatch.setattr("printer.brokers.alpaca.client._ACTIVITIES_MAX_PAGES", 2)
+        await venue.place("T", "batch", OrderSide.BUY, "0.01")
+        venue.execute("batch", "0.01", "46000", _MAKER)
+        await venue.full_pass()
+        venue.posted.add("batch")
+        await venue.pass_later()
+
+        assert await self._fee(venue, side) == booked
+        assert {c.order_id for c in await venue.corrections()} == {"batch", "y"}
+
+    async def test_a_read_filtered_by_the_records_date_holds_the_first_days(
+        self, venue: _Venue, side: OrderSide
+    ) -> None:
+        """S starts and places x just after midnight UTC, still the day before in New
+        York: the first record's date is before S's start."""
+        _, actual = self._figures(side)
+        venue.filters_by_date = True
+        tomorrow = datetime.now(UTC).date() + timedelta(days=1)
+        venue.clock.last = datetime.combine(tomorrow, time(0, 30), tzinfo=UTC)
+        await venue.session("S")
+        await self._place(venue, side)
+        self._fill(venue, side)
+        await venue.full_pass()
+        venue.clock.last += timedelta(hours=30)
+        self._fill(venue, side, rest=True)
+        await venue.full_pass()
+        venue.posted.add("x")
+        await venue.pass_later()
+
+        assert await self._fee(venue, side) == actual
+
+
+class TestRestedCryptoOrders:
+    async def test_only_orders_whose_fee_can_still_change_are_read(self, venue: _Venue) -> None:
+        """Placed before the batch and filled since: S's sell, and its buy while S holds
+        the coin. Not T's buy, sold since, nor one that filled before, still works, or
+        trades a stock."""
+        for sid in ("S", "T"):
+            await venue.session(sid)
+        await venue.maker_buy("S", "filled before")
+        for sid, order_id, side in (
+            ("S", "buy", OrderSide.BUY),
+            ("S", "sell", OrderSide.SELL),
+            ("S", "working", OrderSide.BUY),
+            ("T", "sold", OrderSide.BUY),
+        ):
+            await venue.place(sid, order_id, side, "0.004")
+        await venue.store.virtual_book.record_order(
+            order_id="stock", client_order_id="ptr-stock", session_id="S",
+            strategy_name="test-strategy", symbol="AAPL", side=OrderSide.BUY,
+            qty=Decimal("1"), order_type="limit",
+        )  # fmt: skip
+        venue.wait()
+        since = venue.clock.now(UTC)
+        venue.wait()
+        for order_id in ("buy", "sell", "sold"):
+            venue.execute(order_id, "0.004", "46000", _MAKER)
+        venue.execute("working", "0.001", "46000", _MAKER)
+        await venue.store.virtual_book.record_fill_and_status(
+            "stock", Decimal("1"), Decimal("100"), "filled"
+        )
+        await venue.full_pass()
+        await venue.maker_buy("S", "placed since")
+        await venue.sell("close", str(await venue.book("T")), "47000", "T")
+
+        assert set(await venue.store.get_rested_crypto_orders(since)) == {"buy", "sell"}
+
+    async def test_a_pass_with_none_reads_from_the_batch_alone(self, venue: _Venue) -> None:
+        await venue.session("S")
+        await venue.maker_buy()
+        session = await venue.store.get_session("S")
+        assert session is not None
+        request = venue.client._http.request
+        assert isinstance(request, AsyncMock)
+        request.reset_mock()
+
+        await venue.pass_later()
+
+        venue.alpaca.get_order.assert_not_awaited()
+        [read] = request.await_args_list
+        assert (
+            read.kwargs["params"]["after"] == (session.started_at - timedelta(days=2)).isoformat()
+        )
 
 
 class TestAlpacaPassFailures:

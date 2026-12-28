@@ -87,12 +87,6 @@ _CA_LOOKBACK = timedelta(days=30)
 # wide enough to bridge a holiday-shifted OCC expiry date.
 _EXPIRY_BAR_LOOKBACK_DAYS = 5
 
-# CFEE records post seconds after their fills, so this only needs to cover
-# downtime, stop/resume gaps and a coin correction held back while a sell of the
-# coin works; the bound keeps the read under the activities page cap for longer.
-# An order whose records age out of it keeps its estimated fee.
-_FEE_LOOKBACK = timedelta(days=30)
-
 # Orphans are recovered within one full pass of creation, so the order fetch
 # only needs to cover downtime and stop/resume gaps — not the oldest session's
 # lifetime. Anything older surfaces as position drift.
@@ -277,7 +271,7 @@ async def _reconcile_alpaca_sessions(
     if not full:
         return
 
-    await _true_up_crypto_fees(vbook, broker, sessions, oldest_start, all_orders, log)
+    await _true_up_crypto_fees(vbook, broker, sessions, order_after, all_orders, log)
 
     broker_infos = _build_orphan_broker_infos(all_orders)
     for sid, session in sessions.items():
@@ -300,7 +294,7 @@ async def _true_up_crypto_fees(
     vbook: VirtualBook,
     broker: AlpacaBroker,
     sessions: dict[str, Session],
-    oldest_start: datetime,
+    order_after: datetime,
     all_orders: list[Order],
     log: structlog.stdlib.BoundLogger,
 ) -> None:
@@ -309,28 +303,44 @@ async def _true_up_crypto_fees(
     Alpaca doesn't report fees on orders, so every crypto fill books the taker-rate
     estimate; the fee records carry each execution's actual per order_id
     (live-verified; equity FEE rows are daily aggregates and stay estimated). A
-    sell's dollars true up its fees, a buy's coin its position. From a read the
-    page cap cut, only the orders of this pass's batch submitted from its cut are
-    trued. Full passes only — fee bookkeeping doesn't need the fast-tick cadence.
+    sell's dollars true up its fees, a buy's coin its position. Full passes only —
+    fee bookkeeping doesn't need the fast-tick cadence.
+
+    An order is trued only from a read that holds all its records. They are all
+    dated after its submission, so the read covers *all_orders*, the batch submitted
+    after *order_after*, and starts further back for an order that rested out of the
+    batch and has filled since. One the page cap cut covers the orders submitted from
+    its cut.
     """
     if not any(MarketType.CRYPTO in s.market_types for s in sessions.values()):
         return
-    fee_after = max(oldest_start, datetime.now(UTC) - _FEE_LOOKBACK)
+    # A rested order's submission time comes from the broker: the books date a
+    # recovered order by its recovery. An order that can't be read is left out.
+    orders, since = list(all_orders), order_after
+    for order_id in await vbook.store.get_rested_crypto_orders(order_after):
+        try:
+            order = await broker.get_order(order_id)
+        except Exception as e:
+            log.warning("crypto_fee_order_read_failed", order_id=order_id, error=error_text(e))
+            continue
+        if order.submitted_at is not None:
+            orders.append(order)
+            since = min(since, order.submitted_at)
     try:
-        fees = await broker.get_crypto_fee_activities(fee_after.isoformat())
+        fees = await broker.get_crypto_fee_activities(since)
     except Exception as e:
         log.warning("crypto_fee_activities_failed", error=error_text(e))
         return
-    usd, coin = fees.usd, fees.coin
-    if (cut := fees.complete_after) is not None:
-        # An order's records are all dated after its submission, so from the cut
-        # on they were read whole. An order not in the batch has no submission
-        # time to go by (orders.created_at is an orphan's recovery time).
-        whole = {o.id for o in all_orders if o.submitted_at is not None and o.submitted_at >= cut}
-        usd = {k: v for k, v in usd.items() if k in whole}
-        coin = {k: v for k, v in coin.items() if k in whole}
-        if not usd and not coin:
-            log.warning("crypto_fee_activities_page_cap", complete_after=cut.isoformat())
+    cut = fees.complete_after
+    whole = {
+        o.id
+        for o in orders
+        if cut is None or (o.submitted_at is not None and o.submitted_at >= cut)
+    }
+    usd = {k: v for k, v in fees.usd.items() if k in whole}
+    coin = {k: v for k, v in fees.coin.items() if k in whole}
+    if cut is not None and not usd and not coin:
+        log.warning("crypto_fee_activities_page_cap", complete_after=cut.isoformat())
     corrected = 0
     for correct, actuals in ((vbook.correct_fill_fee, usd), (vbook.correct_coin_fee, coin)):
         for order_id, actual in actuals.items():

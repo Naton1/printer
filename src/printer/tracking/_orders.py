@@ -490,6 +490,21 @@ class OrdersMixin(OrderVersionsMixin):
         rows = await cursor.fetchall()
         return [row_to_order(r) for r in rows]
 
+    async def get_rested_crypto_orders(self, since: datetime) -> list[str]:
+        """IDs of the crypto orders recorded before *since* that last filled after it
+        and whose booked fee can still change: done, and a sell, or a buy whose coin the
+        session holds."""
+        ph, statuses = _in_clause(TERMINAL_ORDER_STATUSES)
+        cursor = await self._conn.execute(
+            "SELECT o.order_id FROM orders o JOIN session_positions p "
+            "ON p.session_id = o.session_id AND p.symbol = o.symbol "
+            f"WHERE o.symbol LIKE '%/%' AND o.status IN ({ph}) "
+            "AND o.created_at < ? AND o.filled_at >= ? "
+            "AND (o.side = 'sell' OR CAST(p.qty AS REAL) > 0)",
+            (*statuses, _ts(since), _ts(since)),
+        )
+        return [row["order_id"] for row in await cursor.fetchall()]
+
     async def get_unchecked_replaced_orders(
         self, session_ids: set[str] | None = None
     ) -> list[OrderLog]:

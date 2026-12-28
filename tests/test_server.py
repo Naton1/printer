@@ -6812,17 +6812,24 @@ class TestReplacePartFilled:
         assert row is not None and row.status not in TERMINAL_ORDER_STATUSES
 
     async def _repriced_twice(
-        self, state: StockServerState, b_totals: tuple[str, str], c_totals: tuple[str, str]
+        self,
+        state: StockServerState,
+        b_totals: tuple[str, str],
+        c_totals: tuple[str, str],
+        *,
+        side: OrderSide = OrderSide.BUY,
+        qty: str = "20",
+        filled: str = "7",
     ) -> None:
-        """Buy 20, 7 fill @ $12.00 and are booked; with no pass after, it is re-priced
-        to b and b to c, which reads back canceled. b and c end at their (filled,
-        average) totals, which carry the fills before them."""
-        a = self._order("a", limit="12.00")
+        """Order *qty*, of which *filled* fill @ $12.00 and are booked; with no pass after,
+        it is re-priced to b and b to c, which reads back canceled. b and c end at their
+        (filled, average) totals, which carry the fills before them."""
+        a = self._order("a", side=side, qty=qty, limit="12.00")
         await self._place(state, a)
-        part = self._filled(a, "7", "12.00", OrderStatus.PARTIALLY_FILLED)
-        await _reconcile_test_session(state, [part])
         partly = OrderStatus.PARTIALLY_FILLED
-        b = self._order("b", filled="7", avg="12.00", status=partly, limit="11.90", replaces="a")
+        part = self._filled(a, filled, "12.00", partly)
+        await _reconcile_test_session(state, [part])
+        b = part.model_copy(update={"id": "b", "limit_price": Decimal("11.90"), "replaces": "a"})
         await self._replace(state, "a", b, limit_price=11.90)
         c = self._filled(b, *b_totals, partly).model_copy(
             update={"id": "c", "limit_price": Decimal("11.75"), "replaces": "b"}
@@ -6831,7 +6838,7 @@ class TestReplacePartFilled:
         _simulate_broker_cancels(
             state,
             before={
-                "a": self._filled(a, "7", "12.00", OrderStatus.REPLACED),
+                "a": self._filled(a, filled, "12.00", OrderStatus.REPLACED),
                 "b": self._filled(b, *b_totals, OrderStatus.REPLACED),
             },
             after={"c": self._filled(c, *c_totals, OrderStatus.CANCELED)},
@@ -6867,6 +6874,42 @@ class TestReplacePartFilled:
         await _reconcile_test_session(state, [])
         assert await self._booked(tracking_store) == booked
         assert await self._held(state) == Decimal("12")
+
+    async def test_a_cancel_after_two_reprices_of_a_sell_books_every_fee_once(
+        self, tracking_store: TrackingStore
+    ) -> None:
+        """Hold 2000 @ $11.00, sell 2000: a takes 700 @ $12.00, b 300 @ $11.80 (1000 @
+        $11.94 in its totals) and c 200 @ $11.70 (1200 @ $11.90). Regulatory fees are
+        $0.31 on a's totals, $0.45 on b's and $0.52 on c's: each order pays what its own
+        fills add."""
+        state = await self._state(tracking_store)
+        await self._place(
+            state,
+            self._order("buy", qty="2000", filled="2000", avg="11.00", status=OrderStatus.FILLED),
+        )
+        await self._repriced_twice(
+            state,
+            ("1000", "11.94"),
+            ("1200", "11.90"),
+            side=OrderSide.SELL,
+            qty="2000",
+            filled="700",
+        )
+
+        await cancel_order(order_id="c", ctx=make_ctx(state))
+
+        events = await tracking_store.get_fill_events("test-session", symbols=["XYZ"])
+        assert {e.order_id: (e.fill_qty, e.fill_price, e.fee) for e in events} == {
+            "buy": (Decimal("2000"), Decimal("11.00"), ZERO),
+            "a": (Decimal("700"), Decimal("12.00"), Decimal("0.31")),
+            "b": (Decimal("300"), Decimal("11.80"), Decimal("0.14")),
+            "c": (Decimal("200"), Decimal("11.70"), Decimal("0.07")),
+        }
+        pos = await state.virtual_book.get_position("test-session", "XYZ")
+        assert pos is not None
+        # 700 x $1.00 + 300 x $0.80 + 200 x $0.70, less $0.52 of fees.
+        assert (pos.qty, pos.realized_pnl) == (Decimal("800"), Decimal("1079.48"))
+        assert await verify_session_ledger(tracking_store, "test-session") == []
 
     async def test_a_close_after_two_reprices_sells_the_whole_position(
         self, tracking_store: TrackingStore

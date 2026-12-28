@@ -73,6 +73,11 @@ _INCOME_ACTIVITY_TYPES = (
 _POS_QTY = re.compile(r"Pos QTY:\s*(-?\d+(?:\.\d+)?)")
 _REC_DATE = re.compile(r"Rec Date:\s*(\d{4}-\d{2}-\d{2})")
 
+# A fee record carries the day of its execution, perhaps New York's, as 00:00 UTC, which
+# is up to 29 hours before the execution. Records page by that day, and whether ``after``
+# compares it or the creation time is unverified.
+_FEE_DATE_SLACK = timedelta(days=2)
+
 _CORPORATE_ACTIONS_URL = "https://data.alpaca.markets/v1/corporate-actions"
 _TRADING_BASE_PAPER = "https://paper-api.alpaca.markets"
 _TRADING_BASE_LIVE = "https://api.alpaca.markets"
@@ -83,8 +88,8 @@ class CryptoFees(NamedTuple):
 
     usd: dict[str, Decimal]  # charged in dollars: a sell's
     coin: dict[str, Decimal]  # taken in the coin: a buy's
-    # None for a whole read. When the page cap cut it: from when every order's
-    # records are in it whole (see get_crypto_fee_activities).
+    # When the page cap cut the read: the submission time from which an order's sums
+    # are whole. None when it didn't: they are from the read's *since*.
     complete_after: datetime | None
 
 
@@ -481,8 +486,9 @@ class AlpacaClient(AsyncHttpClient):
             params["page_token"] = data[-1]["id"]
         return rows, True
 
-    async def get_crypto_fee_activities(self, after: str) -> CryptoFees:
-        """Actual crypto fees (CFEE) per order_id since *after* (ISO date), summed.
+    async def get_crypto_fee_activities(self, since: datetime) -> CryptoFees:
+        """Actual crypto fees (CFEE) per order_id, summed: whole for an order
+        submitted after *since*, while an older one's first records can be missing.
 
         The broker files one record per execution under the order that took it. A
         coin record (``symbol`` set) takes its fee in the coin as a negative
@@ -491,12 +497,10 @@ class AlpacaClient(AsyncHttpClient):
 
         Rows page newest day first, by an id that leads with the record's date
         (``YYYYMMDD``) but in no time order within a day. So a read the page cap
-        cut holds every day after the date in its last row's id whole:
-        ``complete_after`` is 00:00 UTC two days after that date (the record date
-        may be New York's), and only an order submitted from then has its sums
-        complete.
+        cut holds every day after the date in its last row's id whole, and only an
+        order submitted from ``complete_after`` has its sums whole.
         """
-        rows, capped = await self._get_activities("CFEE", after)
+        rows, capped = await self._get_activities("CFEE", (since - _FEE_DATE_SLACK).isoformat())
         usd: dict[str, Decimal] = {}
         coin: dict[str, Decimal] = {}
         for item in rows:
@@ -510,7 +514,7 @@ class AlpacaClient(AsyncHttpClient):
         complete_after = None
         if capped:
             last_day = datetime.strptime(rows[-1]["id"][:8], "%Y%m%d").replace(tzinfo=UTC)
-            complete_after = last_day + timedelta(days=2)
+            complete_after = last_day + _FEE_DATE_SLACK
         return CryptoFees(usd, coin, complete_after)
 
     async def get_income_activities(self, after: str) -> list[IncomeActivity]:

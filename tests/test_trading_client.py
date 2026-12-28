@@ -539,7 +539,7 @@ class TestAlpacaClientCryptoFeeActivities:
                 ]
             )
         )
-        fees = await client.get_crypto_fee_activities("2026-10-22")
+        fees = await client.get_crypto_fee_activities(datetime(2026, 10, 22, tzinfo=UTC))
         assert fees == CryptoFees(
             usd={"s1": Decimal("0.27")},
             coin={"b1": Decimal("0.000005441"), "b2": Decimal("0.000025")},
@@ -1054,12 +1054,14 @@ class TestAlpacaClientCryptoFeeActivitiesPagination:
             side_effect=[_mock_response(json_data=page1), _mock_response(json_data=page2)]
         )
 
-        fees = await client.get_crypto_fee_activities("2026-01-01")
+        fees = await client.get_crypto_fee_activities(datetime(2026, 1, 3, 9, 30, tzinfo=UTC))
 
         assert fees == CryptoFees({"o1": Decimal("101.00"), "o2": Decimal("3.00")}, {}, None)
         assert client._http.request.await_count == 2
         second_params = client._http.request.await_args_list[1].kwargs["params"]
         assert second_params["page_token"] == "row-99"
+        # Two days early: a record's date can be the day before its execution's.
+        assert second_params["after"] == "2026-01-01T09:30:00+00:00"
 
     async def test_page_cap_returns_its_sums_complete_from_two_days_after_its_last_day(
         self,
@@ -1080,7 +1082,7 @@ class TestAlpacaClientCryptoFeeActivitiesPagination:
         ]
         client._http.request = AsyncMock(side_effect=pages)
 
-        fees = await client.get_crypto_fee_activities("2026-10-22")
+        fees = await client.get_crypto_fee_activities(datetime(2026, 10, 22, tzinfo=UTC))
 
         assert fees == CryptoFees(
             {f"o{p}": Decimal("100.00") for p in range(10)},

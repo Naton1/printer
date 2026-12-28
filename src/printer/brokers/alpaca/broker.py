@@ -9,6 +9,7 @@ protocols; the HTTP client is a private implementation detail.
 
 from __future__ import annotations
 
+from datetime import datetime
 from decimal import ROUND_DOWN, Decimal
 from typing import Any
 
@@ -328,9 +329,10 @@ class AlpacaBroker:
         del symbol
         await self._client.cancel_order(order_id)
 
-    async def get_crypto_fee_activities(self, after: str) -> CryptoFees:
-        """Actual crypto fees per order_id since *after* — see the client."""
-        return await self._client.get_crypto_fee_activities(after)
+    async def get_crypto_fee_activities(self, since: datetime) -> CryptoFees:
+        """Actual crypto fees per order_id, whole for orders submitted after *since* —
+        see the client."""
+        return await self._client.get_crypto_fee_activities(since)
 
     async def get_income_activities(self, after: str) -> list[IncomeActivity]:
         """Executed dividend and distribution payments since *after* — see the client."""

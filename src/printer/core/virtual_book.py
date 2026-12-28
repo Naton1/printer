@@ -989,7 +989,8 @@ class VirtualBook:
         difference flows into realized P&L (recorded fees reduced it, so a lower
         actual gives the overage back). Skipped while fees can still accrue:
         an order still working, or a replaced one whose final fills aren't
-        settled (a late fill would book its estimate over the true-up).
+        settled (a late fill would book its estimate over the true-up). A no-op for
+        an order with no booked fill (one that filled after a pause ended its polling).
         """
         # Read outside the lock only to identify the position key.
         order = await self._store.get_session_order(order_id)
@@ -998,7 +999,7 @@ class VirtualBook:
         async with self._fill_locks[(order.session_id, order.symbol)]:
             # Re-read under lock so the check runs against fresh state (mirrors record_fill).
             order = await self._store.get_session_order(order_id)
-            if order is None or not _fees_final(order):
+            if order is None or not _fees_final(order) or order.filled_at is None:
                 return False
             recorded = order.total_fees
             corrected = actual_fee + await self._store.get_opening_fees(order_id)
