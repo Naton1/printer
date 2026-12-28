@@ -813,6 +813,16 @@ class TestSettlement:
 
 
 class TestLiquidation:
+    async def _stopped(self, state: PredictionServerState) -> StrategyManager:
+        """A manager over the venue, the session stopped."""
+        await state.tracker.complete_session(SESSION, SessionStatus.STOPPED)
+        manager = StrategyManager(
+            state.settings, state.tracker, credentials={}, clear_refs_fd=None, refused_keys={}
+        )
+        host = mock_mcp_host(kalshi=cast(AsyncMock, state.broker))
+        manager.configure_mcp(RunContextRegistry(), "http://test-mcp", host=host)
+        return manager
+
     async def test_liquidating_a_session_flattens_it_and_the_account(
         self, exchange: _Exchange, state: PredictionServerState
     ) -> None:
@@ -820,15 +830,34 @@ class TestLiquidation:
         exchange.book(yes={"0.35": "50.00"}, no={"0.60": "6.00"})
         await _place(state, 6, 0.40)
         await _place(state, 5, 0.30)
-        await state.tracker.complete_session(SESSION, SessionStatus.STOPPED)
+        manager = await self._stopped(state)
         exchange.tape(_print("0.29", "2.00", after=20))
-        manager = StrategyManager(
-            state.settings, state.tracker, credentials={}, clear_refs_fd=None, refused_keys={}
-        )
-        host = mock_mcp_host(kalshi=cast(AsyncMock, state.broker))
-        manager.configure_mcp(RunContextRegistry(), "http://test-mcp", host=host)
 
         result = await manager.liquidate_session(SESSION)
+
+        assert result == LiquidationResult(closed=1, cancel_failed=[], close_failed={})
+        assert await _held(state) == ZERO
+        assert await state.broker.get_positions() == []
+        assert await state.tracker.get_working_sim_orders() == []
+
+    @pytest.mark.parametrize("delete", [False, True], ids=["liquidate", "delete"])
+    async def test_an_order_the_book_never_recorded_goes_too(
+        self,
+        exchange: _Exchange,
+        state: PredictionServerState,
+        monkeypatch: pytest.MonkeyPatch,
+        delete: bool,
+    ) -> None:
+        """The book is empty: the venue filled 4 of the session's order, whose save failed."""
+        exchange.book(yes={"0.35": "50.00"}, no={"0.60": "4.00"})
+        with monkeypatch.context() as patched:
+            failing = AsyncMock(side_effect=RuntimeError("database or disk is full"))
+            patched.setattr(state.virtual_book, "record_order", failing)
+            await _place(state, 10, 0.40)
+        manager = await self._stopped(state)
+
+        run = manager.delete_session if delete else manager.liquidate_session
+        result = await run(SESSION)
 
         assert result == LiquidationResult(closed=1, cancel_failed=[], close_failed={})
         assert await _held(state) == ZERO

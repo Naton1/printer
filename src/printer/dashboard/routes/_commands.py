@@ -190,7 +190,7 @@ async def liquidate_session(manager: StrategyManager, session_id: str) -> Liquid
 
 def _mark(result: LiquidationResult, symbol: str) -> str:
     """The mark on a position still held whose close is working at the broker or may have
-    gone through there, or that was sent none because the broker couldn't be read."""
+    gone through there, or that was sent none, and why."""
     if result.close_failed.get(symbol, "") is None:
         return (
             " (its close may have gone through: check the broker before trying again; if it "
@@ -198,7 +198,15 @@ def _mark(result: LiquidationResult, symbol: str) -> str:
         )
     if symbol in result.left_unread:
         return " (no close sent: the broker couldn't be read after its order was cancelled)"
-    return " (closing order already placed)" if symbol in result.left_working else ""
+    if symbol in result.left_working:
+        return " (closing order already placed)"
+    if symbol in result.left_unconfirmed:
+        return (
+            " (no close sent: Printer just found the order that opened it, and couldn't confirm "
+            "that the account still holds all of it; if you closed it at the broker, record that "
+            "with printer ctl record-close before trying again)"
+        )
+    return ""
 
 
 def _held_positions(result: LiquidationResult) -> str:

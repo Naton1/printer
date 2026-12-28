@@ -1269,6 +1269,7 @@ def _torn_down(
     held: tuple[str, ...] = (),
     left_open: Mapping[str, str] | None = None,
     left_working: tuple[str, ...] = (),
+    left_unconfirmed: tuple[str, ...] = (),
     left_unread: tuple[str, ...] = (),
     maybe_opened: tuple[str, ...] = (),
 ) -> LiquidationResult:
@@ -1280,6 +1281,7 @@ def _torn_down(
         held=list(held),
         left_open={symbol: Decimal(qty) for symbol, qty in (left_open or {}).items()},
         left_working=list(left_working),
+        left_unconfirmed=list(left_unconfirmed),
         left_unread=list(left_unread),
         maybe_opened=list(maybe_opened),
     )
@@ -1293,6 +1295,11 @@ _KEPT = (
 _YES = "KXEXMPL-27JAN01-T1:yes"
 _WASH = "potential wash trade detected. use complex orders"
 _PLACED = " (closing order already placed)"
+_UNCONFIRMED = (
+    " (no close sent: Printer just found the order that opened it, and couldn't confirm that the "
+    "account still holds all of it; if you closed it at the broker, record that with printer ctl "
+    "record-close before trying again)"
+)
 _LEFT_OPEN = f"Sent 2 closing orders; still held: AAPL 10{_PLACED}, XYZ -5{_PLACED}"
 _UNREAD = " (no close sent: the broker couldn't be read after its order was cancelled)"
 _IN_DOUBT = (
@@ -1461,6 +1468,15 @@ _TEARDOWN_FAILURES: list[tuple[str, object, int, str | dict[str, str]]] = [
         {
             "delete_session": "Nothing deleted: positions still open: AAPL",
             "liquidate_session": "Sent 1 closing order; still held: AAPL 10",
+        },
+    ),
+    (
+        "left-unconfirmed",
+        _torn_down(closed=0, left_open={"AAPL": "10"}, left_unconfirmed=("AAPL",)),
+        409,
+        {
+            "delete_session": f"Nothing deleted: positions still open: AAPL{_UNCONFIRMED}",
+            "liquidate_session": f"Sent 0 closing orders; still held: AAPL 10{_UNCONFIRMED}",
         },
     ),
     ("in-progress", LiquidationInProgressError("already <running>"), 409, "already <running>"),

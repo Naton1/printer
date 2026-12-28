@@ -1463,6 +1463,14 @@ class VirtualBook:
         """Every broker's persistent drift as of its latest pass: the symbols, sorted."""
         return sorted({s for symbols in self._standing_drifts.values() for s in symbols})
 
+    def account_holds(self, position: Position) -> bool:
+        """Whether the account held all that the books hold in *position*'s symbol, on its
+        broker's latest full pass."""
+        return all(
+            position.symbol not in drifts or drifts[position.symbol][0] * position.qty >= ZERO
+            for drifts in self._previous_drifts.values()
+        )
+
     def should_evaluate_corporate_action(self, symbol: str, drift: Decimal) -> bool:
         """True unless this exact drift state was already evaluated with no match."""
         return self._ca_no_action.get(symbol) != drift
