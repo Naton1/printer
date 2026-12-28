@@ -492,10 +492,8 @@ async def _script(store: TrackingStore, alpaca: AlpacaBroker) -> None:
 
     # A sell re-priced; the broker had filled part of the original first.
     await order("sell", "AAPL", OrderSide.SELL, "5", order_type="limit", limit_price=Decimal("160"))
-    original = await store.get_session_order("sell")
-    assert original is not None
     await vbook.record_replacement(
-        original,
+        "sell",
         "sell-2",
         "ptr-sell-2",
         qty=Decimal("5"),
@@ -508,9 +506,6 @@ async def _script(store: TrackingStore, alpaca: AlpacaBroker) -> None:
         extended_hours=False,
         cycle_id=None,
         risk_price=None,
-        filled_qty=Decimal("0"),
-        filled_avg_price=None,
-        total_fees=Decimal("0"),
     )
     broker.show(
         "sell",

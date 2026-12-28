@@ -663,18 +663,13 @@ class TestCryptoFeeTrueUpOfReplacements:
         )
 
     @staticmethod
-    async def _replace(
-        store: TrackingStore, replaced: str, new: str, *, filled: str, avg: str, fees: str
-    ) -> None:
-        """Record the replace as the replace tool does, at the broker's answer's fills."""
-        original = await store.get_session_order(replaced)
-        assert original is not None
+    async def _replace(store: TrackingStore, replaced: str, new: str) -> None:
+        """Record the replace as the replace tool does."""
         await store.virtual_book.record_replacement(
-            original, new, f"ptr-{new}", qty=Decimal("0.06"), order_type="limit",
+            replaced, new, f"ptr-{new}", qty=Decimal("0.06"), order_type="limit",
             limit_price=Decimal("40500"), stop_price=None, trail_percent=None,
             time_in_force="gtc", expires_at=None, extended_hours=None, cycle_id=None,
-            risk_price=None, filled_qty=Decimal(filled), filled_avg_price=Decimal(avg),
-            total_fees=Decimal(fees),
+            risk_price=None,
         )  # fmt: skip
 
     async def _sell_replaced(self, store: TrackingStore, alpaca: AsyncMock) -> None:
@@ -692,7 +687,7 @@ class TestCryptoFeeTrueUpOfReplacements:
             )
         part = _sell("s", "0.024", "41000", OrderStatus.PARTIALLY_FILLED)
         await self._pass(store, alpaca, [part], {})
-        await self._replace(store, "s", "s2", filled="0.024", avg="41000", fees="2.46")
+        await self._replace(store, "s", "s2")
 
     @staticmethod
     def _s_replaced(filled: str = "0.024") -> Order:
@@ -746,7 +741,7 @@ class TestCryptoFeeTrueUpOfReplacements:
         await self._sell_replaced(tracking_store, alpaca)
         s2_part = _sell("s2", "0.04", "40920", OrderStatus.PARTIALLY_FILLED, replaces="s")
         await self._pass(tracking_store, alpaca, [self._s_replaced(), s2_part], {})
-        await self._replace(tracking_store, "s2", "s3", filled="0.04", avg="40920", fees="4.09")
+        await self._replace(tracking_store, "s2", "s3")
         s2_replaced = s2_part.model_copy(update={"status": OrderStatus.REPLACED})
         s3 = _sell("s3", "0.06", "40780", OrderStatus.FILLED, replaces="s2")
         orders = [self._s_replaced(), s2_replaced, s3]
@@ -939,17 +934,13 @@ class _Venue:
             order_type="limit",
         )
 
-    async def replace(self, order_id: str, new_id: str, *, carried: str) -> None:
-        """Replace a working buy, the broker's answer carrying *carried* of its fills."""
-        original = await self.store.get_session_order(order_id)
-        assert original is not None
+    async def replace(self, order_id: str, new_id: str) -> None:
+        """Replace a working buy."""
         old = self.reports[order_id]
         await self.store.virtual_book.record_replacement(
-            original, new_id, f"ptr-{new_id}", qty=old.qty or ZERO, order_type="limit",
+            order_id, new_id, f"ptr-{new_id}", qty=old.qty or ZERO, order_type="limit",
             limit_price=None, stop_price=None, trail_percent=None, time_in_force="gtc",
             expires_at=None, extended_hours=None, cycle_id=None, risk_price=None,
-            filled_qty=Decimal(carried), filled_avg_price=old.filled_avg_price,
-            total_fees=ZERO,
         )  # fmt: skip
         self.reports[order_id] = old.model_copy(update={"status": OrderStatus.REPLACED})
         self.reports[new_id] = old.model_copy(
@@ -1357,7 +1348,7 @@ class TestCryptoCoinFeeTrueUp:
     async def test_a_replaced_buy_is_trued_once_its_late_fill_is_booked(
         self, venue: _Venue
     ) -> None:
-        """b1 rests 0.004, then 0.001 more the replace's answer misses, and is
+        """b1 rests 0.004, then 0.001 more that no pass has booked, and is
         replaced by b2, which rests the last 0.005: records of 0.000006, 0.0000015
         and 0.0000075, each under the order that took it. Trued while b1's late fill
         is unbooked, b1 would be trued short of it and its estimate would stay."""
@@ -1366,7 +1357,7 @@ class TestCryptoCoinFeeTrueUp:
         venue.execute("b1", "0.004", "46000", _MAKER)
         await venue.full_pass()
         venue.execute("b1", "0.001", "46000", _MAKER)
-        await venue.replace("b1", "b2", carried="0.004")
+        await venue.replace("b1", "b2")
         assert venue.reports["b1"].filled_qty == Decimal("0.005")
         venue.execute("b2", "0.005", "46000", _MAKER)
         venue.posted |= {"b1", "b2"}

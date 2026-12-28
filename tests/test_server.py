@@ -7025,6 +7025,38 @@ class TestReplacePartFilled:
         assert await self._held(state) == Decimal("10")
         assert await verify_session_ledger(tracking_store, "test-session") == []
 
+    async def test_a_report_older_than_the_one_that_settled_it_changes_nothing(
+        self, tracking_store: TrackingStore
+    ) -> None:
+        """A cancel's read-back reads a still ending, with 4 filled. Before the answer
+        arrives a ends at 7 and a pass settles it. b took nothing and books nothing."""
+        state = await self._state(tracking_store)
+        a = self._order("a", limit="12.00")
+        await self._place(state, a)
+        b = self._order("b", limit="11.90", replaces="a")
+        await self._replace(state, "a", b, limit_price=11.90)
+        behind = self._filled(a, "4", "12.00", OrderStatus.PENDING_REPLACE)
+        reading, resume = asyncio.Event(), asyncio.Event()
+
+        async def get_order(order_id: str) -> Order:
+            if order_id == "a":
+                reading.set()
+                await resume.wait()
+                return behind
+            return self._filled(b, "7", "12.00", OrderStatus.CANCELED)
+
+        state.broker.get_order.side_effect = get_order
+        cancel = asyncio.create_task(cancel_order(order_id="b", ctx=make_ctx(state)))
+        await reading.wait()
+        partly = self._filled(b, "7", "12.00", OrderStatus.PARTIALLY_FILLED)
+        replaced = self._filled(a, "7", "12.00", OrderStatus.REPLACED)
+        await _reconcile_test_session(state, [replaced, partly])
+        resume.set()
+        await cancel
+
+        assert await self._fills(tracking_store, "b") == []
+        assert await self._held(state) == Decimal("7")
+
     async def test_a_fill_landing_while_a_replace_waits_is_checked_once(
         self, tracking_store: TrackingStore
     ) -> None:

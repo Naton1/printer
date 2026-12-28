@@ -8,11 +8,12 @@ import re
 import socket
 import uuid
 import weakref
+from collections import defaultdict
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping
 from contextlib import asynccontextmanager, contextmanager, suppress
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta, tzinfo
-from decimal import Decimal
+from decimal import ROUND_UP, Decimal
 from functools import cache
 from html import unescape
 from pathlib import Path
@@ -44,6 +45,7 @@ from printer.agents.sleep.relevance import EmbeddingGate
 from printer.brokers import SessionBrokers
 from printer.brokers.alpaca.broker import AlpacaBroker
 from printer.brokers.alpaca.client import CryptoFees
+from printer.brokers.alpaca.fees import CRYPTO_FEE_RATE, CRYPTO_QTY_QUANTUM
 from printer.brokers.kalshi.broker import KalshiBroker
 from printer.config import RiskLimits, Settings
 from printer.core.manager import StrategyManager
@@ -106,6 +108,7 @@ from printer.tracking.models import (
 from printer.tracking.store import TrackingStore
 from printer.trading.market_data import MarketDataProtocol
 from printer.trading.models import (
+    TERMINAL_ORDER_STATUSES,
     AccountSummary,
     Bar,
     MarketClock,
@@ -753,6 +756,103 @@ def alpaca_broker_over(
         base_url="https://broker.test", transport=httpx.MockTransport(routes)
     )
     return broker
+
+
+class AlpacaOrders:
+    """Alpaca's order API for a real ``AlpacaBroker``: the orders it was sent and what their
+    fills left in the account.
+
+    A replacement names the order it replaced and carries that order's fills in its own
+    totals. A market order fills right after its answer. Once an order is placed or replaced,
+    ``on_accept`` runs: a response it returns goes out in place of the answer.
+    """
+
+    def __init__(self) -> None:
+        self.broker = alpaca_broker_over(self)
+        self.orders: dict[str, dict[str, Any]] = {}
+        self.held: defaultdict[str, Decimal] = defaultdict(Decimal)
+        self.fee_records: list[dict[str, str]] = []
+        self.crypto_fee_rate = CRYPTO_FEE_RATE
+        self.on_accept = AsyncMock(return_value=None)
+        self.fills_as_replaced = False
+
+    @property
+    def account(self) -> dict[str, Decimal]:
+        """The positions the account holds."""
+        return {symbol: qty for symbol, qty in self.held.items() if qty}
+
+    def _add(self, terms: dict[str, Any]) -> dict[str, Any]:
+        order = terms | {
+            "id": f"order-{len(self.orders) + 1}",
+            "submitted_at": datetime.now(UTC).isoformat(),
+        }
+        self.orders[order["id"]] = order
+        return order
+
+    def fill(self, order_id: str, qty: str, price: str) -> None:
+        order, new, at = self.orders[order_id], Decimal(qty), Decimal(price)
+        before = Decimal(order["filled_qty"])
+        total = before + new
+        cost = before * Decimal(order["filled_avg_price"] or 0) + new * at
+        order["filled_qty"], order["filled_avg_price"] = str(total), str(cost / total)
+        order["status"] = "filled" if total == Decimal(order["qty"]) else "partially_filled"
+        symbol, buy = order["symbol"], order["side"] == "buy"
+        self.held[symbol] += new if buy else -new
+        if "/" not in symbol:
+            return
+        if buy:
+            fee = (new * self.crypto_fee_rate).quantize(CRYPTO_QTY_QUANTUM, ROUND_UP)
+            self.held[symbol] -= fee
+            charged = {"symbol": symbol.replace("/", ""), "qty": str(-fee), "price": price}
+        else:
+            cents = (new * at * self.crypto_fee_rate).quantize(Decimal("0.01"), ROUND_UP)
+            charged = {"net_amount": str(-cents)}
+        filed = {"id": f"fee-{len(self.fee_records)}", "order_id": order_id}
+        self.fee_records.append(filed | charged)
+
+    async def __call__(self, request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content or "{}")
+        match request.method, request.url.path.removeprefix("/v2/").split("/"):
+            case "GET", ["orders"]:
+                return httpx.Response(200, json=[*reversed(self.orders.values())])
+            case "GET", ["orders", order_id]:
+                return httpx.Response(200, json=self.orders[order_id])
+            case "GET", ["positions"]:
+                values = ("market_value", "cost_basis", "current_price", "avg_entry_price")
+                priced = dict.fromkeys(values, "1") | {"unrealized_pl": "0"}
+                held = [
+                    priced | {"symbol": s, "qty": str(q), "side": "long" if q > 0 else "short"}
+                    for s, q in self.account.items()
+                ]
+                return httpx.Response(200, json=held)
+            case "GET", ["account", "activities"]:
+                fees = request.url.params["activity_types"] == "CFEE"
+                return httpx.Response(200, json=self.fee_records if fees else [])
+            case "POST", ["orders"]:
+                unfilled = {"filled_qty": "0", "filled_avg_price": None, "status": "new"}
+                order = self._add(body | unfilled)
+                answer = httpx.Response(200, json=order)
+                if body["type"] == "market":
+                    self.fill(order["id"], body["qty"], "3.00")
+                return await self.on_accept() or answer
+            case "PATCH", ["orders", order_id]:
+                replaced = self.orders[order_id]
+                if self.fills_as_replaced:
+                    self.fill(order_id, replaced["qty"], replaced["limit_price"])
+                order = self._add(replaced | body | {"replaces": order_id})
+                order["status"] = "rejected" if self.fills_as_replaced else "new"
+                if not self.fills_as_replaced:
+                    replaced["status"] = "replaced"
+                answer = httpx.Response(200, json=order)
+                return await self.on_accept() or answer
+            case "DELETE", ["orders", order_id]:
+                order = self.orders[order_id]
+                if order["status"] in TERMINAL_ORDER_STATUSES:
+                    return httpx.Response(422, json={"message": "order is not cancelable"})
+                order["status"] = "canceled"
+                return httpx.Response(204)
+            case _:
+                raise AssertionError(f"Unexpected request: {request.method} {request.url}")
 
 
 SIM_ORDER_AT = datetime(2026, 12, 1, 15, 0, tzinfo=UTC)

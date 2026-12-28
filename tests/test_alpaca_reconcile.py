@@ -1,31 +1,67 @@
 """Alpaca reconciliation tests — phase gating, orphan-info construction,
-expired-option settlement, and drift alerting.
+adoption of a replacement never recorded, expired-option settlement, and drift alerting.
 
 The entry-point gating tests double as the contract for both brokers: a full
 pass with no sessions still detects drift, and a failed session pass skips
 drift instead of acting on a book it just failed to update.
 """
 
+import asyncio
+import functools
 import sqlite3
+import uuid
+from collections import defaultdict
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
-from typing import Any
+from typing import Any, NamedTuple, cast
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import httpx
 import pytest
 import structlog
 import structlog.testing
+from fastmcp.exceptions import ToolError
 
+from printer.brokers.alpaca.client import parse_order
 from printer.brokers.alpaca.reconcile import (
     _build_orphan_broker_infos,
     _reconcile_alpaca_drift,
     _settle_expired_options,
     reconcile_alpaca,
 )
+from printer.brokers.names import BrokerName
+from printer.config import PortfolioRiskLimits, RiskLimits
+from printer.core.ledger_check import verify_session_ledger
+from printer.core.manager import LiquidationResult, StrategyManager
+from printer.core.reconciliation import run_reconciliation
 from printer.core.virtual_book import VirtualBook
+from printer.mcp.run_context import RunContextRegistry
+from printer.mcp.state import (
+    CryptoServerState,
+    EquityServerState,
+    OptionsServerState,
+    StockServerState,
+)
+from printer.mcp.tools.market.crypto import (
+    close_crypto_position,
+    place_crypto_order,
+    replace_crypto_order,
+)
+from printer.mcp.tools.market.options import (
+    close_option_position,
+    place_option_order,
+    replace_option_order,
+)
+from printer.mcp.tools.market.trading import (
+    close_stock_position,
+    place_stock_order,
+    replace_stock_order,
+)
 from printer.support.alerts import AlertEvent
 from printer.support.types import MarketType
-from printer.tracking.models import OrderLog, Session
+from printer.support.utils import ZERO
+from printer.tracking.models import OrderLog, Session, SessionStatus, StopReason
 from printer.tracking.store import TrackingStore
 from printer.trading.models import (
     Bar,
@@ -35,9 +71,18 @@ from printer.trading.models import (
     OrderStatus,
     OrderType,
     Position,
+    Quote,
     TimeInForce,
 )
-from tests.helpers import make_settings, mock_alpaca_client, seed_position
+from tests.helpers import (
+    AlpacaOrders,
+    make_base_state_kwargs,
+    make_ctx,
+    make_settings,
+    mock_alpaca_client,
+    mock_mcp_host,
+    seed_position,
+)
 
 log = structlog.get_logger()
 
@@ -319,13 +364,10 @@ class TestReconcileSettlement:
         """A replaced order the broker reports part filled with no price stays
         unchecked, and its fill books on the pass that sees the price."""
         vbook = await self._seed(tracking_store)
-        original = await tracking_store.get_session_order("o1")
-        assert original is not None
         await vbook.record_replacement(
-            original, "o2", "ptr-abc12345-y", qty=Decimal("10"), order_type="limit",
+            "o1", "o2", "ptr-abc12345-y", qty=Decimal("10"), order_type="limit",
             limit_price=Decimal("101"), stop_price=None, trail_percent=None, time_in_force="day",
             expires_at=None, extended_hours=False, cycle_id=None, risk_price=None,
-            filled_qty=Decimal("0"), filled_avg_price=None, total_fees=Decimal("0"),
         )  # fmt: skip
         unpriced = _order("o1", filled_qty="4", limit_price="100").model_copy(
             update={"status": OrderStatus.REPLACED}
@@ -410,6 +452,521 @@ class TestBuildOrphanBrokerInfos:
     def test_mleg_parent_without_legs_is_skipped(self) -> None:
         parent = _order("p", symbol=None, side=None, order_class=OrderClass.MLEG, legs=None)
         assert _build_orphan_broker_infos([parent]) == []
+
+
+# ── Replacements, over Alpaca's HTTP API ─────────────────────────────────────
+
+
+class _Tools(NamedTuple):
+    state: Callable[..., EquityServerState]
+    place: Callable[..., Awaitable[Order]]
+    replace: Callable[..., Awaitable[Order]]
+    close: Callable[..., Awaitable[Any]]
+    symbols: tuple[str, str]
+
+
+_TOOLS = {
+    MarketType.STOCKS: _Tools(
+        StockServerState, place_stock_order, replace_stock_order, close_stock_position,
+        ("XYZ", "QRS"),
+    ),
+    MarketType.CRYPTO: _Tools(
+        CryptoServerState, place_crypto_order, replace_crypto_order, close_crypto_position,
+        ("BTC/USD", "ETH/USD"),
+    ),
+    MarketType.OPTIONS: _Tools(
+        OptionsServerState, place_option_order, replace_option_order, close_option_position,
+        ("XYZ991231C00050000", "QRS991231C00050000"),
+    ),
+}  # fmt: skip
+
+
+class _Desk:
+    """One market's order tools, client, adapter and passes, the real ones, over
+    ``AlpacaOrders``: a session to a symbol, marked asleep, as coin fees are trued only
+    between cycles."""
+
+    def __init__(self, store: TrackingStore, market: MarketType, **settings: Any) -> None:
+        self.store, self.market, self.tools = store, market, _TOOLS[market]
+        self.symbol = self.tools.symbols[0]
+        self.venue, self.settings = AlpacaOrders(), make_settings(**settings)
+        self.broker = self.venue.broker
+        self.contexts: dict[str, Any] = {}
+
+    def session_id(self, symbol: str | None = None) -> str:
+        session_id: str = self.contexts[symbol or self.symbol].lifespan_context.session_id
+        return session_id
+
+    async def order(self, side: str, *, filled: str = "2", symbol: str | None = None) -> str:
+        """A new session's limit order for 5 at 4.00, *filled* of it filled and booked. A
+        session that sells holds 9 bought at 3.00."""
+        symbol = symbol or self.symbol
+        session_id = uuid.uuid4().hex[:16]
+        await self.store.create_session(session_id, "test-strategy", "noop", "m", self.market)
+        await self.store.mark_session_sleeping(session_id)
+        quotes = AsyncMock()
+        quotes.get_latest_quote.return_value = Quote(
+            symbol=symbol,
+            bid_price=Decimal("3.90"),
+            ask_price=Decimal("4.20"),
+            bid_size=1,
+            ask_size=1,
+            timestamp=datetime.now(UTC),
+        )
+        base = await make_base_state_kwargs(
+            self.store,
+            self.settings.risk,
+            cycle_id=None,
+            session_id=session_id,
+            settings_factory=lambda **_: self.settings,
+        )
+        self.contexts[symbol] = ctx = make_ctx(
+            self.tools.state(
+                **base | {"virtual_book": self.store.virtual_book},
+                broker=self.broker,
+                market_data=quotes,
+                market=self.market,
+                default_time_in_force=TimeInForce.GTC,
+            )
+        )
+        if side == "sell":
+            await self.tools.place(symbol=symbol, side="buy", qty=9, order_type="market", ctx=ctx)
+            await self.passes()
+        placed = await self.place(side, 5, 4.00, symbol=symbol)
+        if Decimal(filled):
+            self.venue.fill(placed.id, filled, "4.00")
+        await self.passes()
+        return placed.id
+
+    async def place(
+        self, side: str, qty: int, price: float = 4.10, *, symbol: str | None = None
+    ) -> Order:
+        symbol = symbol or self.symbol
+        return await self.tools.place(
+            symbol=symbol,
+            side=side,
+            qty=qty,
+            order_type="limit",
+            limit_price=price,
+            ctx=self.contexts[symbol],
+        )
+
+    async def reprice(
+        self, order_id: str, lost: str | None = None, *, symbol: str | None = None
+    ) -> str:
+        """Re-price an order to 4.10 and return its replacement's ID. *lost* is how the
+        replacement goes unrecorded, if it does."""
+        ctx = self.contexts[symbol or self.symbol]
+        replace = functools.partial(self.tools.replace, order_id=order_id, limit_price=4.10)
+        match lost:
+            case None:
+                await replace(ctx=ctx)
+            case "row":
+                locked = sqlite3.OperationalError("database is locked")
+                with patch.object(self.store, "record_session_order", side_effect=locked):
+                    await replace(ctx=ctx)
+            case "process":
+                self.venue.on_accept.side_effect = asyncio.CancelledError
+                with pytest.raises(asyncio.CancelledError):
+                    await replace(ctx=ctx)
+                del self.store.virtual_book  # the restarted process opens its own
+            case _:
+                self.venue.on_accept.side_effect = {
+                    "504": [httpx.Response(504, text="gateway timeout")],
+                    "timeout": httpx.ReadTimeout("timed out"),
+                    "dropped": httpx.RemoteProtocolError("server disconnected"),
+                }[lost]
+                with pytest.raises(ToolError, match="Order outcome unknown"):
+                    await replace(ctx=ctx)
+        self.venue.on_accept.side_effect = None
+        return next(reversed(self.venue.orders))
+
+    async def passes(self, count: int = 1, *, full: bool = True) -> None:
+        """*count* reconcile passes over every session."""
+        for _ in range(count):
+            await run_reconciliation(
+                self.store,
+                self.settings,
+                log,
+                brokers={BrokerName.ALPACA: self.broker},
+                session_ids={self.session_id(symbol) for symbol in self.contexts},
+                full=full,
+            )
+
+    async def counted(self, side: str) -> Decimal:
+        """The quantity of the *side* orders the risk checks count: what is booked of them
+        and what the working ones still reserve."""
+        session_id, book = self.session_id(), self.store.virtual_book
+        working = book.get_pending_buy_qty if side == "buy" else book.get_pending_sell_qty
+        fills = await self.store.get_fill_events_for_replay(session_id)
+        booked = sum((f.fill_qty for f in fills if f.side == side), ZERO)
+        return booked + await working(session_id, self.symbol)
+
+    async def booked(self, symbol: str | None = None) -> dict[str, Decimal]:
+        """The quantity booked on each order, once the book equals the broker, the ledger
+        replays clean and no replaced order is left to settle."""
+        symbol, session_id = symbol or self.symbol, self.session_id(symbol)
+        row = await self.store.get_session_position(session_id, symbol)
+        assert (row["qty"] if row else ZERO) == self.venue.held[symbol]
+        assert await verify_session_ledger(self.store, session_id) == []
+        assert await self.store.get_unchecked_replaced_orders({session_id}) == []
+        booked: defaultdict[str, Decimal] = defaultdict(Decimal)
+        for fill in await self.store.get_fill_events_for_replay(session_id):
+            booked[fill.order_id] += fill.fill_qty
+        return dict(booked)
+
+    async def rows(self, symbol: str | None = None) -> list[tuple[str, str | None]]:
+        """Each order's status and the order it replaced, oldest first."""
+        rows = await self.store.get_session_orders(self.session_id(symbol))
+        return [(o.status, o.replaces_order_id) for o in reversed(rows)]
+
+    async def totals(self, symbol: str) -> object:
+        """The session's position and each order's totals, to the sixth decimal."""
+        session_id = self.session_id(symbol)
+        row = await self.store.get_session_position(session_id, symbol)
+        assert row is not None
+        fees = await self.store.get_order_fees_for_replay(session_id)
+        return (
+            [round(row[k], 6) for k in ("qty", "avg_entry_price", "realized_pnl")],
+            [
+                (o.status, o.filled_qty, round(o.filled_avg_price or ZERO, 6), o.total_fees)
+                for o in await self.store.get_session_orders(session_id)
+            ],
+            sorted(f.fees for f in fees),
+        )
+
+
+_EVERY_MARKET = pytest.mark.parametrize("market", list(_TOOLS))
+_BOTH_SIDES = pytest.mark.parametrize("side", ["buy", "sell"])
+
+
+class TestReplacedBeforeItsFillsAreBooked:
+    """An order the broker has part filled is re-priced before a pass books those fills.
+    The replacement opens at the fills booked, so the risk checks go on counting the rest
+    as reserved, and once booked as held: at every moment the whole order, once."""
+
+    @pytest.mark.parametrize(
+        ("market", "limit"),
+        [
+            (market, limit)
+            for market in _TOOLS
+            for limit in ("max_exposure", "max_position_value", "max_symbol_exposure")
+            # The account's symbol cap covers stocks and crypto.
+            if (market, limit) != (MarketType.OPTIONS, "max_symbol_exposure")
+        ],
+    )
+    async def test_a_buy_past_the_limit_is_refused(
+        self, tracking_store: TrackingStore, market: MarketType, limit: str
+    ) -> None:
+        """The limit has room for 6, and the order was for 5, 4 of them filled."""
+        cap = {limit: Decimal("24.60") * (100 if market is MarketType.OPTIONS else 1)}
+        settings: dict[str, Any] = (
+            {"portfolio_risk": PortfolioRiskLimits(**cap)}
+            if limit == "max_symbol_exposure"
+            else {"risk": RiskLimits(**cap)}
+        )
+        desk = _Desk(tracking_store, market, **settings)
+        first = await desk.order("buy", filled="0")
+        desk.venue.fill(first, "4", "4.00")
+        await desk.reprice(first)
+
+        for _ in ("before a pass", "after it"):
+            assert await desk.counted("buy") == Decimal("5")
+            with pytest.raises(ToolError, match=f"{limit}|Account-wide safety limit"):
+                await desk.place("buy", 2)
+            await desk.passes(full=False)
+        await desk.place("buy", 1)
+
+    @_EVERY_MARKET
+    async def test_a_sell_past_what_is_held_is_refused(
+        self, tracking_store: TrackingStore, market: MarketType
+    ) -> None:
+        """Of 9 held, the order sells 5, and 4 of them filled. A crypto position is short
+        of 9 by its fee, so 3 are left to sell in every market."""
+        desk = _Desk(tracking_store, market)
+        first = await desk.order("sell", filled="0")
+        desk.venue.fill(first, "4", "4.00")
+        await desk.reprice(first)
+
+        for _ in ("before a pass", "after it"):
+            assert await desk.counted("sell") == Decimal("5")
+            with pytest.raises(ToolError, match="Cannot sell"):
+                await desk.place("sell", 5)
+            await desk.passes(full=False)
+        await desk.place("sell", 3)
+
+    async def test_a_replacement_raised_past_the_limit_is_refused(
+        self, tracking_store: TrackingStore
+    ) -> None:
+        limits = RiskLimits(max_exposure=Decimal("24.60"))
+        desk = _Desk(tracking_store, MarketType.STOCKS, risk=limits)
+        first = await desk.order("buy", filled="0")
+        desk.venue.fill(first, "4", "4.00")
+        replacement = await desk.reprice(first)
+        raise_to = functools.partial(desk.tools.replace, ctx=desk.contexts[desk.symbol])
+
+        with pytest.raises(ToolError, match="max_exposure"):
+            await raise_to(order_id=replacement, qty=7)
+        await raise_to(order_id=replacement, qty=6)
+
+        assert await desk.counted("buy") == Decimal("6")
+        await desk.passes(full=False)
+        assert await desk.counted("buy") == Decimal("6")
+
+    @_BOTH_SIDES
+    async def test_nine_replaces_before_a_pass(
+        self, tracking_store: TrackingStore, side: str
+    ) -> None:
+        """The order fills 1 before its first replace, its fourth and its seventh."""
+        desk = _Desk(tracking_store, MarketType.STOCKS)
+        order_id = await desk.order(side, filled="0")
+        took = []
+        for replaces in range(9):
+            if replaces % 3 == 0:
+                desk.venue.fill(order_id, "1", "4.00")
+                took.append(order_id)
+            order_id = await desk.reprice(order_id)
+            assert await desk.counted(side) == Decimal("5")
+        await desk.passes(full=False)
+
+        assert await desk.counted(side) == Decimal("5")
+        booked = await desk.booked()
+        assert [booked.get(o) for o in took] == [Decimal("1")] * 3
+
+    @_BOTH_SIDES
+    @pytest.mark.parametrize("replaces", [1, 2])
+    async def test_a_replaced_order_slow_to_end(
+        self, tracking_store: TrackingStore, side: str, replaces: int
+    ) -> None:
+        """The order still reads ``pending_replace`` when a pass books its 4, and by then
+        its last replacement has filled the other 1, which waits until the order has ended."""
+        desk = _Desk(tracking_store, MarketType.STOCKS)
+        first = await desk.order(side, filled="0")
+        desk.venue.fill(first, "4", "4.00")
+        replacement = first
+        for _ in range(replaces):
+            replacement = await desk.reprice(replacement)
+        desk.venue.fill(replacement, "1", "4.10")
+        desk.venue.orders[first]["status"] = "pending_replace"
+        await desk.passes(full=False)
+        assert await desk.counted(side) == Decimal("5")
+
+        desk.venue.orders[first]["status"] = "replaced"
+        await desk.passes(full=False)
+        assert await desk.counted(side) == Decimal("5")
+        booked = await desk.booked()
+        assert (booked[first], booked[replacement]) == (Decimal("4"), Decimal("1"))
+
+    async def test_a_second_replacement_that_books_before_the_first_order_ends(
+        self, tracking_store: TrackingStore
+    ) -> None:
+        """Passes go on settling the first order while its second replacement works on."""
+        desk = _Desk(tracking_store, MarketType.STOCKS)
+        first = await desk.order("buy", filled="0")
+        desk.venue.fill(first, "3", "4.00")
+        last = await desk.reprice(await desk.reprice(first))
+        desk.venue.fill(last, "1", "4.10")
+        desk.venue.orders[first]["status"] = "pending_replace"
+        await desk.passes(3, full=False)
+        desk.venue.orders[first]["status"] = "replaced"
+        await desk.passes(full=False)
+
+        assert await desk.booked() == {first: Decimal("3"), last: Decimal("1")}
+        assert await desk.counted("buy") == Decimal("5")
+
+    async def test_a_pass_that_books_them_while_the_replace_is_out(
+        self, tracking_store: TrackingStore
+    ) -> None:
+        desk = _Desk(tracking_store, MarketType.STOCKS)
+        first = await desk.order("buy", filled="0")
+        desk.venue.fill(first, "4", "4.00")
+        desk.venue.on_accept.side_effect = functools.partial(desk.passes, full=False)
+
+        await desk.reprice(first)
+        assert await desk.counted("buy") == Decimal("5")
+
+        await desk.passes(full=False)
+        assert await desk.booked() == {first: Decimal("4")}
+        assert await desk.counted("buy") == Decimal("5")
+
+
+class TestReplacementNeverRecorded:
+    """The broker made a replacement that Printer didn't record. The next full pass adopts
+    it as the replacement of the order it names, whose fills its totals carry, so every
+    fill is booked once, on the order that took it."""
+
+    @_EVERY_MARKET
+    @_BOTH_SIDES
+    @pytest.mark.parametrize("lost", ["504", "timeout", "dropped", "process", "row"])
+    async def test_it_ends_as_one_whose_answer_arrived(
+        self, tracking_store: TrackingStore, market: MarketType, side: str, lost: str
+    ) -> None:
+        """Two sessions re-price an order with 2 of 5 filled, and one's replacement goes
+        unrecorded. Each replacement fills 1 before the next full pass, then 1 and 1. A
+        crypto fill's record, filed under the order that took it, tops its estimate, so
+        the crypto books equal the broker once both orders are trued to their own."""
+        desk = _Desk(tracking_store, market)
+        desk.venue.crypto_fee_rate = Decimal("0.0026")
+        orders: dict[str, tuple[str, str]] = {}
+        for symbol, how in zip(desk.tools.symbols, (None, lost), strict=True):
+            first = await desk.order(side, symbol=symbol)
+            orders[symbol] = (first, await desk.reprice(first, how, symbol=symbol))
+        for _ in range(3):
+            for _, replacement in orders.values():
+                desk.venue.fill(replacement, "1", "4.10")
+            await desk.passes()
+        await desk.passes()
+
+        for symbol, (first, replacement) in orders.items():
+            booked = await desk.booked(symbol)
+            assert (booked[first], booked[replacement]) == (Decimal("2"), Decimal("3"))
+            assert (await desk.rows(symbol))[-2:] == [("replaced", None), ("filled", first)]
+        recorded, unrecorded = [await desk.totals(symbol) for symbol in orders]
+        assert unrecorded == recorded
+
+    @_EVERY_MARKET
+    @_BOTH_SIDES
+    async def test_an_order_that_fills_as_it_is_replaced(
+        self, tracking_store: TrackingStore, market: MarketType, side: str
+    ) -> None:
+        """Unfilled when it was re-priced, the order fills whole as the replace lands, and
+        the broker rejects the replacement, whose totals still read 5 filled."""
+        desk = _Desk(tracking_store, market)
+        first = await desk.order(side, filled="0")
+        desk.venue.fills_as_replaced = True
+        replacement = await desk.reprice(first, "504")
+        await desk.passes(4)
+
+        booked = await desk.booked()
+        assert booked[first] == Decimal("5") and replacement not in booked
+        assert (await desk.rows())[-2:] == [("filled", None), ("rejected", first)]
+
+    @_EVERY_MARKET
+    @_BOTH_SIDES
+    async def test_a_chain_with_both_answers_lost(
+        self, tracking_store: TrackingStore, market: MarketType, side: str
+    ) -> None:
+        desk = _Desk(tracking_store, market)
+        first = await desk.order(side)
+        second = await desk.reprice(first, "504")
+        desk.venue.fill(second, "1", "4.10")
+        await desk.passes()
+        third = await desk.reprice(second, "timeout")
+        desk.venue.fill(third, "2", "4.10")
+        await desk.passes(4)
+
+        booked = await desk.booked()
+        assert [booked[o] for o in (first, second, third)] == [2, 1, 2]
+        assert (await desk.rows())[-3:] == [
+            ("replaced", None),
+            ("replaced", first),
+            ("filled", second),
+        ]
+
+    async def test_a_replacement_done_before_the_replaced_order_reads_final(
+        self, tracking_store: TrackingStore
+    ) -> None:
+        """The order took 1 more before the replace landed, and its replacement the last 2.
+        The pass that adopts the replacement still reads the order without that fill."""
+        desk = _Desk(tracking_store, MarketType.STOCKS)
+        first = await desk.order("buy")
+        behind = desk.venue.orders[first] | {"status": "pending_replace"}
+        desk.venue.fill(first, "1", "4.00")
+        replacement = await desk.reprice(first, "504")
+        desk.venue.fill(replacement, "2", "4.10")
+        final, desk.venue.orders[first] = desk.venue.orders[first], behind
+        await desk.passes()
+        desk.venue.orders[first] = final
+        await desk.passes(3)
+
+        assert await desk.booked() == {first: Decimal("3"), replacement: Decimal("2")}
+        assert await desk.rows() == [("replaced", None), ("filled", first)]
+
+    @_EVERY_MARKET
+    @pytest.mark.parametrize(
+        ("side", "passes_first"),
+        [("buy", 0), ("buy", 1), ("sell", 1)],
+        ids=["buy-at-once", "buy", "sell"],
+    )
+    async def test_a_close_ends_flat(
+        self, tracking_store: TrackingStore, market: MarketType, side: str, passes_first: int
+    ) -> None:
+        desk = _Desk(tracking_store, market)
+        await desk.reprice(await desk.order(side), "504")
+        await desk.passes(passes_first)
+
+        await desk.tools.close(symbol=desk.symbol, ctx=desk.contexts[desk.symbol])
+        await desk.passes(4)
+
+        await desk.booked()
+        assert desk.venue.held[desk.symbol] == ZERO
+
+    @_EVERY_MARKET
+    @_BOTH_SIDES
+    async def test_a_liquidation_ends_flat(
+        self, tracking_store: TrackingStore, market: MarketType, side: str
+    ) -> None:
+        """Its first pass adopts the replacement, which it cancels before it closes."""
+        desk = _Desk(tracking_store, market)
+        replacement = await desk.reprice(await desk.order(side), "504")
+        desk.venue.fill(replacement, "1", "4.10")
+        sid = desk.session_id()
+        await tracking_store.complete_session(
+            sid, SessionStatus.STOPPED, reason=StopReason.GRACEFUL
+        )
+        manager = StrategyManager(
+            desk.settings, tracking_store, credentials={}, clear_refs_fd=None, refused_keys={}
+        )
+        host = mock_mcp_host(alpaca=cast(AsyncMock, desk.broker))
+        manager.configure_mcp(RunContextRegistry(), "http://test-mcp", host=host)
+
+        with patch("printer.core.manager._SETTLE_SECONDS", 0.1):
+            result = await manager.liquidate_session(sid)
+        await desk.passes(2)
+
+        assert result == LiquidationResult(closed=1, cancel_failed=[], close_failed={})
+        await desk.booked()
+        assert desk.venue.held[desk.symbol] == ZERO
+        assert desk.venue.orders[replacement]["status"] == "canceled"
+
+    @pytest.mark.parametrize("first_to_record", ["pass", "tool"])
+    async def test_a_full_pass_that_meets_a_replace_in_flight(
+        self, tracking_store: TrackingStore, first_to_record: str
+    ) -> None:
+        """No answer is lost: a full pass reads the orders once the broker has made the
+        replacement and before the tool has its answer. Whichever records it first, the
+        replacement has one row, and the tool answers as it always does."""
+        desk = _Desk(tracking_store, MarketType.STOCKS)
+        first = await desk.order("buy")
+        orders_read, tool_done = asyncio.Event(), asyncio.Event()
+        read_orders = desk.broker.get_orders_since
+
+        async def read_then_wait(*args: Any, **kwargs: Any) -> list[Order]:
+            orders = await read_orders(*args, **kwargs)
+            orders_read.set()
+            if first_to_record == "tool":
+                await tool_done.wait()
+            return orders
+
+        async def meet_a_pass() -> None:
+            running.append(asyncio.create_task(desk.passes()))
+            await (running[0] if first_to_record == "pass" else orders_read.wait())
+
+        running: list[asyncio.Task[None]] = []
+        desk.venue.on_accept.side_effect = meet_a_pass
+        with patch.object(desk.broker, "get_orders_since", read_then_wait):
+            answer = await desk.tools.replace(
+                order_id=first, limit_price=4.10, ctx=desk.contexts[desk.symbol]
+            )
+            tool_done.set()
+            await running[0]
+        assert answer == parse_order(desk.venue.orders[answer.id])
+
+        desk.venue.fill(answer.id, "3", "4.10")
+        await desk.passes(2)
+
+        assert await desk.booked() == {first: Decimal("2"), answer.id: Decimal("3")}
+        assert await desk.rows() == [("replaced", None), ("filled", first)]
 
 
 def _patched_market_data(bars: list[Bar]) -> Any:

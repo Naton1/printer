@@ -362,15 +362,21 @@ class OrdersMixin(OrderVersionsMixin):
         filled_avg_price: Decimal | None,
         total_fees: Decimal,
     ) -> None:
-        """Set the fill totals the order replacing *replaced_order_id* opens at,
-        while it has booked no fill of its own."""
+        """Raise the fill totals the order replacing *replaced_order_id* opens at, and
+        those replacing it in turn, to these. One already past them (it has booked a fill
+        of its own, or a newer report opened it) is left as it is."""
         now = _now_iso()
         async with self._transaction():
             cursor = await self._conn.execute(
-                "SELECT order_id FROM orders WHERE replaces_order_id = ? AND filled_at IS NULL",
+                "WITH RECURSIVE replacement AS ("
+                "SELECT order_id, filled_qty FROM orders WHERE replaces_order_id = ? "
+                "UNION ALL SELECT o.order_id, o.filled_qty FROM orders o JOIN replacement r "
+                "ON o.replaces_order_id = r.order_id) SELECT * FROM replacement",
                 (replaced_order_id,),
             )
             for row in await cursor.fetchall():
+                if Decimal(row["filled_qty"]) > filled_qty:
+                    continue
                 await self._update_order(
                     row["order_id"],
                     now,

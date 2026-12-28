@@ -87,24 +87,11 @@ async def _trade(
     await _fill(vbook, order_id, qty, price)
 
 
-async def _replace(
-    vbook: VirtualBook,
-    order_id: str,
-    new_order_id: str,
-    qty: str,
-    *,
-    filled: str,
-    avg: str,
-    fees: str = "0",
-) -> None:
-    """Replace *order_id*; the new order opens at the fills the broker reports it carried."""
-    original = await vbook.store.get_session_order(order_id)
-    assert original is not None
+async def _replace(vbook: VirtualBook, order_id: str, new_order_id: str, qty: str) -> None:
     await vbook.record_replacement(
-        original, new_order_id, f"ptr-{new_order_id}", qty=Decimal(qty), order_type="limit",
+        order_id, new_order_id, f"ptr-{new_order_id}", qty=Decimal(qty), order_type="limit",
         limit_price=None, stop_price=None, trail_percent=None, time_in_force="day",
         expires_at=None, extended_hours=False, cycle_id=None, risk_price=None,
-        filled_qty=Decimal(filled), filled_avg_price=Decimal(avg), total_fees=Decimal(fees),
     )  # fmt: skip
 
 
@@ -230,7 +217,7 @@ class TestFillOrder:
         await _trade(vbook, "short", "AAPL", SELL, "10", "100")
         await _order(vbook, "c1", "AAPL", BUY, "10")
         await _fill(vbook, "c1", "6", "95")
-        await _replace(vbook, "c1", "c2", "10", filled="6", avg="95")
+        await _replace(vbook, "c1", "c2", "10")
         await _fill(vbook, "c2", "10", "94.60")
 
         assert (await _replay(tracking_store)).actions == {
@@ -424,7 +411,7 @@ class TestBookBasis:
         await _trade(vbook, "b", "BTC/USD", BUY, "0.1", "40000")
         await _order(vbook, "s", "BTC/USD", SELL, "0.1")
         await _fill(vbook, "s", "0.04", "41000", "4.10")
-        await _replace(vbook, "s", "s2", "0.1", filled="0.04", avg="41000", fees="4.10")
+        await _replace(vbook, "s", "s2", "0.1")
         await _fill(vbook, "s2", "0.1", "41600", "10.40")
         await vbook.record_order_status("s2", "filled")
         assert await vbook.correct_fill_fee("s2", Decimal("3.78"))

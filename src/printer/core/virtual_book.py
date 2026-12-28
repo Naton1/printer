@@ -374,6 +374,7 @@ class BrokerOrderInfo(NamedTuple):
     created_time: datetime | None = None
     spread_group_id: str | None = None
     risk_price: Decimal | None = None
+    replaces: str | None = None  # ID of the order it replaced
 
 
 @runtime_checkable
@@ -545,8 +546,8 @@ class VirtualBook:
         reserves at while it works; on a spread's first buy leg, the spread's
         max loss per contract of that leg. ``filled_qty``, ``filled_avg_price``
         (per position unit) and ``total_fees`` are cumulative fill totals the
-        order opens at without booking them: a replacement's, carried over from
-        the order it replaced.
+        order opens at without booking them: a replacement's, booked on the order
+        it replaced.
         """
         await self._store.record_session_order(
             order_id=order_id,
@@ -902,7 +903,7 @@ class VirtualBook:
 
     async def record_replacement(
         self,
-        original: OrderLog,
+        original_id: str,
         new_order_id: str,
         new_client_order_id: str,
         *,
@@ -916,32 +917,29 @@ class VirtualBook:
         extended_hours: bool | None,
         cycle_id: str | None,
         risk_price: Decimal | None,
-        filled_qty: Decimal,
-        filled_avg_price: Decimal | None,
-        total_fees: Decimal,
     ) -> None:
-        """Record an order replacement: mark ``original`` 'replaced', insert the new order.
+        """Record an order replacement: mark the original 'replaced', insert the new order.
 
         A replacement is the same intent on new terms, so its session, symbol,
         side, order class, bracket parent, spread group, and thesis/invalidation
-        carry over from ``original``, and every working order that named
-        ``original`` its parent (a bracket or OTO entry's exits, an OCO's other
+        carry over from the original, and every working order that named the
+        original its parent (a bracket or OTO entry's exits, an OCO's other
         leg) names the replacement instead, as the broker's group does.
 
-        ``filled_qty``, ``filled_avg_price`` (per position unit) and
-        ``total_fees`` are the fills the broker reports the new order with when
-        it accepts the replace: ``original``'s, carried over in its cumulative
-        totals. The new order opens at them without booking them, so its fills
-        book only past them; ``original``'s own row books its fills. The answer
-        can miss a fill landing with it, so the new order books nothing until
-        ``original`` is settled, which reopens it at ``original``'s final totals.
+        The broker's totals for the new order carry the original's fills. The new
+        order opens at those booked on the original, so one not booked yet stays
+        reserved, and books only its own, once the original is settled
+        (``settle_replaced_order``).
         """
         # Mark as replaced AND flag for fill verification in one update —
         # reconciliation will check if the broker partially filled this order
         # before the replacement was processed.
         await self._store.update_session_order(
-            original.order_id, status="replaced", replacement_fill_checked=0
+            original_id, status="replaced", replacement_fill_checked=0
         )
+        original = await self._store.get_session_order(original_id)
+        if original is None:
+            raise RuntimeError(f"No order {original_id} to replace")
         await self.record_order(
             order_id=new_order_id,
             client_order_id=new_client_order_id,
@@ -963,20 +961,20 @@ class VirtualBook:
             spread_group_id=original.spread_group_id,
             thesis=original.thesis,
             invalidation=original.invalidation,
-            replaces_order_id=original.order_id,
+            replaces_order_id=original_id,
             risk_price=risk_price,
-            filled_qty=filled_qty,
-            filled_avg_price=filled_avg_price,
-            total_fees=total_fees,
+            filled_qty=original.filled_qty,
+            filled_avg_price=original.filled_avg_price,
+            total_fees=original.total_fees,
         )
-        await self._store.reparent_orders(original.order_id, new_order_id)
+        await self._store.reparent_orders(original_id, new_order_id)
         self._log.info(
             "order_replaced",
-            old_order_id=original.order_id,
+            old_order_id=original_id,
             new_order_id=new_order_id,
             session_id=original.session_id,
             symbol=original.symbol,
-            carried_filled_qty=str(filled_qty),
+            carried_filled_qty=str(original.filled_qty),
         )
 
     async def get_open_symbol_orders(self, session_id: str, symbol: str) -> list[OrderLog]:
@@ -1600,9 +1598,9 @@ class VirtualBook:
         fee: Decimal,
         broker: Broker | None,
     ) -> bool:
-        """Book the fills a replaced order's broker report shows past its row and,
-        once the report is final, settle it: its replacement opens at its final
-        totals, it is marked checked, and it takes the broker's status.
+        """Book the fills a replaced order's broker report shows past its row, and open
+        its replacement at the same totals. Once the report is final, settle it: it is
+        marked checked and takes the broker's status.
 
         Returns whether it settled: not while a fill can't be booked yet (no
         price, or a failed write, logged already) or the order isn't final.
@@ -1625,14 +1623,14 @@ class VirtualBook:
                 session_id=order_log.session_id,
                 symbol=order_log.symbol,
             )
-        if status not in FINAL_ORDER_STATUSES:
-            return False
         await self._store.open_replacement_at(
             oid,
             filled_qty=filled_qty,
             filled_avg_price=position_unit_price(order_log.symbol, filled_avg_price),
             total_fees=fee,
         )
+        if status not in FINAL_ORDER_STATUSES:
+            return False
         await self._store.update_session_order(oid, replacement_fill_checked=1)
         if status != order_log.status:  # filled as the replace landed
             await self.record_order_status(oid, status)
@@ -1693,7 +1691,9 @@ class VirtualBook:
 
         Scans broker orders whose client_order_id matches this session's
         prefix (ptr-{session_id[:8]}-).
-        If an order is not tracked, it is recorded and any fills are processed.
+        If an order is not tracked, it is recorded and any fills are processed. One
+        that replaced an order of the session is recorded as its replacement, so
+        that order's fills, which its totals carry, aren't booked again.
 
         Args:
             broker_orders: Broker-agnostic order infos (use ``BrokerOrderInfo``).
@@ -1726,25 +1726,42 @@ class VirtualBook:
                 strategy=strategy_name,
                 symbol=order.symbol,
             )
-            await self.record_order(
-                order_id=order.order_id,
-                client_order_id=order.client_order_id,
-                session_id=session_id,
-                strategy_name=strategy_name,
-                symbol=order.symbol,
-                side=order.side,
-                qty=order.qty,
-                order_type=order.order_type,
-                limit_price=order.limit_price,
-                stop_price=order.stop_price,
-                trail_percent=order.trail_percent,
-                time_in_force=order.time_in_force,
-                expires_at=order.expires_at,
-                extended_hours=order.extended_hours,
-                order_class=order.order_class,
-                spread_group_id=order.spread_group_id,
-                risk_price=order.risk_price,
-            )
+            if order.replaces and await self.is_session_order(session_id, order.replaces):
+                await self.record_replacement(
+                    order.replaces,
+                    order.order_id,
+                    order.client_order_id,
+                    qty=order.qty,
+                    order_type=order.order_type,
+                    limit_price=order.limit_price,
+                    stop_price=order.stop_price,
+                    trail_percent=order.trail_percent,
+                    time_in_force=order.time_in_force,
+                    expires_at=order.expires_at,
+                    extended_hours=order.extended_hours,
+                    cycle_id=None,
+                    risk_price=order.risk_price,
+                )
+            else:
+                await self.record_order(
+                    order_id=order.order_id,
+                    client_order_id=order.client_order_id,
+                    session_id=session_id,
+                    strategy_name=strategy_name,
+                    symbol=order.symbol,
+                    side=order.side,
+                    qty=order.qty,
+                    order_type=order.order_type,
+                    limit_price=order.limit_price,
+                    stop_price=order.stop_price,
+                    trail_percent=order.trail_percent,
+                    time_in_force=order.time_in_force,
+                    expires_at=order.expires_at,
+                    extended_hours=order.extended_hours,
+                    order_class=order.order_class,
+                    spread_group_id=order.spread_group_id,
+                    risk_price=order.risk_price,
+                )
 
             result = await self.record_fill_and_status(
                 order.order_id,

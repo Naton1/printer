@@ -163,6 +163,7 @@ def order_info(o: Order) -> BrokerOrderInfo:
         extended_hours=o.extended_hours,
         order_class=o.order_class.value if o.order_class else "simple",
         created_time=o.submitted_at,
+        replaces=o.replaces,
     )
 
 

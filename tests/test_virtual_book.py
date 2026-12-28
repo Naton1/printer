@@ -1203,10 +1203,8 @@ async def _replace(
     order_type: str | None = None,
     limit_price: Decimal | None = None,
 ) -> None:
-    original = await vbook._store.get_session_order(old_order_id)
-    assert original is not None
     await vbook.record_replacement(
-        original,
+        old_order_id,
         new_order_id,
         new_client_order_id,
         qty=qty,
@@ -1219,9 +1217,6 @@ async def _replace(
         extended_hours=None,
         cycle_id=None,
         risk_price=None,
-        filled_qty=Decimal("0"),
-        filled_avg_price=None,
-        total_fees=Decimal("0"),
     )
 
 
@@ -1862,6 +1857,7 @@ def _make_broker_order(
     filled_avg_price: Decimal | None = None,
     status: str = "filled",
     created_time: datetime | None = None,
+    replaces: str | None = None,
 ) -> BrokerOrderInfo:
     return BrokerOrderInfo(
         order_id=order_id,
@@ -1873,6 +1869,7 @@ def _make_broker_order(
         filled_avg_price=filled_avg_price,
         status=status,
         created_time=created_time,
+        replaces=replaces,
     )
 
 
@@ -2044,6 +2041,76 @@ class TestReconcileOrphanedOrders:
         assert await vbook.reconcile_orphaned_orders("sess-1xx", "strat1", [sell, buy]) == 1
         qty, realized = await closed_position_row(tracking_store, "sess-1xx", "AAPL")
         assert (qty, realized) == (Decimal("0"), Decimal("50"))
+
+    @staticmethod
+    async def _part_filled(vbook: VirtualBook, session_id: str) -> None:
+        """``ord-1``, a buy of 10 in *session_id* with 4 filled at 100."""
+        await vbook.record_order(
+            "ord-1", f"ptr-{session_id}-abc", session_id, "strat1", "AAPL", OrderSide.BUY,
+            Decimal("10"), thesis="cheap",
+        )  # fmt: skip
+        await vbook.record_fill_and_status(
+            "ord-1", Decimal("4"), Decimal("100"), "partially_filled", fee=Decimal("0.02")
+        )
+
+    async def test_a_replacement_opens_at_the_fills_booked_on_the_order_it_replaced(
+        self, vbook: VirtualBook, tracking_store: TrackingStore
+    ) -> None:
+        """Its totals hold 6, 4 of them booked on the order it replaced. None are booked
+        on it, and it stays working though it is filled, until that order is settled."""
+        await self._part_filled(vbook, "sess-1xx")
+        replacement = _make_broker_order(
+            "ord-2",
+            "AAPL",
+            "ptr-sess-1xx-def",
+            qty=Decimal("6"),
+            filled_qty=Decimal("6"),
+            filled_avg_price=Decimal("101"),
+            replaces="ord-1",
+        )._replace(limit_price=Decimal("102"))
+
+        assert await vbook.reconcile_orphaned_orders("sess-1xx", "strat1", [replacement]) == 1
+
+        first, second = [await tracking_store.get_session_order(o) for o in ("ord-1", "ord-2")]
+        assert first is not None and second is not None
+        assert (first.status, first.replacement_fill_checked) == ("replaced", 0)
+        assert (second.status, second.replaces_order_id) == ("submitted", "ord-1")
+        assert (second.qty, second.limit_price) == (Decimal("6"), Decimal("102"))
+        assert second.thesis == "cheap"
+        assert (second.filled_qty, second.filled_avg_price, second.total_fees) == (
+            Decimal("4"),
+            Decimal("100"),
+            Decimal("0.02"),
+        )
+        pos = await vbook.get_position("sess-1xx", "AAPL")
+        assert pos is not None and pos.qty == Decimal("4")
+
+    @pytest.mark.parametrize("owner", [None, "sess-2xx"], ids=["unknown", "another-sessions"])
+    async def test_an_order_that_replaced_none_of_the_sessions_books_its_whole_fill(
+        self, vbook: VirtualBook, tracking_store: TrackingStore, owner: str | None
+    ) -> None:
+        if owner is not None:
+            await self._part_filled(vbook, owner)
+        orphan = _make_broker_order(
+            "ord-2",
+            "AAPL",
+            "ptr-sess-1xx-def",
+            filled_qty=Decimal("10"),
+            filled_avg_price=Decimal("101"),
+            replaces="ord-1",
+        )
+
+        assert await vbook.reconcile_orphaned_orders("sess-1xx", "strat1", [orphan]) == 1
+
+        row = await tracking_store.get_session_order("ord-2")
+        assert row is not None
+        assert (row.session_id, row.status, row.replaces_order_id) == ("sess-1xx", "filled", None)
+        pos = await vbook.get_position("sess-1xx", "AAPL")
+        assert pos is not None
+        assert (pos.qty, pos.avg_entry_price) == (Decimal("10"), Decimal("101"))
+        if owner is not None:
+            linked = await tracking_store.get_session_order("ord-1")
+            assert linked is not None and linked.status == "partially_filled"
 
 
 # ── Settlement ───────────────────────────────────────────────────────────────

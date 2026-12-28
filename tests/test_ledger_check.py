@@ -460,14 +460,11 @@ class TestVerifySessionLedger:
         await _place_and_fill(
             vbook, "s", "AAPL", OrderSide.SELL, Decimal("240"), Decimal("41"), Decimal("0.25")
         )
-        original = await tracking_store.get_session_order("s")
-        assert original is not None
         await vbook.record_replacement(
-            original, "s2", f"ptr-{_SID[:8]}-s2", qty=Decimal("600"), order_type="limit",
+            "s", "s2", f"ptr-{_SID[:8]}-s2", qty=Decimal("600"), order_type="limit",
             limit_price=Decimal("40.50"), stop_price=None, trail_percent=None,
             time_in_force="day", expires_at=None, extended_hours=False, cycle_id=None,
-            risk_price=None, filled_qty=Decimal("240"), filled_avg_price=Decimal("41"),
-            total_fees=Decimal("0.25"),
+            risk_price=None,
         )  # fmt: skip
         for total, avg, fee in (("240", "41", "0.25"), ("600", "40.70", "0.62")):
             await vbook.record_fill("s2", Decimal(total), Decimal(avg), Decimal(fee))

@@ -1255,14 +1255,14 @@ async def replace_order_impl(
             log.warning("replace_failed", error=state.format_broker_error(e))
             raise ToolError(_order_call_error(state, e, "Order replacement failed")) from None
 
-        # The row takes the broker's answer, not the request: the terms and fills
-        # it reports are the ones it works. OrderLog stores prices
-        # per-position-unit (premium notional for options).
+        # The row takes the broker's answer, not the request: the terms it reports are
+        # the ones it works. OrderLog stores prices per-position-unit (premium
+        # notional for options).
         new_log_limit = position_unit_price(eff_symbol, new_order.limit_price)
         new_log_stop = position_unit_price(eff_symbol, new_order.stop_price)
         try:
             await vbook.record_replacement(
-                original,
+                order_id,
                 new_order.id,
                 new_client_order_id,
                 qty=new_order.qty if new_order.qty is not None else eff_qty,
@@ -1275,14 +1275,6 @@ async def replace_order_impl(
                 extended_hours=new_order.extended_hours,
                 cycle_id=state.cycle_id,
                 risk_price=position_unit_price(eff_symbol, price),
-                filled_qty=new_order.filled_qty,
-                filled_avg_price=position_unit_price(eff_symbol, new_order.filled_avg_price),
-                total_fees=state.broker.estimate_fee(
-                    filled_qty=new_order.filled_qty,
-                    filled_avg_price=new_order.filled_avg_price,
-                    side=eff_side,
-                    market=state.market,
-                ),
             )
         except Exception as e:
             log.critical(
