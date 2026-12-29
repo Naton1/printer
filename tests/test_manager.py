@@ -74,6 +74,7 @@ from printer.trading.prediction import (
 )
 from tests.agent_fakes import FakeOpenAIAuth
 from tests.helpers import (
+    AlpacaOrders,
     KalshiRoutes,
     ManualClock,
     alpaca_broker_over,
@@ -86,6 +87,7 @@ from tests.helpers import (
     make_kalshi_settings,
     make_settings,
     mock_response,
+    place_vertical,
     seed_bought,
     seed_ops_attempt,
     seed_position,
@@ -111,6 +113,7 @@ def _make_manager(
     store: TrackingStore,
     *,
     refused_keys: Mapping[BrokerName, str] | None = None,
+    alpaca: AlpacaBroker | None = None,
 ) -> StrategyManager:
     from printer.mcp.run_context import RunContextRegistry
     from tests.helpers import mock_alpaca_client, mock_kalshi_client, mock_mcp_host
@@ -121,7 +124,7 @@ def _make_manager(
     manager.configure_mcp(
         RunContextRegistry(),
         "http://test-mcp",
-        host=mock_mcp_host(alpaca=mock_alpaca_client(), kalshi=mock_kalshi_client()),
+        host=mock_mcp_host(alpaca=alpaca or mock_alpaca_client(), kalshi=mock_kalshi_client()),
     )
     return manager
 
@@ -3179,6 +3182,44 @@ class TestLiquidateCoveredShorts:
         [buy_back] = await tracking_store.get_session_orders(sid, open_only=True)
         assert buy_back.symbol == short
         assert manager._book_writes == {}
+
+    @pytest.mark.parametrize("request_no", [1, 2, 3, 4])
+    async def test_a_spread_filling_as_it_is_read_never_leaves_its_short_alone(
+        self, tracking_store: TrackingStore, request_no: int
+    ) -> None:
+        """Its cancel accepted but not final, the spread fills just before the broker
+        answers the *request_no*-th request after it. The account is never short with no
+        long beside it: liquidation closes both legs or, the fill unread, neither."""
+        long, short = _occ("P", 53, expiry="991231"), _occ("P", 54, expiry="991231")
+        sid = await seed_session(tracking_store)
+        alpaca = AlpacaOrders()
+        alpaca.canceled_as = "pending_cancel"
+        spread = await place_vertical(tracking_store, sid, alpaca, short=short, long=long, qty=1)
+        await tracking_store.complete_session(
+            sid, SessionStatus.STOPPED, reason=StopReason.GRACEFUL
+        )
+        since_cancel: list[str] = []
+        uncovered: list[str] = []
+
+        def before(method: str, path: str) -> None:
+            if spread["status"] != "new":
+                since_cancel.append(path)
+                if len(since_cancel) == request_no:
+                    alpaca.move(spread, "filled", 1)
+            if alpaca.held[short] < 0 and alpaca.held[long] <= 0:
+                uncovered.append(f"{method} {path}")
+
+        alpaca.before = before
+        manager = _make_manager(make_settings(), tracking_store, alpaca=alpaca.broker)
+
+        with patch(self._SETTLE, 0.3):
+            result = await manager.liquidate_session(sid)
+
+        assert spread["status"] == "filled"
+        assert uncovered == []
+        book = await tracking_store.virtual_book.get_positions(sid)
+        assert {p.symbol: p.qty for p in book} == alpaca.account
+        assert result is not None and result.open_symbols == sorted(alpaca.account)
 
     async def test_delete_refuses_while_a_long_is_kept(
         self, settings: Settings, tracking_store: TrackingStore

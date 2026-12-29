@@ -60,6 +60,7 @@ from printer.mcp.tools.market.trading import (
     replace_stock_order,
 )
 from printer.mcp.tools.orders import cancel_order, get_orders
+from printer.support import retry
 from printer.support.alerts import AlertEvent
 from printer.support.types import MarketType
 from printer.support.utils import ZERO
@@ -84,6 +85,7 @@ from tests.helpers import (
     make_settings,
     mock_alpaca_client,
     mock_mcp_host,
+    place_vertical,
     seed_position,
 )
 
@@ -274,6 +276,90 @@ class TestOrderGoneAtTheBroker:
         ]
         # It releases the order's reservation, so it is worth a look.
         assert gone == (["warning"] if status == "canceled" else [])
+
+
+_SHORT_PUT, _LONG_PUT = "ACME991231P00054000", "ACME991231P00053000"
+
+
+class TestSpreadLegsAreReadFromTheSpread:
+    """A spread's legs are read from its own order, both at once. By a leg's own id the
+    broker answers 404 by the next day, whatever the leg filled."""
+
+    @pytest.fixture(autouse=True)
+    def _past_the_read_lag_grace(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(retry, "ORDER_READ_LAG_GRACE", timedelta(0))
+
+    async def _place(self, store: TrackingStore) -> tuple[AlpacaOrders, dict[str, Any]]:
+        await store.create_session("s1", "test-strategy", "noop", "m", market=MarketType.OPTIONS)
+        alpaca = AlpacaOrders()
+        order = await place_vertical(store, "s1", alpaca, short=_SHORT_PUT, long=_LONG_PUT, qty=2)
+        return alpaca, order
+
+    async def _full_pass(self, store: TrackingStore, alpaca: AlpacaOrders) -> None:
+        await reconcile_alpaca(
+            vbook=store.virtual_book,
+            broker=alpaca.broker,
+            sessions={"s1": _session("s1", "options")},
+            settings=make_settings(),
+            log=log,
+            full=True,
+        )
+
+    async def _rows(self, store: TrackingStore) -> dict[str, tuple[str, int]]:
+        rows = await store.get_session_orders("s1")
+        return {o.symbol: (o.status, int(o.filled_qty)) for o in rows}
+
+    @pytest.mark.parametrize("leg_ids_gone", [False, True], ids=["same-day", "next-day"])
+    @pytest.mark.parametrize("listed", [True, False], ids=["listed", "past-the-list"])
+    @pytest.mark.parametrize(
+        ("status", "filled"),
+        [
+            ("filled", 2),
+            ("partially_filled", 1),
+            ("accepted", 0),
+            ("canceled", 1),
+            ("canceled", 0),
+            ("expired", 0),
+        ],
+    )
+    async def test_what_happened_while_printer_was_down_is_booked(
+        self,
+        tracking_store: TrackingStore,
+        status: str,
+        filled: int,
+        listed: bool,
+        leg_ids_gone: bool,
+    ) -> None:
+        """Rows and book end equal to the broker, from one read of the spread."""
+        alpaca, order = await self._place(tracking_store)
+        alpaca.move(order, status, filled)
+        alpaca.listed, alpaca.leg_ids_gone = listed, leg_ids_gone
+
+        await self._full_pass(tracking_store, alpaca)
+
+        assert await self._rows(tracking_store) == {
+            _SHORT_PUT: (status, filled),
+            _LONG_PUT: (status, filled),
+        }
+        book = await tracking_store.virtual_book.get_positions("s1")
+        assert {p.symbol: p.qty for p in book} == alpaca.account
+        entries = {p.symbol: p.avg_entry_price for p in book}
+        assert entries == ({_SHORT_PUT: Decimal(30), _LONG_PUT: Decimal(20)} if filled else {})
+        assert alpaca.read_by_id == ([] if listed else [order["id"]])
+
+    async def test_a_spread_the_broker_no_longer_has_reads_as_canceled(
+        self, tracking_store: TrackingStore
+    ) -> None:
+        """A paper account reset drops spreads too."""
+        alpaca, _ = await self._place(tracking_store)
+        alpaca.orders.clear()
+
+        await self._full_pass(tracking_store, alpaca)
+
+        assert await self._rows(tracking_store) == {
+            _SHORT_PUT: ("canceled", 0),
+            _LONG_PUT: ("canceled", 0),
+        }
 
 
 class TestReconcileSettlement:

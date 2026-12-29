@@ -303,7 +303,7 @@ async def _settle_replaced(state: BaseServerState, order: OrderLog) -> None:
         row = replaced
     for replaced in reversed(chain):
         try:
-            broker_order = await state.get_broker_order(replaced.order_id)
+            broker_order = await state.get_broker_order(replaced)
         except Exception as e:
             logger.warning(
                 "replaced_order_read_failed", order_id=replaced.order_id, error=error_text(e)
@@ -325,7 +325,7 @@ async def record_broker_readback(state: BaseServerState, order: OrderLog) -> Can
     """Read an order back from the broker, book any fill, and record its status. A
     replacement's replaced orders are settled first, so its own fills book at once."""
     await _settle_replaced(state, order)
-    broker_order = await state.get_broker_order(order.order_id)
+    broker_order = await state.get_broker_order(order)
     filled_qty, filled_avg, fee = _reported_fill(state, broker_order, order)
     status = broker_order.status.value
     pending = (

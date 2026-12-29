@@ -1,13 +1,13 @@
 """Order arithmetic: the price an order is checked at, unit costs of stored prices, and
-capital committed to working buys."""
+capital committed to working buys; and an order's read from the broker."""
 
 from collections import defaultdict
-from collections.abc import Iterable
+from collections.abc import Awaitable, Callable, Iterable
 from decimal import Decimal
 from typing import NamedTuple
 
 from printer.support.utils import ONE, ZERO
-from printer.trading.models import OrderRequest, OrderSide, OrderType
+from printer.trading.models import Order, OrderRequest, OrderSide, OrderType
 from printer.trading.prediction import ContractSide, is_prediction_vbook_symbol, parse_vbook_symbol
 
 
@@ -136,3 +136,16 @@ def spread_leg_risk_prices(
     if first_buy is not None:
         prices[first_buy] = max_loss / legs[first_buy][0]
     return prices
+
+
+async def read_order(
+    get_order: Callable[[str], Awaitable[Order]], order_id: str, spread_id: str | None
+) -> Order:
+    """The broker's order *order_id*. A leg of the spread *spread_id* is taken from the
+    spread's own order, with the other legs: by a leg's own id the broker answers 404 by
+    the next day, filled or not."""
+    order = await get_order(spread_id or order_id)
+    if spread_id is None:
+        return order
+    [leg] = [leg for leg in order.legs or () if leg.id == order_id]
+    return leg

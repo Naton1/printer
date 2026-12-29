@@ -122,6 +122,7 @@ from printer.trading.sessions import et_midnight
 from printer.trading.technicals import compute_technicals
 from tests.helpers import (
     _SENTINEL,
+    AlpacaOrders,
     frozen_datetime,
     make_bar,
     make_base_state_kwargs,
@@ -129,6 +130,8 @@ from tests.helpers import (
     make_populated_registry,
     make_settings,
     make_snapshot,
+    options_ctx,
+    place_vertical,
     seed_position,
     seed_snapshot_at,
     store_clock,
@@ -240,8 +243,8 @@ def _simulate_broker_cancels(
     spreads: Mapping[str, Iterable[str]] | None = None,
 ) -> None:
     """Broker orders read back as ``before`` until canceled, then as ``after`` —
-    NEW and CANCELED for an order missing from either. A cancel of a spread's id
-    (a key of ``spreads``) cancels its legs."""
+    NEW and CANCELED for an order missing from either. A spread's id (a key of
+    ``spreads``) reads back with its legs, and its cancel cancels them."""
     canceled: set[str] = set()
 
     async def cancel(order_id: str, *, symbol: str) -> None:
@@ -249,6 +252,9 @@ def _simulate_broker_cancels(
         canceled.update((spreads or {}).get(order_id, ()))
 
     def get_order(order_id: str) -> Order:
+        if order_id in (spreads or {}):
+            legs = [get_order(leg_id) for leg_id in (spreads or {})[order_id]]
+            return _sample_order(order_id=order_id).model_copy(update={"legs": legs})
         if order_id in canceled:
             read = (after or {}).get(order_id)
             return read or _sample_order(order_id=order_id, status=OrderStatus.CANCELED)
@@ -1382,6 +1388,38 @@ class TestCancelOrder:
         assert await tracking_store.get_pending_session_orders("test-session") == []
         assert await tracking_store.get_pending_buy_notional_by_symbol("test-session") == {}
 
+    @pytest.mark.parametrize("leg_ids_gone", [False, True], ids=["same-day", "next-day"])
+    async def test_a_spreads_cancel_answers_the_same_the_next_day(
+        self, tracking_store: TrackingStore, leg_ids_gone: bool
+    ) -> None:
+        """By a leg's own id the broker answers 404 by the next day: what became of each
+        leg is read from the spread."""
+        await tracking_store.create_session("s1", "test-strategy", "noop", "m")
+        alpaca = AlpacaOrders()
+        ctx = await options_ctx(tracking_store, "s1", alpaca)
+        short, long = "ACME991231P00054000", "ACME991231P00053000"
+        filled, one, rest = [
+            await place_vertical(tracking_store, "s1", alpaca, short=short, long=long, qty=1)
+            for _ in range(3)
+        ]
+        alpaca.move(filled, "filled", 1)
+        alpaca.leg_ids_gone = leg_ids_gone
+
+        with pytest.raises(ToolError, match=r"^Order .* was already filled and cannot be canceled"):
+            await cancel_order(order_id=filled["id"], ctx=ctx)
+        book = await tracking_store.virtual_book.get_positions("s1")
+        assert {p.symbol: p.avg_entry_price for p in book} == {short: 30, long: 20}
+        canceled = await cancel_order(order_id=one["id"], ctx=ctx)
+        assert canceled.status == "canceled"
+        assert [o.status for o in canceled.linked_orders] == ["canceled", "canceled"]
+        assert canceled.warning == (
+            f"The cancel covers the whole spread {one['id']}, not one leg: linked_orders lists "
+            "every leg."
+        )
+        every = await cancel_all_orders(ctx=ctx)
+        assert (every.status, every.count) == ("canceled", 2)
+        assert rest["status"] == "canceled"
+
     async def test_get_order_names_a_spreads_legs(self, tracking_store: TrackingStore) -> None:
         """The spread's own ID, which place_option_spread returns, is no one order."""
         state = await _make_stock_state(tracking_store)
@@ -1398,7 +1436,7 @@ class TestCancelOrder:
     ) -> None:
         state = await _make_stock_state(tracking_store)
         await _record_working_spread(state)
-        _simulate_broker_cancels(state)
+        _simulate_broker_cancels(state, spreads={"sp-1": _SPREAD_LEG_IDS})
         state.broker.cancel_order.side_effect = AlpacaAPIError(422, "order is not cancelable")
 
         with pytest.raises(ToolError, match=r"^Cancel order sp-1 again: the broker refused"):

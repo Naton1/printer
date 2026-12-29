@@ -323,13 +323,13 @@ class TestMakeCachedFetcher:
         fallback.assert_not_awaited()
 
     @pytest.mark.anyio
-    async def test_cache_miss_calls_fallback(self) -> None:
+    async def test_cache_miss_calls_fallback_once(self) -> None:
         items: list[dict[str, object]] = []
         fallback = AsyncMock(return_value={"id": "c", "val": 3})
         fetch = make_cached_fetcher(items, lambda x: str(x["id"]), fallback)
 
-        result = await fetch("c")
-        assert result == {"id": "c", "val": 3}
+        assert await fetch("c") == {"id": "c", "val": 3}
+        assert await fetch("c") == {"id": "c", "val": 3}
         fallback.assert_awaited_once_with("c")
 
 

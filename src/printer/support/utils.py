@@ -367,7 +367,8 @@ def make_cached_fetcher[T](
     key_fn: Callable[[T], str],
     fallback_fn: Callable[[str], Awaitable[T]],
 ) -> Callable[[str], Awaitable[T]]:
-    """Build a fetcher that checks a pre-loaded cache before calling fallback_fn.
+    """Build a fetcher that checks a pre-loaded cache before calling fallback_fn,
+    and keeps what that returns.
 
     Useful for reconciliation flows that batch-fetch all orders up front,
     then look up individual orders by ID with a cache-first strategy.
@@ -375,9 +376,9 @@ def make_cached_fetcher[T](
     cache: dict[str, T] = {key_fn(item): item for item in items}
 
     async def fetch(item_id: str) -> T:
-        if item_id in cache:
-            return cache[item_id]
-        return await fallback_fn(item_id)
+        if item_id not in cache:
+            cache[item_id] = await fallback_fn(item_id)
+        return cache[item_id]
 
     return fetch
 

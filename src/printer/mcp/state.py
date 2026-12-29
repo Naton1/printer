@@ -32,6 +32,7 @@ from printer.support.alerts import NOOP_ALERTS, AlertManager
 from printer.support.model_config import resolve_role
 from printer.support.task_registry import BackgroundTaskRegistry
 from printer.support.types import AgentHarnessType, AgentRole, MarketType
+from printer.tracking.models import OrderLog
 from printer.tracking.store import TrackingStore
 from printer.trading.enrichment import enrich_positions_by_broker
 from printer.trading.market_data import MarketDataProtocol
@@ -40,6 +41,7 @@ from printer.trading.models import (
     Position,
     TimeInForce,
 )
+from printer.trading.orders import read_order
 from printer.trading.prediction import ContractOrder
 
 
@@ -67,8 +69,8 @@ class BaseServerState(ABC):
     notes_budget_chars: int
 
     @abstractmethod
-    async def get_broker_order(self, order_id: str) -> Order | ContractOrder:
-        """Fetch an order from the broker."""
+    async def get_broker_order(self, row: OrderLog) -> Order | ContractOrder:
+        """Fetch ``row``'s order from the broker."""
 
     @property
     @abstractmethod
@@ -100,9 +102,8 @@ class EquityServerState(BaseServerState):
     market: MarketType  # STOCKS, CRYPTO, or OPTIONS — used for fee routing and tool dispatch
     default_time_in_force: TimeInForce = TimeInForce.DAY
 
-    async def get_broker_order(self, order_id: str) -> Order:
-        order: Order = await self.broker.get_order(order_id)
-        return order
+    async def get_broker_order(self, row: OrderLog) -> Order:
+        return await read_order(self.broker.get_order, row.order_id, row.spread_group_id)
 
     @property
     def broker_errors(self) -> tuple[type[BaseException], ...]:
@@ -154,8 +155,8 @@ class PredictionServerState(BaseServerState):
 
     broker: PredictionBroker
 
-    async def get_broker_order(self, order_id: str) -> ContractOrder:
-        return await self.broker.get_order(order_id)
+    async def get_broker_order(self, row: OrderLog) -> ContractOrder:
+        return await self.broker.get_order(row.order_id)
 
     @property
     def broker_errors(self) -> tuple[type[BaseException], ...]:

@@ -69,7 +69,7 @@ from printer.trading.models import (
     intrinsic_value,
     spread_order_max_loss,
 )
-from printer.trading.orders import spread_leg_risk_prices
+from printer.trading.orders import read_order, spread_leg_risk_prices
 from printer.trading.sessions import ET, trading_date
 
 if TYPE_CHECKING:
@@ -235,7 +235,7 @@ async def _reconcile_alpaca_sessions(
 
     async def fetcher_with_fees(row: OrderLog) -> _AlpacaOrderWithFees:
         try:
-            order = await fetcher(row.order_id)
+            order = await read_order(fetcher, row.order_id, row.spread_group_id)
         except AlpacaAPIError as e:
             # A paper account reset drops every order.
             if not order_read_gone(e, row.created_at):

@@ -69,7 +69,8 @@ from printer.mcp.run_context import (
 )
 from printer.mcp.serve import bind_loopback, serving
 from printer.mcp.server import create_unified_mcp
-from printer.mcp.state import UnifiedResources
+from printer.mcp.state import OptionsServerState, UnifiedResources
+from printer.mcp.tools.market.options import place_option_spread
 from printer.mcp.tools.research.web_fetch import WebFetchClient
 from printer.prompts.builder import (
     BookRisk,
@@ -113,11 +114,14 @@ from printer.trading.models import (
     Bar,
     MarketClock,
     MarketSnapshot,
+    MultilegLeg,
     NewsArticle,
     Order,
     OrderRequest,
     OrderSide,
     OrderStatus,
+    PositionIntent,
+    TimeInForce,
 )
 from printer.trading.prediction import ContractAction, ContractOrderStatus, ContractSide
 from printer.trading.sessions import ET
@@ -764,8 +768,11 @@ class AlpacaOrders:
 
     A replacement names the order it replaced and carries that order's fills in its own
     totals. A group's exits have IDs of the broker's own and hold the shares they sell. A
-    market order fills right after its answer. Once an order is placed or replaced,
-    ``on_accept`` runs: a response it returns goes out in place of the answer.
+    spread's legs come inside its own order, listed or read by its id; a leg's own id answers
+    with the leg alone, or with a 404 once ``leg_ids_gone``, as it does by the next day. A
+    market order fills right after its answer. ``before`` is told of each request before it
+    is answered. Once an order is placed or replaced, ``on_accept`` runs: a response it
+    returns goes out in place of the answer.
     """
 
     def __init__(self) -> None:
@@ -774,8 +781,13 @@ class AlpacaOrders:
         self.held: defaultdict[str, Decimal] = defaultdict(Decimal)
         self.fee_records: list[dict[str, str]] = []
         self.crypto_fee_rate = CRYPTO_FEE_RATE
+        self.before: Callable[[str, str], None] = lambda method, path: None
         self.on_accept = AsyncMock(return_value=None)
         self.fills_as_replaced = False
+        self.canceled_as = "canceled"
+        self.listed = True
+        self.leg_ids_gone = False
+        self.read_by_id: list[str] = []
 
     @property
     def account(self) -> dict[str, Decimal]:
@@ -787,6 +799,19 @@ class AlpacaOrders:
             "id": f"order-{len(self.orders) + 1}",
             "submitted_at": datetime.now(UTC).isoformat(),
         }
+        if order.get("order_class") == "mleg":
+            shared = order | {"legs": None, "limit_price": None}
+            order |= {"symbol": "", "side": ""}
+            order["legs"] = [
+                shared
+                | leg
+                | {
+                    "id": f"{order['id']}-leg-{leg['symbol']}",
+                    "client_order_id": f"broker-{order['id']}-{leg['symbol']}",
+                    "qty": str(int(order["qty"]) * int(leg["ratio_qty"])),
+                }
+                for leg in terms["legs"]
+            ]
         self.orders[order["id"]] = order
         return order
 
@@ -856,16 +881,32 @@ class AlpacaOrders:
         filed = {"id": f"fee-{len(self.fee_records)}", "order_id": order_id}
         self.fee_records.append(filed | charged)
 
+    def move(self, spread: dict[str, Any], status: str, filled: int = 0) -> None:
+        """Leave a spread with nothing filled, and its legs, *status* with *filled* filled,
+        a sale at 0.30 and a buy at 0.20."""
+        for row in (spread, *spread["legs"]):
+            row |= {"status": status, "filled_qty": str(filled)}
+        for leg in spread["legs"]:
+            buy = leg["side"] == "buy"
+            leg["filled_avg_price"] = ("0.20" if buy else "0.30") if filled else None
+            self.held[leg["symbol"]] += filled if buy else -filled
+
     async def __call__(self, request: httpx.Request) -> httpx.Response:
+        self.before(request.method, request.url.path)
         body = json.loads(request.content or "{}")
         match request.method, request.url.path.removeprefix("/v2/").split("/"):
             case "GET", ["orders"]:
                 newest_first = sorted(
                     self.orders.values(), key=lambda o: str(o["submitted_at"]), reverse=True
                 )
-                return httpx.Response(200, json=newest_first)
+                return httpx.Response(200, json=newest_first if self.listed else [])
             case "GET", ["orders", order_id]:
-                return httpx.Response(200, json=self.orders[order_id])
+                self.read_by_id.append(order_id)
+                legs = [leg for o in self.orders.values() for leg in o.get("legs") or ()]
+                by_leg_id = {} if self.leg_ids_gone else {leg["id"]: leg for leg in legs}
+                if (found := (self.orders | by_leg_id).get(order_id)) is not None:
+                    return httpx.Response(200, json=found)
+                return httpx.Response(404, json={"message": f"order not found for {order_id}"})
             case "GET", ["positions"]:
                 values = ("market_value", "cost_basis", "current_price", "avg_entry_price")
                 priced = dict.fromkeys(values, "1") | {"unrealized_pl": "0"}
@@ -878,7 +919,7 @@ class AlpacaOrders:
                 fees = request.url.params["activity_types"] == "CFEE"
                 return httpx.Response(200, json=self.fee_records if fees else [])
             case "POST", ["orders"]:
-                if body["side"] == "sell" and Decimal(body["qty"]) > self._free(body["symbol"]):
+                if body.get("side") == "sell" and Decimal(body["qty"]) > self._free(body["symbol"]):
                     return httpx.Response(403, json={"message": "insufficient qty available"})
                 unfilled = {"filled_qty": "0", "filled_avg_price": None, "status": "new"}
                 exits = self._add_exits(body) if "stop_loss" in body else []
@@ -904,11 +945,39 @@ class AlpacaOrders:
                 order = self.orders[order_id]
                 if order["status"] in TERMINAL_ORDER_STATUSES:
                     return httpx.Response(422, json={"message": "order is not cancelable"})
-                order["status"] = "canceled"
+                for row in (order, *(order.get("legs") or ())):
+                    row["status"] = self.canceled_as
                 self._end_group(order)
                 return httpx.Response(204)
             case _:
                 raise AssertionError(f"Unexpected request: {request.method} {request.url}")
+
+
+async def options_ctx(store: TrackingStore, session_id: str, alpaca: AlpacaOrders) -> Mock:
+    """A tool context trading options for the session at *alpaca*."""
+    base = await make_base_state_kwargs(store, cycle_id=None, session_id=session_id)
+    state = OptionsServerState(
+        **(base | {"virtual_book": store.virtual_book}),
+        broker=alpaca.broker,
+        market_data=MagicMock(),
+        market=MarketType.OPTIONS,
+        default_time_in_force=TimeInForce.DAY,
+    )
+    return make_ctx(state)
+
+
+async def place_vertical(
+    store: TrackingStore, session_id: str, alpaca: AlpacaOrders, *, short: str, long: str, qty: int
+) -> dict[str, Any]:
+    """A resting credit vertical, its short leg first, placed through the agent's tool;
+    returns the broker's order."""
+    legs = [
+        MultilegLeg(symbol=short, side=OrderSide.SELL, position_intent=PositionIntent.SELL_TO_OPEN),
+        MultilegLeg(symbol=long, side=OrderSide.BUY, position_intent=PositionIntent.BUY_TO_OPEN),
+    ]
+    ctx = await options_ctx(store, session_id, alpaca)
+    await place_option_spread(legs=legs, qty=qty, limit_price=-0.05, ctx=ctx)
+    return next(reversed(alpaca.orders.values()))
 
 
 SIM_ORDER_AT = datetime(2026, 12, 1, 15, 0, tzinfo=UTC)
@@ -1116,7 +1185,7 @@ def override_services(app: FastAPI, **changes: Any) -> None:
 
 def mock_session_brokers(
     *,
-    alpaca: AsyncMock | None = None,
+    alpaca: AsyncMock | AlpacaBroker | None = None,
     kalshi: AsyncMock | None = None,
 ) -> SessionBrokers:
     """Build a ``SessionBrokers`` with *alpaca* in its three slots and *kalshi* in ``prediction``.
