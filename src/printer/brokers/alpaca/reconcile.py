@@ -469,6 +469,7 @@ async def _expiry_close(
 
 async def _settle_expired_options(
     vbook: VirtualBook,
+    broker: AlpacaBroker,
     settings: Settings,
     broker_qty_by_symbol: dict[str, Decimal],
     log: structlog.stdlib.BoundLogger,
@@ -486,40 +487,60 @@ async def _settle_expired_options(
     reporting the contract, so in-flight overnight expiry processing is never
     front-run. The shares an ITM exercise delivers land as stock drift for the
     operator. Fail-soft — anything unpriceable retries next pass.
+
+    An option held across a split of its stock is left to the operator: the broker
+    moved it to another contract, so the one in the book isn't the one that expired.
+    Where the data plan refuses the read of splits (403), it is settled like any other.
     """
-    holdings = await vbook.get_session_qtys_by_symbol(markets={MarketType.OPTIONS})
-    today_et = datetime.now(ET).date()
-    expired: list[tuple[str, dict[str, Decimal]]] = []
-    for symbol, by_session in holdings.items():
+    holdings = await vbook.get_virtual_position_rows_by_symbol(markets={MarketType.OPTIONS})
+    now = datetime.now(ET)
+    expired: list[tuple[str, dict[str, date]]] = []  # when each session opened it
+    for symbol, rows in holdings.items():
         # The OPTIONS-market filter is session-scoped: a stocks,options session
         # returns its stock rows too, and parse_occ would raise on those.
         if not is_options_symbol(symbol):
             continue
-        if parse_occ(symbol)[1] >= today_et:
+        if parse_occ(symbol)[1] >= now.date():
             continue
         if broker_qty_by_symbol.get(symbol):
             continue  # broker still holds it — expiry processing not finished
-        expired.append((symbol, by_session))
+        opened = {r["session_id"]: trading_date(r["opened_at"] or now) for r in rows}
+        expired.append((symbol, opened))
     if not expired:
         return
+    since = min(day for _, opened in expired for day in opened.values())
 
-    # Spread legs share (underlying, expiry) — one bar fetch prices them all.
-    close_cache: dict[tuple[str, date], Decimal | None] = {}
-    async with MarketDataClient(settings) as market_data:
-        for symbol, by_session in expired:
-            underlying, expiry, option_type, strike = parse_occ(symbol)
-            cache_key = (underlying, expiry)
+    # Spread legs share (root, expiry) — one fetch of the close and splits serves them all.
+    close_cache: dict[tuple[str, date], tuple[Decimal | None, list[date]]] = {}
+    splits_refused: set[str] = set()
+    # Raw: a strike is on the scale its stock traded at, whatever split came after.
+    async with MarketDataClient(settings, adjustment="raw") as market_data:
+        for symbol, opened in expired:
+            root, expiry, option_type, strike = parse_occ(symbol)
+            cache_key = (root, expiry)
             if cache_key not in close_cache:
                 try:
-                    close_cache[cache_key] = await _expiry_close(
-                        market_data, underlying, expiry, log
-                    )
+                    # A root drops a share class's dot: the asset read of BRKB answers BRK.B.
+                    stock = (await broker.get_asset(root)).symbol
+                    try:
+                        splits = await broker.get_corporate_actions(
+                            [stock], since.isoformat(), now.date().isoformat()
+                        )
+                    except AlpacaAPIError as e:
+                        # A data plan without splits refuses the read on every pass:
+                        # waiting for it would hold every option back for good.
+                        if e.status_code != 403:
+                            raise
+                        splits = []
+                        splits_refused.add(stock)
+                    close = await _expiry_close(market_data, stock, expiry, log)
+                    close_cache[cache_key] = close, [a.ex_date for a in splits]
                 except Exception as e:
                     log.warning(
                         "options_settlement_price_fetch_failed", symbol=symbol, error=error_text(e)
                     )
-                    close_cache[cache_key] = None
-            close = close_cache[cache_key]
+                    close_cache[cache_key] = None, []
+            close, ex_dates = close_cache[cache_key]
             if close is None:
                 log.warning(
                     "options_settlement_skipped_no_price", symbol=symbol, expiry=str(expiry)
@@ -527,7 +548,12 @@ async def _settle_expired_options(
                 continue
             intrinsic = intrinsic_value(option_type, strike, close)
             per_contract = position_unit_price(symbol, intrinsic)
-            for session_id in by_session:
+            for session_id, opened_on in opened.items():
+                if any(opened_on < ex_date <= expiry for ex_date in ex_dates):
+                    log.warning(
+                        "options_settlement_skipped_split", symbol=symbol, session_id=session_id
+                    )
+                    continue
                 ok = await vbook.record_settlement(session_id, symbol, per_contract)
                 if ok:
                     log.info(
@@ -538,6 +564,8 @@ async def _settle_expired_options(
                         underlying_close=str(close),
                         settlement_price=str(per_contract),
                     )
+    if splits_refused:
+        log.warning("options_settlement_splits_refused", stocks=sorted(splits_refused))
 
 
 def _split_lead(action: CorporateAction) -> str:
@@ -674,7 +702,9 @@ async def _reconcile_alpaca_drift(
     positions = await broker.get_positions()
 
     try:
-        await _settle_expired_options(vbook, settings, {p.symbol: p.qty for p in positions}, log)
+        await _settle_expired_options(
+            vbook, broker, settings, {p.symbol: p.qty for p in positions}, log
+        )
     except Exception:
         log.warning("options_settlement_failed", exc_info=True)
 

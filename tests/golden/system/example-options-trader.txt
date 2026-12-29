@@ -92,8 +92,10 @@ the exact fact you're acting on.
 - Stops trigger on the contract's own trade prints, and thin contracts print
   sporadically — a stop can fire late or not at all even when quotes blow through it.
   For protective exits prefer a resting limit or a watcher on the underlying's price
-- Fee estimate ~$0.10/contract. Options market hours match stocks. ITM long options
-  auto-exercise at expiry; the Do-Not-Exercise window closes ~3:30 PM ET on expiration day
+- Fee estimate ~$0.10/contract. Options market hours match stocks. At expiry an option in
+  the money is exercised, or assigned if you are short it. Your book settles it at its
+  value at the stock's close; the 100 shares a contract that change hands in the account
+  don't join your positions. The Do-Not-Exercise window closes ~3:30 PM ET on expiration day
 - Liquidity check: if bid_price is None or zero, or ask_size is zero, the contract is
   effectively untradeable. Prefer strikes closer to the money or a different expiration.
   Watch the bid-ask spread (ask - bid) / mid - wide spreads cost slippage

@@ -12,7 +12,7 @@ import sqlite3
 import uuid
 from collections import defaultdict
 from collections.abc import Awaitable, Callable
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from typing import Any, NamedTuple
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -24,6 +24,7 @@ import structlog.testing
 from fastmcp.exceptions import ToolError
 
 from printer.brokers.alpaca.client import parse_order
+from printer.brokers.alpaca.market_data import MarketDataClient
 from printer.brokers.alpaca.reconcile import (
     _build_orphan_broker_infos,
     _reconcile_alpaca_drift,
@@ -78,8 +79,11 @@ from printer.trading.models import (
     Quote,
     TimeInForce,
 )
+from printer.trading.sessions import ET
 from tests.helpers import (
     AlpacaOrders,
+    alpaca_broker_over,
+    frozen_datetime,
     make_base_state_kwargs,
     make_ctx,
     make_settings,
@@ -87,6 +91,7 @@ from tests.helpers import (
     mock_mcp_host,
     place_vertical,
     seed_position,
+    store_clock,
 )
 
 log = structlog.get_logger()
@@ -1373,7 +1378,7 @@ class TestSettleExpiredOptions:
         vbook = VirtualBook(tracking_store)
         sid = await self._seed_option(tracking_store, _LIVE_CALL)
         with _patched_market_data([]):
-            await _settle_expired_options(vbook, make_settings(), {}, log)
+            await _settle_expired_options(vbook, mock_alpaca_client(), make_settings(), {}, log)
         positions = await vbook.get_positions(sid)
         assert positions and positions[0].qty == Decimal("2")
 
@@ -1385,7 +1390,7 @@ class TestSettleExpiredOptions:
         sid = await self._seed_option(tracking_store, _EXPIRED_CALL)
         with _patched_market_data([]):
             await _settle_expired_options(
-                vbook, make_settings(), {_EXPIRED_CALL: Decimal("2")}, log
+                vbook, mock_alpaca_client(), make_settings(), {_EXPIRED_CALL: Decimal("2")}, log
             )
         positions = await vbook.get_positions(sid)
         assert positions and positions[0].qty == Decimal("2")
@@ -1404,7 +1409,7 @@ class TestSettleExpiredOptions:
             volume=Decimal("1000"),
         )
         with _patched_market_data([bar]):
-            await _settle_expired_options(vbook, make_settings(), {}, log)
+            await _settle_expired_options(vbook, mock_alpaca_client(), make_settings(), {}, log)
         assert await vbook.get_positions(sid) == []
         realized = await vbook.get_total_realized_pnl(sid)
         assert realized == Decimal("600")  # (800 - 500) * 2
@@ -1422,7 +1427,7 @@ class TestSettleExpiredOptions:
             volume=Decimal("1000"),
         )
         with _patched_market_data([bar]):
-            await _settle_expired_options(vbook, make_settings(), {}, log)
+            await _settle_expired_options(vbook, mock_alpaca_client(), make_settings(), {}, log)
         assert await vbook.get_positions(sid) == []
         realized = await vbook.get_total_realized_pnl(sid)
         assert realized == Decimal("-300")
@@ -1431,9 +1436,194 @@ class TestSettleExpiredOptions:
         vbook = VirtualBook(tracking_store)
         sid = await self._seed_option(tracking_store, _EXPIRED_CALL)
         with _patched_market_data([]):
-            await _settle_expired_options(vbook, make_settings(), {}, log)
+            await _settle_expired_options(vbook, mock_alpaca_client(), make_settings(), {}, log)
         positions = await vbook.get_positions(sid)
         assert positions and positions[0].qty == Decimal("2")
+
+
+_BEFORE_THE_SPLIT, _EXPIRY, _EX_DATE = date(2026, 12, 14), date(2026, 12, 18), date(2026, 12, 21)
+# Each day's close as it traded: ACME splits 10 for 1 on _EX_DATE.
+_CLOSES = {
+    "ACME": {_EXPIRY: 1208.80, _EX_DATE: 122.00, date(2026, 12, 22): 125.00},
+    "BRK.B": {_EXPIRY: 504.00},
+}
+
+
+_SPLITS = "/v1/corporate-actions"
+
+
+class _AfterExpiry:
+    """Alpaca over HTTP on *day*, the account holding none of the options any more.
+
+    Bars asked for split-adjusted come on the scale of *day*. The asset read of an
+    option's root answers with its stock, and with a 404 for a root no stock has, as an
+    adjusted contract's. ``refusals`` holds the status that refuses a (path, stock).
+    """
+
+    def __init__(self, day: date) -> None:
+        self.day = day
+        self.refusals: dict[tuple[str, str], int] = {}
+        self.broker = alpaca_broker_over(self)
+
+    def market_data(self, *args: Any, **kwargs: Any) -> MarketDataClient:
+        client = MarketDataClient(*args, **kwargs)
+        client._http = httpx.AsyncClient(
+            base_url="https://data.test", transport=httpx.MockTransport(self)
+        )
+        return client
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        path, params = request.url.path, request.url.params
+        stock = params.get("symbols", "")
+        if status := self.refusals.get((path, stock)):
+            return httpx.Response(status, json={"message": "request refused"})
+        match path.split("/"):
+            case ["", "v2", "positions"]:
+                return httpx.Response(200, json=[])
+            case ["", "v2", "assets", root]:
+                found = {"ACME": "ACME", "BRKB": "BRK.B"}.get(root)
+                if found is None:
+                    return httpx.Response(404, json={"message": f"asset not found for {root}"})
+                return httpx.Response(200, json={"symbol": found, "class": "us_equity"})
+            case ["", "v2", "stocks", "bars"]:
+                bars: dict[str, list[dict[str, Any]]] = {}
+                for day, close in _CLOSES.get(stock, {}).items():
+                    split_since = stock == "ACME" and day < _EX_DATE <= self.day
+                    if split_since and params["adjustment"] == "split":
+                        close /= 10
+                    if params["start"] <= day.isoformat() < params["end"]:
+                        row = {"t": f"{day}T05:00:00Z", "c": close, "v": 1000}
+                        bars[stock] = [row | dict.fromkeys("ohl", close), *bars.get(stock, [])]
+                return httpx.Response(200, json={"bars": bars, "next_page_token": None})
+            case ["", "v1", "corporate-actions"] if stock in _CLOSES:
+                ex_date = _EX_DATE.isoformat()
+                split = {"id": "split-1", "symbol": stock, "old_rate": 1, "new_rate": 10}
+                in_range = params["start"] <= ex_date <= params["end"]
+                rows = [split | {"ex_date": ex_date}] if stock == "ACME" and in_range else []
+                return httpx.Response(200, json={"corporate_actions": {"forward_splits": rows}})
+            case _:
+                raise AssertionError(f"unexpected {request.method} {request.url}")
+
+
+class TestSettlementPrice:
+    """An expired option settles at its real stock's close on expiry day, as it traded
+    then: the strike's own scale."""
+
+    async def _hold(self, store: TrackingStore, sid: str, symbol: str, opened: date) -> None:
+        await store.create_session(sid, "test-strategy", "noop", "m", market=MarketType.OPTIONS)
+        with store_clock(datetime(opened.year, opened.month, opened.day, 11, tzinfo=ET)):
+            await seed_position(store, sid, symbol, "1", "2000", "0")
+
+    async def _full_pass(
+        self, store: TrackingStore, alpaca: _AfterExpiry, *, hour: int = 9
+    ) -> MagicMock:
+        """A pass at *hour* ET; returns its alerts."""
+        alerts = MagicMock()
+        now = datetime(alpaca.day.year, alpaca.day.month, alpaca.day.day, hour, tzinfo=ET)
+        module = "printer.brokers.alpaca.reconcile"
+        with (
+            patch(f"{module}.datetime", frozen_datetime(now)),
+            patch(f"{module}.MarketDataClient", alpaca.market_data),
+        ):
+            await _reconcile_alpaca_drift(
+                store.virtual_book, alpaca.broker, make_settings(), log, alert_manager=alerts
+            )
+        return alerts
+
+    async def _settled(self, store: TrackingStore, *sids: str) -> dict[str, Decimal]:
+        return {
+            sid: s.settlement_price
+            for sid in sids
+            for s in await store.get_session_settlements(sid)
+        }
+
+    @pytest.mark.parametrize("day", [date(2026, 12, 19), _EX_DATE], ids=["next-day", "after-split"])
+    @pytest.mark.parametrize(
+        ("symbol", "worth"),
+        [
+            pytest.param("ACME261218C01200000", "880", id="call"),
+            pytest.param("ACME261218P01210000", "120", id="put"),
+            pytest.param("BRKB261218C00500000", "400", id="share-class"),
+        ],
+    )
+    async def test_the_close_is_the_stocks_own_as_it_traded_on_expiry_day(
+        self, tracking_store: TrackingStore, symbol: str, worth: str, day: date
+    ) -> None:
+        """Whenever the pass runs: a later split rescales neither the close nor the strike.
+        An option's root has no dot, the stock of a share class does."""
+        await self._hold(tracking_store, "s1", symbol, _BEFORE_THE_SPLIT)
+        await self._full_pass(tracking_store, _AfterExpiry(day))
+        assert await self._settled(tracking_store, "s1") == {"s1": Decimal(worth)}
+
+    @pytest.mark.parametrize(
+        ("symbol", "opened_after", "worth"),
+        [
+            pytest.param("ACME261221C00120000", _EX_DATE, "200", id="expired-on-the-ex-date"),
+            pytest.param("ACME261222C00120000", date(2026, 12, 22), "500", id="expired-after-it"),
+        ],
+    )
+    async def test_an_option_held_across_a_split_is_left_to_the_operator(
+        self, tracking_store: TrackingStore, symbol: str, opened_after: date, worth: str
+    ) -> None:
+        """At a split the broker moves the option to another contract, so the one in the
+        book isn't the one that expired. It stays as drift, whose alert keeps rescaling
+        for stock. A session that opened it from the ex-date on holds the one that did."""
+        await self._hold(tracking_store, "across", symbol, _EX_DATE - timedelta(days=1))
+        await self._hold(tracking_store, "after", symbol, opened_after)
+        alpaca = _AfterExpiry(date(2026, 12, 23))
+
+        await self._full_pass(tracking_store, alpaca, hour=9)
+        alerts = await self._full_pass(tracking_store, alpaca, hour=10)
+
+        settled = await self._settled(tracking_store, "across", "after")
+        assert settled == {"after": Decimal(worth)}
+        [held] = await tracking_store.virtual_book.get_positions("across")
+        assert held.qty == Decimal(1)
+        [alert] = alerts.send_nowait.call_args_list
+        assert alert.args[0] == AlertEvent.POSITION_DRIFT_DETECTED
+        assert f"Symbol: {symbol}\nBroker qty: 0\nVbook qty: 1\n" in alert.args[2]
+        assert "rescale of a whole stock position: `printer ctl adjust-position`" in alert.args[2]
+
+    @pytest.mark.parametrize(
+        ("symbol", "path", "status"),
+        [
+            pytest.param("ACME1261218C00120000", "", 0, id="adjusted-root"),
+            pytest.param("ACME261218C01200000", _SPLITS, 422, id="splits-unread"),
+            pytest.param("ACME261218C01200000", _SPLITS, 401, id="splits-unread-401"),
+            pytest.param("ACME261218C01200000", "/v2/stocks/bars", 422, id="close-unread"),
+        ],
+    )
+    async def test_one_that_cant_be_priced_waits_and_the_rest_settle(
+        self, tracking_store: TrackingStore, symbol: str, path: str, status: int
+    ) -> None:
+        await self._hold(tracking_store, "waits", symbol, _BEFORE_THE_SPLIT)
+        await self._hold(tracking_store, "settles", "BRKB261218C00500000", _BEFORE_THE_SPLIT)
+        alpaca = _AfterExpiry(date(2026, 12, 19))
+        alpaca.refusals = {(path, "ACME"): status}
+
+        await self._full_pass(tracking_store, alpaca)
+
+        settled = await self._settled(tracking_store, "waits", "settles")
+        assert settled == {"settles": Decimal("400")}
+
+    async def test_a_data_plan_without_splits_holds_no_option_back(
+        self, tracking_store: TrackingStore
+    ) -> None:
+        """The broker answers 403 for data the plan doesn't cover, on every pass: no split
+        is known, and the log says so once."""
+        await self._hold(tracking_store, "acme", "ACME261218C01200000", _BEFORE_THE_SPLIT)
+        await self._hold(tracking_store, "brkb", "BRKB261218C00500000", _BEFORE_THE_SPLIT)
+        alpaca = _AfterExpiry(date(2026, 12, 19))
+        alpaca.refusals = {(_SPLITS, "ACME"): 403, (_SPLITS, "BRK.B"): 403}
+
+        with structlog.testing.capture_logs() as logs:
+            alerts = await self._full_pass(tracking_store, alpaca)
+
+        settled = await self._settled(tracking_store, "acme", "brkb")
+        assert settled == {"acme": Decimal("880"), "brkb": Decimal("400")}
+        [refused] = [e for e in logs if e["event"] == "options_settlement_splits_refused"]
+        assert (refused["log_level"], refused["stocks"]) == ("warning", ["ACME", "BRK.B"])
+        alerts.send_nowait.assert_not_called()
 
 
 @pytest.mark.usefixtures("drift_clock")

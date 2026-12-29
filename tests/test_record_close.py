@@ -402,7 +402,9 @@ class TestLaterSettlementFindsNothing:
         await _hold(tracking_store, sid, _EXPIRED_CALL, "2", "2.50")
         await manager.record_external_close(sid, _EXPIRED_CALL, Decimal("3.10"))
 
-        await _settle_expired_options(tracking_store.virtual_book, make_settings(), {}, log)
+        await _settle_expired_options(
+            tracking_store.virtual_book, mock_alpaca_client(), make_settings(), {}, log
+        )
 
         assert len(await tracking_store.get_session_settlements(sid)) == 1
         assert await tracking_store.get_session_realized_pnl(sid) == Decimal("120")

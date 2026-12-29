@@ -1871,6 +1871,35 @@ class TestMultiMarketPrompts:
             )
             assert "multi-market" not in rules
 
+    @pytest.mark.parametrize(
+        "markets",
+        [
+            {MarketType.OPTIONS},
+            {MarketType.STOCKS, MarketType.OPTIONS},
+            {MarketType.STOCKS},
+            {MarketType.CRYPTO},
+            {MarketType.PREDICTION},
+            {MarketType.STOCKS, MarketType.CRYPTO, MarketType.PREDICTION},
+        ],
+    )
+    def test_option_expiry_is_told_only_to_option_strategies(
+        self, markets: set[MarketType]
+    ) -> None:
+        rules = build_system_rules(
+            SystemRulesParams(
+                notes_budget=NOTES_BUDGET,
+                strategy_text="Trade",
+                risk_limits=RiskLimits(),
+                markets=frozenset(markets),
+            )
+        )
+        expiry = (
+            "At expiry an option in the money is exercised, or assigned if you are short it. "
+            "Your book settles it at its value at the stock's close; the 100 shares a contract "
+            "that change hands in the account don't join your positions."
+        )
+        assert " ".join(rules.split()).count(expiry) == (MarketType.OPTIONS in markets)
+
 
 class TestPositionUnit:
     def test_kalshi_symbol(self) -> None:

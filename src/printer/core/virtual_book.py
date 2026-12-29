@@ -253,8 +253,8 @@ def alert_persistent_drift(
         f"Position drift detected ({label}{len(drifts)} symbol(s))",
         f"{body}\n\nA position closed at the broker: record it with `printer ctl "
         "record-close <session> <symbol> --price <fill price>` once its session is "
-        "stopped. A split or other whole-position rescale: `printer ctl adjust-position`. "
-        + otherwise,
+        "stopped. A split or other rescale of a whole stock position: `printer ctl "
+        "adjust-position`. " + otherwise,
         severity="warning",
         cooldown_scope=broker_label,
     )
@@ -1505,20 +1505,6 @@ class VirtualBook:
         all_virtual = await self._store.get_all_virtual_positions_by_symbol(markets=markets)
         return {
             symbol: sum((e["qty"] for e in entries), ZERO)
-            for symbol, entries in all_virtual.items()
-        }
-
-    async def get_session_qtys_by_symbol(
-        self, *, markets: set[MarketType] | None = None
-    ) -> dict[str, dict[str, Decimal]]:
-        """Open virtual position qty per session, by symbol: ``{symbol: {session_id: qty}}``.
-
-        When *markets* is provided, only positions from sessions of those market
-        types are included.
-        """
-        all_virtual = await self._store.get_all_virtual_positions_by_symbol(markets=markets)
-        return {
-            symbol: {e["session_id"]: e["qty"] for e in entries}
             for symbol, entries in all_virtual.items()
         }
 

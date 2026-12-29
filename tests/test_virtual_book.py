@@ -2395,7 +2395,8 @@ class TestDriftAlert:
         assert body.endswith(
             "\n\nA position closed at the broker: record it with `printer ctl record-close "
             "<session> <symbol> --price <fill price>` once its session is stopped. "
-            "A split or other whole-position rescale: `printer ctl adjust-position`. " + ending
+            "A split or other rescale of a whole stock position: `printer ctl adjust-position`. "
+            + ending
         )
 
 

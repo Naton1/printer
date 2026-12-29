@@ -5,7 +5,7 @@ API docs: https://docs.alpaca.markets/reference
 
 from collections.abc import Awaitable, Callable
 from datetime import UTC, date, datetime, timedelta
-from typing import Any
+from typing import Any, Literal
 
 from printer.brokers.alpaca.client import AlpacaAPIError
 from printer.brokers.alpaca.data_common import EQUITY_PATHS, BaseMarketDataClient
@@ -44,13 +44,21 @@ def _parse_active(data: dict[str, Any]) -> ActiveStock:
 
 
 class MarketDataClient(BaseMarketDataClient):
-    """Async wrapper around the Alpaca Stock Market Data API, returning our domain models."""
+    """Async wrapper around the Alpaca Stock Market Data API, returning our domain models.
+
+    Bars come split-adjusted, or as they traded with *adjustment* "raw".
+    """
 
     def __init__(
-        self, settings: Settings, *, now_fn: Callable[[], datetime] = lambda: datetime.now(UTC)
+        self,
+        settings: Settings,
+        *,
+        now_fn: Callable[[], datetime] = lambda: datetime.now(UTC),
+        adjustment: Literal["split", "raw"] = "split",
     ) -> None:
         super().__init__(settings, paths=EQUITY_PATHS, component="market_data")
         self._now_fn = now_fn
+        self._adjustment = adjustment
         # Best overnight feed known to work; None once the chain is exhausted (use default).
         self._overnight_feed: str | None = _OVERNIGHT_FEED_PRIMARY
         # Overnight-session date the feed was resolved for (keyed by session, not
@@ -88,7 +96,7 @@ class MarketDataClient(BaseMarketDataClient):
     ) -> dict[str, Any]:
         params = super()._bars_params(symbols, timeframe, start, end, limit)
         # Only stock bars support split adjustment (crypto has no splits).
-        params["adjustment"] = "split"
+        params["adjustment"] = self._adjustment
         # Bars are history (daily/hourly technicals). The overnight feed carries only the
         # overnight ATS tape, so daily bars come back as the overnight aggregate and
         # regular-session ranges come back empty — keep bars on SIP (free tier falls back
