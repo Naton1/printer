@@ -770,15 +770,17 @@ class AlpacaOrders:
     totals. A group's exits have IDs of the broker's own and hold the shares they sell. A
     spread's legs come inside its own order, listed or read by its id; a leg's own id answers
     with the leg alone, or with a 404 once ``leg_ids_gone``, as it does by the next day. A
-    market order fills right after its answer. ``before`` is told of each request before it
-    is answered. Once an order is placed or replaced, ``on_accept`` runs: a response it
-    returns goes out in place of the answer.
+    market order fills right after its answer. A coin's fill comes in two executions, each
+    with its own fee. ``before`` is told of each request before it is answered. Once an order
+    is placed or replaced, ``on_accept`` runs: a response it returns goes out in place of the
+    answer.
     """
 
     def __init__(self) -> None:
         self.broker = alpaca_broker_over(self)
         self.orders: dict[str, dict[str, Any]] = {}
         self.held: defaultdict[str, Decimal] = defaultdict(Decimal)
+        self.fill_records: list[dict[str, str]] = []
         self.fee_records: list[dict[str, str]] = []
         self.crypto_fee_rate = CRYPTO_FEE_RATE
         self.before: Callable[[str, str], None] = lambda method, path: None
@@ -867,19 +869,26 @@ class AlpacaOrders:
         order["status"] = "filled" if total == Decimal(order["qty"]) else "partially_filled"
         if order["status"] == "filled" and order.get("group_role", "entry") != "entry":
             self._end_group(order)
+        first = (new / 7).quantize(CRYPTO_QTY_QUANTUM) if "/" in order["symbol"] else new
+        self._execute(order, first, before + first, at)
+        if first != new:
+            self._execute(order, new - first, total, at)
+
+    def _execute(self, order: dict[str, Any], qty: Decimal, cum_qty: Decimal, at: Decimal) -> None:
         symbol, buy = order["symbol"], order["side"] == "buy"
-        self.held[symbol] += new if buy else -new
+        self.held[symbol] += qty if buy else -qty
+        filed = {"order_id": order["id"]}
+        self.fill_records.append(filed | {"qty": str(qty), "cum_qty": str(cum_qty)})
         if "/" not in symbol:
             return
         if buy:
-            fee = (new * self.crypto_fee_rate).quantize(CRYPTO_QTY_QUANTUM, ROUND_UP)
+            fee = (qty * self.crypto_fee_rate).quantize(CRYPTO_QTY_QUANTUM, ROUND_UP)
             self.held[symbol] -= fee
-            charged = {"symbol": symbol.replace("/", ""), "qty": str(-fee), "price": price}
+            charged = {"symbol": symbol.replace("/", ""), "qty": str(-fee), "price": str(at)}
         else:
-            cents = (new * at * self.crypto_fee_rate).quantize(Decimal("0.01"), ROUND_UP)
+            cents = (qty * at * self.crypto_fee_rate).quantize(Decimal("0.01"), ROUND_UP)
             charged = {"net_amount": str(-cents)}
-        filed = {"id": f"fee-{len(self.fee_records)}", "order_id": order_id}
-        self.fee_records.append(filed | charged)
+        self.fee_records.append(filed | {"id": f"fee-{len(self.fee_records)}"} | charged)
 
     def move(self, spread: dict[str, Any], status: str, filled: int = 0) -> None:
         """Leave a spread with nothing filled, and its legs, *status* with *filled* filled,
@@ -916,7 +925,12 @@ class AlpacaOrders:
                 ]
                 return httpx.Response(200, json=held)
             case "GET", ["account", "activities"]:
-                fees = request.url.params["activity_types"] == "CFEE"
+                params = request.url.params
+                if params["activity_types"] == "FILL":
+                    of = params["order_id"]
+                    filed = [r for r in self.fill_records if r["order_id"] == of]
+                    return httpx.Response(200, json=filed)
+                fees = params["activity_types"] == "CFEE"
                 return httpx.Response(200, json=self.fee_records if fees else [])
             case "POST", ["orders"]:
                 if body.get("side") == "sell" and Decimal(body["qty"]) > self._free(body["symbol"]):
@@ -1346,6 +1360,19 @@ def mock_alpaca_client() -> AsyncMock:
     mock.estimate_fee_in_base = Mock(return_value=Decimal("0"))
     mock.__aenter__.return_value = mock
     return mock
+
+
+def coin_fee_broker(fee: str) -> Mock:
+    """A broker that takes *fee* in the coin on every fill, its fill records unreadable."""
+    return Mock(
+        estimate_fee_in_base=Mock(return_value=Decimal(fee)),
+        get_executions=AsyncMock(side_effect=ConnectionError),
+    )
+
+
+def alpaca_for_fees() -> AlpacaBroker:
+    """A real AlpacaBroker for its fee math, its fill records refused."""
+    return alpaca_broker_over(lambda _: httpx.Response(403))
 
 
 def batch_market_fetcher(

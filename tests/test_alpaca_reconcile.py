@@ -724,16 +724,28 @@ class _Desk:
         return booked + await working(session_id, self.symbol)
 
     async def booked(self, symbol: str | None = None) -> dict[str, Decimal]:
-        """The quantity booked on each order, once the book equals the broker, the ledger
-        replays clean and no replaced order is left to settle."""
+        """The quantity booked on each order, once the book equals the broker, each fee taken
+        in the coin was booked per execution, the ledger replays clean and no replaced order
+        is left to settle."""
         symbol, session_id = symbol or self.symbol, self.session_id(symbol)
         row = await self.store.get_session_position(session_id, symbol)
         assert (row["qty"] if row else ZERO) == self.venue.held[symbol]
         assert await verify_session_ledger(self.store, session_id) == []
         assert await self.store.get_unchecked_replaced_orders({session_id}) == []
         booked: defaultdict[str, Decimal] = defaultdict(Decimal)
+        fees: defaultdict[str, Decimal] = defaultdict(Decimal)
         for fill in await self.store.get_fill_events_for_replay(session_id):
             booked[fill.order_id] += fill.fill_qty
+            fees[fill.order_id] += fill.fee_in_base or ZERO
+        for record in self.venue.fill_records:
+            if (order_id := record["order_id"]) in booked:
+                fees[order_id] -= self.broker.estimate_fee_in_base(
+                    symbol=symbol,
+                    filled_qty=Decimal(record["qty"]),
+                    filled_avg_price=ZERO,
+                    side=OrderSide(self.venue.orders[order_id]["side"]),
+                )
+        assert set(fees.values()) <= {ZERO}
         return dict(booked)
 
     async def shown(self, symbol: str) -> list[dict[str, Any]]:

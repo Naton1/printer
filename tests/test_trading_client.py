@@ -24,6 +24,7 @@ from printer.brokers.alpaca.client import (
 from printer.support.retry import is_retryable_broker as is_retryable_alpaca
 from printer.support.retry import retry_async
 from printer.trading.models import (
+    Execution,
     OrderClass,
     OrderRequest,
     OrderSide,
@@ -545,6 +546,67 @@ class TestAlpacaClientCryptoFeeActivities:
             coin={"b1": Decimal("0.000005441"), "b2": Decimal("0.000025")},
             complete_after=None,
         )
+
+
+class TestAlpacaClientExecutions:
+    async def test_reads_an_orders_fill_records_by_the_order(self) -> None:
+        """Newest first, in no order within a millisecond; ``cum_qty`` is the order's filled
+        quantity after each."""
+
+        def row(qty: str, cum: str, n: int, kind: str = "fill") -> dict[str, Any]:
+            return {
+                "id": f"20261022093006163::{n:08x}-0000-4000-8000-000000000000",
+                "activity_type": "FILL",
+                "transaction_time": f"2026-10-22T13:30:06.163{n:03}Z",
+                "type": kind,
+                "price": "1600.25",
+                "qty": qty,
+                "side": "buy",
+                "symbol": "ETH/USD",
+                "leaves_qty": "0" if kind == "fill" else "0.012",
+                "order_id": "b1",
+                "cum_qty": cum,
+                "order_status": "filled",
+                "swap_rate": "1",
+            }
+
+        first = [row("0.001", f"0.{100 - n:03}", n, "partial_fill") for n in range(100)]
+        client = _make_client()
+        client._http.request = AsyncMock(
+            side_effect=[
+                _mock_response(json_data=first),
+                _mock_response(json_data=[row("0.0005", "0.0005", 100, "partial_fill")]),
+            ]
+        )
+
+        executions = await client.get_executions("b1")
+
+        assert len(executions) == 101
+        assert executions[-1] == Execution(qty=Decimal("0.0005"), cum_qty=Decimal("0.0005"))
+        assert client._http.request.await_count == 2
+        assert client._http.request.await_args_list[1].kwargs["params"] == {
+            "activity_types": "FILL",
+            "order_id": "b1",
+            "page_size": 100,
+            "page_token": first[-1]["id"],
+        }
+
+    @pytest.mark.parametrize("status", [429, 503])
+    async def test_a_refused_read_is_not_sent_again(self, status: int) -> None:
+        client = _make_client()
+        client._http.request = AsyncMock(return_value=_mock_response(status_code=status))
+        with pytest.raises(AlpacaAPIError):
+            await client.get_executions("b1")
+        client._http.request.assert_awaited_once()
+
+    async def test_other_activity_reads_are_sent_again(self) -> None:
+        client = _make_client()
+        answers = [_mock_response(status_code=429), _mock_response(json_data=[])] * 2
+        client._http.request = AsyncMock(side_effect=answers)
+        with patch("printer.support.retry.asyncio.sleep"):
+            await client.get_crypto_fee_activities(datetime(2026, 10, 22, tzinfo=UTC))
+            await client.get_income_activities("2026-10-22")
+        assert client._http.request.await_count == 4
 
 
 class TestAlpacaClientCancelOrder:

@@ -10,7 +10,6 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from typing import NamedTuple
-from unittest.mock import Mock
 
 import pytest
 
@@ -25,8 +24,9 @@ from printer.tracking.store import TrackingStore
 from printer.trading.models import Order, OrderSide, OrderStatus, OrderType, TimeInForce
 from tests.helpers import (
     JournalGuard,
+    alpaca_for_fees,
+    coin_fee_broker,
     guard_journals,
-    make_settings,
     store_clock,
     ticking_datetime,
     unguarded,
@@ -306,9 +306,9 @@ class TestVirtualBookFeeJournal:
             await vbook.record_order(
                 order_id, f"c-{order_id}", _SID, "st", symbol, side, Decimal("10")
             )
-        broker = Mock()
-        broker.estimate_fee_in_base = Mock(return_value=Decimal(in_base))
-        await vbook.record_fill(order_id, Decimal(qty), Decimal(price), Decimal(fee), broker=broker)
+        await vbook.record_fill(
+            order_id, Decimal(qty), Decimal(price), Decimal(fee), broker=coin_fee_broker(in_base)
+        )
 
     async def _journal(self, store: TrackingStore) -> list[tuple[Decimal | None, ...]]:
         return [(f.fee, f.fee_in_base) for f in await store.get_fill_events_for_replay(_SID)]
@@ -612,7 +612,7 @@ async def book(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator
     monkeypatch.setattr("printer.tracking._helpers.datetime", clock)
     db = tmp_path / "book.db"
     store = await TrackingStore.create(db_path=db)
-    alpaca = AlpacaBroker(make_settings())
+    alpaca = alpaca_for_fees()
     guard = await guard_journals(store)
     await store.create_session(_SID, "st", "noop", "m")
     history: list[tuple[datetime, _State]] = []

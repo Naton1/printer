@@ -32,6 +32,7 @@ from printer.trading.models import (
     AccountSummary,
     AssetInfo,
     BrokerPosition,
+    Execution,
     IncomeActivity,
     MarketClock,
     MultilegOrderRequest,
@@ -263,8 +264,8 @@ class AlpacaBroker:
         side: OrderSide,
     ) -> Decimal:
         # Alpaca charges the crypto taker fee in the base asset on BUYs only:
-        # filled_qty is gross, and the position gains the net cut to the 9
-        # places Alpaca holds, so the fee is what the cut leaves off the fill.
+        # an execution's qty is gross, and the position gains the net cut to the 9
+        # places Alpaca holds, so the fee is what the cut leaves off it.
         # Sells are charged in USD — see ``estimate_fee``.  Stock fills have
         # no base-asset fee component.
         del filled_avg_price  # unused — Alpaca's base-fee is a flat % of qty
@@ -336,6 +337,10 @@ class AlpacaBroker:
         """Actual crypto fees per order_id, whole for orders submitted after *since* —
         see the client."""
         return await self._client.get_crypto_fee_activities(since)
+
+    async def get_executions(self, order_id: str) -> list[Execution]:
+        """An order's executions that its fill records show — see the client."""
+        return await self._client.get_executions(order_id)
 
     async def get_income_activities(self, after: str) -> list[IncomeActivity]:
         """Executed dividend and distribution payments since *after* — see the client."""

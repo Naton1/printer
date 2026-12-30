@@ -28,6 +28,7 @@ if TYPE_CHECKING:
         AccountSummary,
         AssetInfo,
         BrokerPosition,
+        Execution,
         MarketClock,
         MultilegOrderRequest,
         Order,
@@ -170,7 +171,7 @@ class Broker(Protocol):
         filled_avg_price: Decimal,
         side: OrderSide,
     ) -> Decimal:
-        """Fee deducted from the **base asset** on a fill.
+        """Fee deducted from the **base asset** on one execution of *filled_qty*.
 
         The broker classifies ``symbol`` to decide whether a base-asset fee
         applies.  Relevant only for crypto spot brokers that charge the
@@ -179,6 +180,12 @@ class Broker(Protocol):
         crypto broker whose fees are charged in USD — returns ``ZERO`` so
         callers can treat this uniformly.
         """
+        ...
+
+    async def get_executions(self, order_id: str) -> list[Execution]:
+        """The executions of an order that the broker's records show so far: they can
+        lag its filled quantity. Asked only for an order whose fee is deducted from the
+        base asset."""
         ...
 
 

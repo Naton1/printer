@@ -7,6 +7,7 @@ Live read-only probe: ``uv run s probe_clients``
 import re
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
+from functools import partial
 from typing import Any, NamedTuple
 
 import httpx
@@ -29,6 +30,7 @@ from printer.trading.models import (
     AccountSummary,
     AssetInfo,
     BrokerPosition,
+    Execution,
     IncomeActivity,
     MarketClock,
     MultilegOrderRequest,
@@ -469,19 +471,21 @@ class AlpacaClient(AsyncHttpClient):
         return parse_order(data)
 
     async def _get_activities(
-        self, activity_types: str, after: str
+        self, activity_types: str, *, retry: bool = True, **filters: str
     ) -> tuple[list[dict[str, Any]], bool]:
-        """Account activity rows of *activity_types* (comma-separated) since
-        *after* (ISO date), newest first, following ``page_token`` pagination.
-        The flag is True when the page cap cut the fetch short."""
+        """Account activity rows of *activity_types* (comma-separated) that match
+        *filters* (``after``, an ISO date, or ``order_id``), newest first, following
+        ``page_token`` pagination. The flag is True when the page cap cut the fetch
+        short."""
+        get = self._get if retry else partial(self._request, "GET")
         rows: list[dict[str, Any]] = []
         params: dict[str, str | int] = {
             "activity_types": activity_types,
-            "after": after,
             "page_size": _ACTIVITIES_PAGE_SIZE,
+            **filters,
         }
         for _ in range(_ACTIVITIES_MAX_PAGES):
-            data = await self._get("/v2/account/activities", params=params)
+            data = await get("/v2/account/activities", params=params)
             rows.extend(data)
             if len(data) < _ACTIVITIES_PAGE_SIZE:
                 return rows, False
@@ -502,7 +506,8 @@ class AlpacaClient(AsyncHttpClient):
         cut holds every day after the date in its last row's id whole, and only an
         order submitted from ``complete_after`` has its sums whole.
         """
-        rows, capped = await self._get_activities("CFEE", (since - _FEE_DATE_SLACK).isoformat())
+        after = (since - _FEE_DATE_SLACK).isoformat()
+        rows, capped = await self._get_activities("CFEE", after=after)
         usd: dict[str, Decimal] = {}
         coin: dict[str, Decimal] = {}
         for item in rows:
@@ -519,13 +524,23 @@ class AlpacaClient(AsyncHttpClient):
             complete_after = last_day + _FEE_DATE_SLACK
         return CryptoFees(usd, coin, complete_after)
 
+    async def get_executions(self, order_id: str) -> list[Execution]:
+        """The executions of *order_id* that its fill records (FILL) show: a record can
+        come a second or two after its fill. No retry: a reconcile pass books without the
+        records rather than wait on a rate limit."""
+        rows, _ = await self._get_activities("FILL", retry=False, order_id=order_id)
+        return [
+            Execution(qty=to_decimal(row["qty"]), cum_qty=to_decimal(row["cum_qty"]))
+            for row in rows
+        ]
+
     async def get_income_activities(self, after: str) -> list[IncomeActivity]:
         """Executed DIV-family activities since *after* (ISO date), newest first.
 
         Rows are independent, so a capped fetch returns what it read. A row not
         yet ``executed`` is left out, to be read once it executes.
         """
-        rows, capped = await self._get_activities(",".join(_INCOME_ACTIVITY_TYPES), after)
+        rows, capped = await self._get_activities(",".join(_INCOME_ACTIVITY_TYPES), after=after)
         if capped:
             logger.warning("income_activities_page_cap", pages=_ACTIVITIES_MAX_PAGES)
         return [parse_income_activity(item) for item in rows if item.get("status") == "executed"]

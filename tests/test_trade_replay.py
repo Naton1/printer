@@ -26,7 +26,7 @@ from printer.tracking.metrics import RoundTrip
 from printer.tracking.models import FeeCorrection, FillEvent, OrderLog
 from printer.tracking.store import TrackingStore
 from printer.trading.models import OrderSide
-from tests.helpers import store_clock
+from tests.helpers import coin_fee_broker, store_clock
 
 _SID = "sess-replay"
 _TOL = Decimal("0.0001")
@@ -366,7 +366,7 @@ class TestBookBasis:
     async def test_crypto_base_fee_lot_uses_book_basis(
         self, tracking_store: TrackingStore, vbook: VirtualBook
     ) -> None:
-        broker = Mock(estimate_fee_in_base=Mock(return_value=Decimal("0.0025")))
+        broker = coin_fee_broker("0.0025")
         await _order(vbook, "entry", "BTC/USD", BUY, "1")
         await _fill(vbook, "entry", "1", "60000", broker=broker)
         qty, avg, _ = await _ledger(tracking_store, "BTC/USD")
@@ -477,7 +477,7 @@ class TestBookBasis:
         await check("AAPL")
         await vbook.record_position_adjustments([_split("AAPL", "1", "3", "12", "102", "ca1")])
         await check("AAPL")
-        broker = Mock(estimate_fee_in_base=Mock(return_value=Decimal("0.0025")))
+        broker = coin_fee_broker("0.0025")
         await _order(vbook, "b1", "BTC/USD", BUY, "1")
         await _fill(vbook, "b1", "1", "120", broker=broker)
         await check("BTC/USD")
@@ -492,7 +492,7 @@ class TestCoinFeeCorrections:
 
     @pytest.fixture
     def broker(self) -> Mock:
-        return Mock(estimate_fee_in_base=Mock(return_value=Decimal("0.000025")))
+        return coin_fee_broker("0.000025")
 
     @staticmethod
     async def _buys(

@@ -902,6 +902,13 @@ class AssetInfo(BaseModel):
     overnight_tradable: bool = False
 
 
+class Execution(BaseModel):
+    """One execution of an order, from the broker's fill records."""
+
+    qty: Decimal
+    cum_qty: Decimal  # the order's filled_qty after it, fills a replacement carried included
+
+
 class IncomeActivity(BaseModel):
     """One broker cash-income payment (dividend or fund distribution) to the account."""
 

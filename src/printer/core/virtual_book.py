@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import time
 from collections import defaultdict
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Sequence
 from datetime import UTC, datetime, timedelta
@@ -40,6 +41,7 @@ from printer.tracking.store import TrackingStore
 from printer.trading.models import (
     FINAL_ORDER_STATUSES,
     TERMINAL_ORDER_STATUSES,
+    Execution,
     IncomeActivity,
     Order,
     OrderSide,
@@ -62,6 +64,15 @@ _PRICE_QUANT = Decimal("0.00000001")  # 8 decimal places for price precision
 # when a tick waits behind a slow pass; well under the 5-minute full pass, which
 # then confirms real drift.
 _DRIFT_PERSISTENCE = timedelta(seconds=120)
+# How long the bookings of one reconcile pass wait in all for fill records. Every pass, and
+# so every cycle's start, waits behind them.
+_EXECUTIONS_WAIT_SECONDS = 3.0
+# A record can come a second or two after its fill: an order's that aren't all there are
+# asked for once more, this much later. So a buy costs two reads at most.
+_EXECUTIONS_REREAD_SECONDS = 1.5
+# Orders read together: at 0.2 s an answer, about 140 in the wait. An account can't place
+# many more, at Alpaca's 200 requests a minute.
+_EXECUTION_READS_AT_ONCE = 10
 
 # Thesis/invalidation are short claims, not essays — clip rather than reject.
 THESIS_MAX = 500
@@ -115,6 +126,26 @@ def _compute_fill_delta(
         # First fill for this order — cumulative avg IS the fill price
         incremental_price = avg_price
     return delta_qty, incremental_price
+
+
+def execution_sizes(
+    executions: Iterable[Execution], above: Decimal, upto: Decimal
+) -> list[Decimal]:
+    """The size of each execution that took an order's filled quantity from *above* to
+    *upto*, or none unless *executions* holds them all."""
+    sizes = [e.qty for e in executions if above < e.cum_qty <= upto]
+    return sizes if sum(sizes, ZERO) == upto - above else []
+
+
+def _coin_fee(broker: Broker, order: OrderLog, sizes: Iterable[Decimal], price: Decimal) -> Decimal:
+    """The fee *broker* takes in the coin for *order*'s executions of *sizes*."""
+    fees = (
+        broker.estimate_fee_in_base(
+            symbol=order.symbol, filled_qty=size, filled_avg_price=price, side=order.side
+        )
+        for size in sizes
+    )
+    return sum(fees, ZERO)
 
 
 def apply_buy_fill(
@@ -447,6 +478,10 @@ class VirtualBook:
         # The working orders the last ``reconcile_pending_orders`` couldn't read, or whose
         # reported fill it couldn't book.
         self.unsettled_orders: set[str] = set()
+        # What bookings may still wait for fill records before the next pass begins.
+        self._executions_wait_left = _EXECUTIONS_WAIT_SECONDS
+        # Set by a 429 on a read of them: none is asked for until the next pass begins.
+        self._executions_rate_limited = asyncio.Event()
         self._fill_listener: Callable[[BookedFill], None] | None = None
 
     @property
@@ -467,6 +502,11 @@ class VirtualBook:
             for key in sorted(set(keys)):
                 await stack.enter_async_context(self._fill_locks[key])
             yield
+
+    def begin_pass(self) -> None:
+        """Give a reconcile pass, and what is booked until the next, its wait for fill records."""
+        self._executions_wait_left = _EXECUTIONS_WAIT_SECONDS
+        self._executions_rate_limited.clear()
 
     def session_order_lock(self, session_id: str) -> asyncio.Lock:
         """Return the per-session lock spanning risk-check → submit → record-fill."""
@@ -597,6 +637,7 @@ class VirtualBook:
         fee: Decimal = ZERO,
         *,
         broker: Broker | None = None,
+        executions: Sequence[Execution] | None = None,
     ) -> None:
         """Record a fill (full or partial) and update the virtual position.
 
@@ -613,9 +654,11 @@ class VirtualBook:
         total_fees on the order row, so re-processing is safe.
 
         ``broker`` is consulted via ``estimate_fee_in_base`` for any
-        base-asset fee deduction (e.g. Alpaca crypto buys).  When None or
-        when the broker doesn't charge in-base fees for this symbol, no
-        base-unit fee is deducted.
+        base-asset fee deduction (e.g. Alpaca crypto buys), taken on each of the
+        fill's executions, or once on the whole of it when the broker's records
+        don't show them all in time.  When None or when the broker doesn't charge
+        in-base fees for this symbol, no base-unit fee is deducted.
+        ``executions`` are the order's, where the caller has read them; None reads them.
 
         A per-(session_id, symbol) lock prevents concurrent fills from reading
         stale position state during the read-modify-write cycle.
@@ -631,6 +674,11 @@ class VirtualBook:
 
         # Central multiplier — every record_fill caller gets per-contract dollars for options.
         filled_avg_price = position_unit_price(symbol, filled_avg_price)
+
+        if executions is None:
+            # Outside the lock, which a slow answer would hold.
+            read = await self._read_executions(broker, [(order, total_filled_qty)])
+            executions = read.get(order_id, ())
 
         async with self._fill_locks[(session_id, symbol)]:
             # Re-read order under lock to get fresh filled_qty
@@ -665,12 +713,8 @@ class VirtualBook:
 
             fee_in_base = ZERO
             if broker is not None:
-                fee_in_base = broker.estimate_fee_in_base(
-                    symbol=symbol,
-                    filled_qty=delta,
-                    filled_avg_price=incremental_price,
-                    side=side,
-                )
+                sizes = execution_sizes(executions, prev_filled, total_filled_qty)
+                fee_in_base = _coin_fee(broker, order, sizes or [delta], incremental_price)
                 if fee_in_base > ZERO:
                     # Broker deducts the fee in base — so the gross ``fee``
                     # it reports (if any) doesn't apply to USD realized_pnl,
@@ -748,6 +792,63 @@ class VirtualBook:
             except Exception:
                 self._log.warning("fill_listener_failed", order_id=order_id, exc_info=True)
 
+    async def _read_executions(
+        self, broker: Broker | None, fills: Iterable[tuple[OrderLog, Decimal]]
+    ) -> dict[str, list[Execution]]:
+        """By order, the executions of each of *fills* (an order and what it has filled) that
+        can be booked now and whose fee is taken in the coin; any other is left out. None are
+        given when the broker's records can't be read, aren't asked for after a 429 or, at
+        the second read or once the pass's wait is over, don't show every execution past what
+        the order has booked."""
+        if broker is None:
+            return {}
+        wanted = [
+            (order, filled)
+            for order, filled in fills
+            if _coin_fee(broker, order, [filled - order.filled_qty], ZERO) > ZERO
+            and await self.unsettled_replaced_order(order) is None
+        ]
+        if not wanted:
+            return {}
+        read: dict[str, list[Execution]] = {}
+        errors: dict[str, str] = {}
+        at_once = asyncio.Semaphore(_EXECUTION_READS_AT_ONCE)
+        rate_limited = self._executions_rate_limited
+
+        async def read_one(order: OrderLog, filled: Decimal) -> None:
+            for wait in (0, _EXECUTIONS_REREAD_SECONDS):
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(rate_limited.wait(), wait)
+                try:
+                    async with at_once:
+                        if rate_limited.is_set():
+                            errors[order.order_id] = "not asked for after a 429"
+                            return
+                        executions = await broker.get_executions(order.order_id)
+                except Exception as e:
+                    if isinstance(e, BrokerAPIError) and e.status_code == 429:
+                        rate_limited.set()
+                    errors[order.order_id] = error_text(e)
+                    return
+                if execution_sizes(executions, order.filled_qty, filled):
+                    read[order.order_id] = executions
+                    return
+
+        started = time.monotonic()
+        try:
+            async with asyncio.timeout(self._executions_wait_left):
+                await asyncio.gather(*(read_one(order, filled) for order, filled in wanted))
+        except TimeoutError:
+            pass  # what was read is kept
+        finally:
+            self._executions_wait_left -= time.monotonic() - started
+        for order, _ in wanted:
+            if (oid := order.order_id) not in read:
+                error = errors.get(oid, "not whole in time")
+                self._log.warning("executions_not_read", order_id=oid, error=error)
+                read[oid] = []
+        return read
+
     async def record_fill_and_status(
         self,
         order_id: str,
@@ -758,6 +859,7 @@ class VirtualBook:
         fee: Decimal = ZERO,
         broker: Broker | None = None,
         expected_status: str | None = None,
+        executions: Sequence[Execution] | None = None,
     ) -> FillStatusResult:
         """Book the broker's cumulative fill, then record its status if it changed.
 
@@ -776,7 +878,7 @@ class VirtualBook:
         if status == OrderStatus.FILLED and filled_qty != row.qty:
             await self._store.update_session_order(order_id, qty=filled_qty)
         booked, unbooked = await self._book_reported_fill(
-            row, filled_qty, filled_avg_price, fee=fee, broker=broker
+            row, filled_qty, filled_avg_price, fee=fee, broker=broker, executions=executions
         )
         if status == row.status:
             return FillStatusResult(changed=booked, fill_pending=unbooked)
@@ -799,6 +901,7 @@ class VirtualBook:
         *,
         fee: Decimal,
         broker: Broker | None,
+        executions: Sequence[Execution] | None = None,
     ) -> tuple[bool, bool]:
         """Book a broker-reported cumulative fill past what ``row`` has booked.
 
@@ -812,7 +915,12 @@ class VirtualBook:
             return False, True
         try:
             await self.record_fill(
-                row.order_id, filled_qty, filled_avg_price, fee=fee, broker=broker
+                row.order_id,
+                filled_qty,
+                filled_avg_price,
+                fee=fee,
+                broker=broker,
+                executions=executions,
             )
         except Exception as e:
             self._log.error("fill_record_failed", order_id=row.order_id, error=error_text(e))
@@ -1541,16 +1649,25 @@ class VirtualBook:
         if not pending:
             return 0
 
+        reports: list[tuple[OrderLog, ReconcilableOrder]] = []
+        for pending_order in pending:
+            try:
+                reports.append((pending_order, await get_order_fn(pending_order)))
+            except Exception as e:
+                self._log.warning(
+                    "reconcile_order_fetch_failed",
+                    order_id=pending_order.order_id,
+                    error=error_text(e),
+                )
+        # Together: one after another, a busy pass's reads would use up its wait.
+        executions = await self._read_executions(
+            broker, [(row, report.filled_qty) for row, report in reports]
+        )
+
         changed = 0
         symbols: set[str] = set()
-        for pending_order in pending:
+        for pending_order, order in reports:
             oid = pending_order.order_id
-            try:
-                order = await get_order_fn(pending_order)
-            except Exception as e:
-                self._log.warning("reconcile_order_fetch_failed", order_id=oid, error=error_text(e))
-                continue
-
             try:
                 result = await self.record_fill_and_status(
                     oid,
@@ -1560,6 +1677,8 @@ class VirtualBook:
                     fee=order.total_fees or ZERO,
                     broker=broker,
                     expected_status=pending_order.status,
+                    # None for one left out: an order tool can have made it bookable since.
+                    executions=executions.get(oid),
                 )
             except Exception as e:
                 # The order stays working, so the next pass retries it.

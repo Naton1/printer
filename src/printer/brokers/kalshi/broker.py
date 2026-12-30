@@ -31,7 +31,7 @@ from printer.core.virtual_book import BrokerOrderInfo
 from printer.support.retry import TRANSIENT_NETWORK_ERRORS
 from printer.support.types import MarketType
 from printer.support.utils import ZERO, error_text, symbols_list
-from printer.trading.models import OrderSide, Position
+from printer.trading.models import Execution, OrderSide, Position
 from printer.trading.prediction import (
     Balance,
     Candlestick,
@@ -288,6 +288,10 @@ class KalshiBroker:
     ) -> Decimal:
         del symbol, filled_qty, filled_avg_price, side
         return ZERO
+
+    async def get_executions(self, order_id: str) -> list[Execution]:
+        del order_id  # no fee is taken in contracts
+        return []
 
     async def close(self) -> None:
         await self._client.close()

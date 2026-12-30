@@ -69,6 +69,7 @@ async def run_reconciliation(
 
     # Serialize reconciliation calls so background and pre-cycle don't race.
     async with vbook.reconcile_lock:
+        vbook.begin_pass()
         # Discover sessions if not provided.
         if session_ids is None:
             pending = await store.get_pending_session_orders(session_id=None)

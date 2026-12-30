@@ -4,7 +4,7 @@ import sqlite3
 from collections.abc import AsyncIterator
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
-from unittest.mock import MagicMock, Mock
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -34,7 +34,7 @@ from printer.tracking.models import (
 )
 from printer.tracking.store import TrackingStore
 from printer.trading.models import IncomeActivity, OrderSide
-from tests.helpers import make_settings, seed_position, unguarded
+from tests.helpers import alpaca_for_fees, coin_fee_broker, seed_position, unguarded
 
 _SID = "sess-ledger1"
 
@@ -89,7 +89,7 @@ async def _corrupt(store: TrackingStore, column: str, value: str, symbol: str) -
 @pytest.fixture
 async def alpaca() -> AsyncIterator[AlpacaBroker]:
     """A real AlpacaBroker, for its fee math only."""
-    broker = AlpacaBroker(make_settings())
+    broker = alpaca_for_fees()
     try:
         yield broker
     finally:
@@ -260,8 +260,7 @@ class TestVerifySessionLedger:
     async def test_crypto_in_base_buy_replays_exactly(
         self, tracking_store: TrackingStore, vbook: VirtualBook
     ) -> None:
-        broker = Mock()
-        broker.estimate_fee_in_base = Mock(return_value=Decimal("0.0025"))
+        broker = coin_fee_broker("0.0025")
         await _place_and_fill(
             vbook,
             "o1",
@@ -281,8 +280,7 @@ class TestVerifySessionLedger:
         """Reconcile-path shape: a gross USD fee estimate arrives alongside an
         in-base fee. The USD fee never touched realized, so it must not be
         persisted as applied — else the replay false-alarms forever."""
-        broker = Mock()
-        broker.estimate_fee_in_base = Mock(return_value=Decimal("0.0025"))
+        broker = coin_fee_broker("0.0025")
         await _place_and_fill(
             vbook,
             "o1",
@@ -301,8 +299,7 @@ class TestVerifySessionLedger:
     async def test_unjournaled_crypto_qty_drift_beyond_fee_bound_detected(
         self, tracking_store: TrackingStore, vbook: VirtualBook
     ) -> None:
-        broker = Mock()
-        broker.estimate_fee_in_base = Mock(return_value=Decimal("0.02"))  # 2% — way past 0.5%
+        broker = coin_fee_broker("0.02")  # 2% — way past 0.5%
         await _place_and_fill(
             vbook,
             "o1",

@@ -10,7 +10,6 @@ import aiosqlite
 import pytest
 import structlog
 
-from printer.brokers.alpaca.broker import AlpacaBroker
 from printer.brokers.alpaca.client import AlpacaAPIError
 from printer.brokers.alpaca.fees import CRYPTO_FEE_RATE
 from printer.brokers.alpaca.reconcile import _AlpacaOrderWithFees
@@ -35,7 +34,7 @@ from printer.trading.models import (
     TimeInForce,
 )
 from printer.trading.orders import PendingSells
-from tests.helpers import closed_position_row, make_settings, seed_position
+from tests.helpers import alpaca_for_fees, closed_position_row, seed_position
 
 # ── Fixtures ─────────────────────────────────────────────────────────────────
 
@@ -47,11 +46,11 @@ def vbook(tracking_store: TrackingStore) -> VirtualBook:
 
 @pytest.fixture
 async def crypto_broker() -> AsyncIterator[CryptoBroker]:
-    """A real AlpacaBroker used only for ``estimate_fee`` (pure math).
+    """A real AlpacaBroker used only for its fee math.
 
     Closed on teardown so the underlying httpx client doesn't leak.
     """
-    broker = AlpacaBroker(make_settings())
+    broker = alpaca_for_fees()
     try:
         yield broker
     finally:
