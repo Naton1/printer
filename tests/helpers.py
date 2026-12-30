@@ -1420,6 +1420,16 @@ def mock_kalshi_client() -> AsyncMock:
 # ── Shared test infrastructure ──────────────────────────────────────────────
 
 
+def order_outcome_unknown(cause: str) -> str:
+    """All an agent reads when the broker gave its order no clear answer (*cause*)."""
+    return (
+        f"Order outcome unknown: the broker {cause}, so the order may be live. Don't place it "
+        "again until get_orders can show whether it landed: within minutes if you hold a "
+        "position or another open order, otherwise at the start of a later cycle, usually "
+        "your next. Until then the cancel tools don't reach it."
+    )
+
+
 def make_ctx(state: object) -> Mock:
     """Create a mock MCP context that returns the given server state."""
     ctx = Mock()

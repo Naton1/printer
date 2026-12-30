@@ -24,6 +24,7 @@ from printer.mcp.errors import BenignToolError
 from printer.mcp.responses import (
     ClosePositionResult,
     LinkedOrderStatus,
+    OrderSummary,
 )
 from printer.mcp.state import (
     BaseServerState,
@@ -189,6 +190,9 @@ def _reported_fill(
     if filled_qty > ZERO and filled_avg is not None:
         fee = _cancel_fill_fee(state, broker_order, filled_qty, filled_avg)
     return filled_qty, filled_avg, fee
+
+
+CANCELING_STATUSES = (OrderStatus.PENDING_CANCEL, OrderStatus.CANCELED)
 
 
 @dataclass(frozen=True, slots=True)
@@ -373,6 +377,12 @@ async def refresh_linked_orders(
     ]
 
 
+async def order_summaries(state: BaseServerState, rows: list[OrderLog]) -> list[OrderSummary]:
+    """``rows`` as the agent sees them, each with its group's class."""
+    classes = await state.tracker.get_group_classes(rows)
+    return [OrderSummary.from_order(o, classes[o.order_id]) for o in rows]
+
+
 _MAX_ORDER_ID_CANDIDATES = 5
 
 
@@ -434,6 +444,20 @@ async def cancel_and_record_safe(
         log.warning("pre_close_cancel_failed", order_id=order.order_id, error=error_text(e))
 
 
+async def _canceled_note(state: BaseServerState, orders: list[OrderLog]) -> str:
+    """What a close that doesn't go through adds to its answer: which of ``orders``, the
+    ones it sent a cancel for, are canceled or on their way to it. Empty when none is."""
+    rows = await asyncio.gather(*(state.tracker.get_session_order(o.order_id) for o in orders))
+    canceled = [row for row in rows if row is not None and row.status in CANCELING_STATUSES]
+    if not canceled:
+        return ""
+    lines = [
+        summary.terms().model_dump_json(exclude_none=True)
+        for summary in await order_summaries(state, canceled)
+    ]
+    return "\n".join(["\nThe close had already sent cancels for:", *lines])
+
+
 def _order_call_error(state: BaseServerState, e: BaseException, error_msg: str) -> str:
     """What the agent is told when an order call raises *e*: ``error_msg`` with the
     broker's reason for a rejection (4xx); for no response or a server error (5xx),
@@ -452,7 +476,7 @@ def _order_call_error(state: BaseServerState, e: BaseException, error_msg: str) 
         f"Order outcome unknown: the broker {cause}, so the order may be live. Don't place "
         "it again until get_orders can show whether it landed: within minutes if you hold a "
         "position or another open order, otherwise at the start of a later cycle, usually "
-        "your next."
+        "your next. Until then the cancel tools don't reach it."
     )
 
 
@@ -1432,6 +1456,7 @@ async def close_position_impl(
             raise ToolError(
                 f"Close not submitted: order(s) {covering_ids} could not be canceled and "
                 f"already {does} all {held} {sym}. Retry the close in a few seconds."
+                f"{await _canceled_note(state, cancellable)}"
             )
         client_order_id = vbook.generate_client_order_id(session_id)
         order_req = OrderRequest(
@@ -1444,12 +1469,16 @@ async def close_position_impl(
             position_intent=options_close_intent(sym, close_side),
         )
 
-        order = await execute_broker_call(
-            state,
-            log,
-            broker_fn=functools.partial(state.broker.submit_order, order_req),
-            error_msg="Failed to close position",
-        )
+        try:
+            order = await execute_broker_call(
+                state,
+                log,
+                broker_fn=functools.partial(state.broker.submit_order, order_req),
+                error_msg="Failed to close position",
+            )
+        except ToolError as e:
+            note = await _canceled_note(state, cancellable)
+            raise ToolError(f"{e}{note}") from e.__cause__
 
         await _record_broker_order(
             state,

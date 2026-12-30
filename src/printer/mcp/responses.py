@@ -267,6 +267,22 @@ class SettlementsPage(BaseModel):
 # ── Offset-paginated ─────────────────────────────────────────────────────
 
 
+class OrderTerms(BaseModel):
+    """What an order was and where it stands, for an answer that names it."""
+
+    order_id: str
+    side: str
+    order_type: str
+    qty: Dec
+    limit_price: Dec | None = None
+    stop_price: Dec | None = None
+    trail_percent: Dec | None = None
+    time_in_force: str | None = None
+    filled_qty: Dec
+    status: str
+    order_class: str
+
+
 class OrderSummary(BaseModel):
     """Order record."""
 
@@ -325,6 +341,21 @@ class OrderSummary(BaseModel):
             yes_probability=(
                 order.yes_probability if order.yes_probability_source is None else None
             ),
+        )
+
+    def terms(self) -> OrderTerms:
+        return OrderTerms(
+            order_id=self.order_id,
+            side=self.side,
+            order_type=self.order_type,
+            qty=self.qty,
+            limit_price=self.limit_price,
+            stop_price=self.stop_price,
+            trail_percent=self.trail_percent,
+            time_in_force=self.time_in_force,
+            filled_qty=self.filled_qty,
+            status=self.status,
+            order_class=self.order_class,
         )
 
 

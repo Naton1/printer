@@ -32,10 +32,12 @@ from printer.mcp.state import (
 )
 from printer.mcp.tools.history import SYMBOL_FILTER_DESCRIPTION
 from printer.mcp.tools.market.execution import (
+    CANCELING_STATUSES,
     CancelOutcome,
     build_account_from_vbook,
     cancel_and_record,
     cancel_spread_and_record,
+    order_summaries,
     record_broker_readback,
     refresh_linked_orders,
     require_session_order,
@@ -49,15 +51,12 @@ from printer.trading.models import (
     FINAL_ORDER_STATUSES,
     TERMINAL_ORDER_STATUSES,
     OrderClass,
-    OrderStatus,
     Position,
     StrategyAccount,
 )
 from printer.trading.orders import exclusivity_key
 
 logger = structlog.get_logger()
-
-_CANCELING_STATUSES = (OrderStatus.PENDING_CANCEL.value, OrderStatus.CANCELED.value)
 
 
 # ── Shared Order Management Tools ──────────────────────────────────────────
@@ -114,7 +113,7 @@ async def get_orders(
         session_id, open_only=open_only, cycle_id=resolved_cycle_id, symbols=symbols
     )
 
-    orders = await _order_summaries(state, rows)
+    orders = await order_summaries(state, rows)
     orders, _ = take_within_budget(orders, PAGE_BUDGET_CHARS)
     return OrdersPage(
         orders=orders,
@@ -153,13 +152,7 @@ async def get_order(
     """
     state: BaseServerState = get_state(ctx)
     order = await require_session_order(state, order_id)
-    return (await _order_summaries(state, [order]))[0]
-
-
-async def _order_summaries(state: BaseServerState, rows: list[OrderLog]) -> list[OrderSummary]:
-    """``rows`` as the agent sees them, each with its group's class."""
-    classes = await state.tracker.get_group_classes(rows)
-    return [OrderSummary.from_order(o, classes[o.order_id]) for o in rows]
+    return (await order_summaries(state, [order]))[0]
 
 
 @tool_spec(LOCAL_READ, tags=CORE_TAG)
@@ -383,8 +376,7 @@ async def cancel_all_orders(ctx: Context) -> CancelAllStatus:
     groups_canceling = {
         exclusivity_key(order.parent_order_id, order.order_id)
         for order, outcome in zip(orders, outcomes, strict=True)
-        if outcome is not None
-        and (outcome.refusal is None or outcome.status in _CANCELING_STATUSES)
+        if outcome is not None and (outcome.refusal is None or outcome.status in CANCELING_STATUSES)
     }
     failed: list[str] = []
     not_final: list[str] = []

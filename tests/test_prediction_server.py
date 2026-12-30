@@ -75,6 +75,7 @@ from tests.helpers import (
     make_ctx,
     make_kalshi_settings,
     mock_response,
+    order_outcome_unknown,
     seed_position,
 )
 
@@ -1446,10 +1447,7 @@ class TestPlaceOrderPriceGrid:
                 ticker="T", action="buy", side="yes", count=1, yes_price=0.5, ctx=make_ctx(state)
             )
         assert request.call_count == 1
-        assert str(exc.value).startswith(
-            f"Order outcome unknown: the broker returned a server error (HTTP {status}), so "
-            "the order may be live."
-        )
+        assert str(exc.value) == order_outcome_unknown(f"returned a server error (HTTP {status})")
 
     async def test_4xx_is_a_rejection(self, tracking_store: TrackingStore) -> None:
         rejection = {"error": {"code": "insufficient_balance", "message": "insufficient balance"}}

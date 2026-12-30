@@ -43,7 +43,7 @@ from printer.mcp.tools.introspection import (
     get_cycle_tool_calls,
     get_tool_call,
 )
-from printer.mcp.tools.market.crypto import get_crypto_assets
+from printer.mcp.tools.market.crypto import close_crypto_position, get_crypto_assets
 from printer.mcp.tools.market.data import (
     MULTI_SNAPSHOTS_SYMBOLS_MAX,
     MULTI_TECHNICALS_SYMBOLS_MAX,
@@ -54,7 +54,7 @@ from printer.mcp.tools.market.execution import (
     collect_portfolio_risk_context,
     place_order_impl,
 )
-from printer.mcp.tools.market.options import replace_option_order
+from printer.mcp.tools.market.options import close_option_position, replace_option_order
 from printer.mcp.tools.market.trading import (
     close_stock_position,
     get_multi_stock_bars,
@@ -131,6 +131,7 @@ from tests.helpers import (
     make_settings,
     make_snapshot,
     options_ctx,
+    order_outcome_unknown,
     place_vertical,
     seed_position,
     seed_snapshot_at,
@@ -1206,12 +1207,19 @@ class TestPlaceOrder:
                 side="buy",
                 ctx=ctx,
             )
-        assert str(exc.value) == (
-            "Order outcome unknown: the broker sent no response (request timed out), so the "
-            "order may be live. Don't place it again until get_orders can show whether it "
-            "landed: within minutes if you hold a position or another open order, "
-            "otherwise at the start of a later cycle, usually your next."
-        )
+        assert str(exc.value) == order_outcome_unknown("sent no response (request timed out)")
+
+    async def test_a_spread_with_no_response_is_unknown_outcome(
+        self, tracking_store: TrackingStore
+    ) -> None:
+        await tracking_store.create_session("s1", "test-strategy", "noop", "m")
+        alpaca = AlpacaOrders()
+        alpaca.before = Mock(side_effect=httpx.ReadTimeout("timed out"))
+        short, long = "ACME991231P00054000", "ACME991231P00053000"
+
+        with pytest.raises(ToolError) as exc:
+            await place_vertical(tracking_store, "s1", alpaca, short=short, long=long, qty=1)
+        assert str(exc.value) == order_outcome_unknown("sent no response (timed out)")
 
     @pytest.mark.parametrize("status", [500, 502, 503, 504])
     async def test_alpaca_server_error_is_unknown_outcome(
@@ -1223,10 +1231,7 @@ class TestPlaceOrder:
 
         with pytest.raises(ToolError) as exc:
             await place_stock_order(symbol="AAPL", qty=10.0, side="buy", ctx=make_ctx(state))
-        assert str(exc.value).startswith(
-            f"Order outcome unknown: the broker returned a server error (HTTP {status}), so "
-            "the order may be live."
-        )
+        assert str(exc.value) == order_outcome_unknown(f"returned a server error (HTTP {status})")
 
     @pytest.mark.parametrize("status", [400, 403, 422, 429])
     async def test_alpaca_4xx_is_a_rejection(
@@ -3289,9 +3294,13 @@ class TestClosePosition:
         state.risk.portfolio = PortfolioRiskLimits(restricted_symbols=["ACME"])
         ctx = make_ctx(state)
         await seed_position(tracking_store, "test-session", "ACME", "6", "270", "0")
+        await state.virtual_book.record_order(
+            "stop-1", "c-stop", "test-session", "test-strategy", "ACME", OrderSide.SELL, Decimal(6)
+        )
 
-        with pytest.raises(ToolError, match="restricted"):
+        with pytest.raises(ToolError, match="restricted") as refused:
             await close_stock_position(symbol="ACME", ctx=ctx)
+        assert "stop-1" not in str(refused.value)
         state.broker.submit_order.assert_not_called()
         state.broker.cancel_order.assert_not_called()
 
@@ -3482,6 +3491,251 @@ class TestClosePosition:
         assert len(orders) == 1
         assert orders[0].side == OrderSide.SELL
         assert orders[0].qty == Decimal("10")
+
+
+class TestFailedCloseNamesWhatItCanceled:
+    """A close cancels the position's working orders before it sends its own. When it then
+    doesn't go through, its answer names the ones it canceled, so the agent knows the
+    position's exits are gone."""
+
+    OPTION = "XYZ270115C00055000"
+    CLOSES = pytest.mark.parametrize(
+        ("close", "market", "symbol"),
+        [
+            pytest.param(close_stock_position, MarketType.STOCKS, "XYZ", id="stock"),
+            pytest.param(close_crypto_position, MarketType.CRYPTO, "XYZ/USD", id="crypto"),
+            pytest.param(close_option_position, MarketType.OPTIONS, OPTION, id="option"),
+        ],
+    )
+    REFUSAL = AlpacaAPIError(422, '{"code":42210000,"message":"not now"}')
+    REFUSED = (
+        'Failed to close position: Alpaca API error 422: {"code":42210000,"message":"not now"}'
+    )
+    UNKNOWN = order_outcome_unknown("sent no response (timed out)")
+    LIMIT: Mapping[str, Any] = {"order_type": "limit", "limit_price": Decimal("120")}
+    STOP: Mapping[str, Any] = {"order_type": "stop", "stop_price": Decimal("90")}
+
+    async def _held(
+        self,
+        store: TrackingStore,
+        market: MarketType,
+        symbol: str,
+        orders: Mapping[str, Mapping[str, Any]],
+    ) -> StockServerState:
+        """Hold 10 of ``symbol`` with ``orders`` recorded, by default working sells of 10."""
+        state = await _make_stock_state(store)
+        state.market = market
+        await seed_position(store, "test-session", symbol, "10", "100", "0")
+        for order_id, terms in orders.items():
+            row: dict[str, Any] = {
+                "symbol": symbol,
+                "side": "sell",
+                "qty": Decimal("10"),
+                "time_in_force": "gtc",
+                "status": "new",
+                **terms,
+            }
+            await store.record_session_order(
+                order_id=order_id,
+                client_order_id=f"{order_id}-coid",
+                session_id="test-session",
+                strategy_name="test-strategy",
+                **row,
+            )
+        _simulate_broker_cancels(state)
+        return state
+
+    @staticmethod
+    async def _told(state: StockServerState, close: Callable[..., Any], symbol: str) -> str:
+        with pytest.raises(ToolError) as failed:
+            await close(symbol=symbol, ctx=make_ctx(state))
+        # The tool log names the cause: the broker's error, not the answer reworded.
+        assert not isinstance(failed.value.__cause__, ToolError)
+        return str(failed.value)
+
+    @staticmethod
+    def _split(told: str) -> tuple[str, list[dict[str, str]]]:
+        """The answer without its list of canceled orders, and that list."""
+        answer, _, canceled = told.partition("\nThe close had already sent cancels for:\n")
+        return answer, [json.loads(line) for line in canceled.splitlines()]
+
+    @CLOSES
+    @pytest.mark.parametrize(
+        ("failure", "answer"),
+        [
+            pytest.param(REFUSAL, REFUSED, id="refused"),
+            pytest.param(TimeoutError("timed out"), UNKNOWN, id="lost"),
+        ],
+    )
+    @pytest.mark.parametrize(
+        ("orders", "group"),
+        [
+            pytest.param({}, "simple", id="none"),
+            pytest.param({"stop": STOP}, "simple", id="stop"),
+            pytest.param({"stop": STOP, "limit": LIMIT, "add": {"side": "buy"}}, "simple", id="3"),
+            pytest.param(
+                {
+                    "entry": {"side": "buy", "order_class": "bracket", "status": "filled"},
+                    "tp": {**LIMIT, "parent_order_id": "entry"},
+                    "sl": {**STOP, "parent_order_id": "entry", "status": "held"},
+                },
+                "bracket",
+                id="bracket",
+            ),
+            pytest.param(
+                {
+                    "tp": {**LIMIT, "order_class": "oco"},
+                    "sl": {**STOP, "parent_order_id": "tp", "status": "held"},
+                },
+                "oco",
+                id="oco",
+            ),
+        ],
+    )
+    async def test_every_canceled_order_is_named(
+        self,
+        tracking_store: TrackingStore,
+        close: Callable[..., Any],
+        market: MarketType,
+        symbol: str,
+        failure: Exception,
+        answer: str,
+        orders: Mapping[str, Mapping[str, Any]],
+        group: str,
+    ) -> None:
+        """After the answer a close with nothing to cancel gives, whole."""
+        state = await self._held(tracking_store, market, symbol, orders)
+        state.broker.submit_order.side_effect = failure
+
+        told, canceled = self._split(await self._told(state, close, symbol))
+
+        assert told == answer
+        working = [order_id for order_id in orders if order_id != "entry"]
+        assert [(o["order_id"], o["order_class"]) for o in canceled] == [
+            (order_id, group) for order_id in working
+        ]
+        assert [c.args[0] for c in state.broker.cancel_order.call_args_list] == working
+
+    @pytest.mark.parametrize("any_ending", [True, False])
+    async def test_only_what_the_close_canceled_is_named(
+        self, tracking_store: TrackingStore, any_ending: bool
+    ) -> None:
+        """Not an order that filled first, a spread's leg, one canceled before, or another
+        symbol's. One that part-filled is, with its fill, and one whose cancel isn't
+        final, as pending_cancel."""
+        sale: Mapping[str, Any] = {"qty": Decimal("3"), **self.LIMIT}
+        state = await self._held(
+            tracking_store,
+            MarketType.OPTIONS,
+            self.OPTION,
+            {
+                "filled": sale,
+                **({"part": sale, "unsettled": {**sale, "side": "buy"}} if any_ending else {}),
+                "leg": {
+                    **sale,
+                    "order_class": "mleg",
+                    "spread_group_id": "spread",
+                    "status": "pending_cancel",
+                },
+                "before": {**sale, "status": "canceled"},
+                "other": {**sale, "side": "buy", "symbol": "XYZ270115C00060000"},
+            },
+        )
+        ended = {
+            "filled": ("3", OrderStatus.FILLED),
+            "part": ("1", OrderStatus.CANCELED),
+            "unsettled": ("0", OrderStatus.PENDING_CANCEL),
+        }
+        _simulate_broker_cancels(
+            state,
+            after={
+                order_id: _sample_order(
+                    order_id=order_id,
+                    symbol=self.OPTION,
+                    qty=Decimal("3"),
+                    filled_qty=Decimal(filled),
+                    filled_avg_price=Decimal("1.20"),
+                    status=status,
+                )
+                for order_id, (filled, status) in ended.items()
+            },
+        )
+        state.broker.submit_order.side_effect = self.REFUSAL
+
+        told = await self._told(state, close_option_position, self.OPTION)
+
+        if any_ending:
+            _, canceled = self._split(told)
+            assert [(o["order_id"], o["filled_qty"], o["status"]) for o in canceled] == [
+                ("part", "1", "canceled"),
+                ("unsettled", "0", "pending_cancel"),
+            ]
+        else:
+            assert told == self.REFUSED
+
+    async def test_the_answer_in_full(self, tracking_store: TrackingStore) -> None:
+        """Prices are per share, as get_orders gives them; the row holds them per contract."""
+        state = await self._held(
+            tracking_store, MarketType.OPTIONS, self.OPTION, {"sl": self.STOP, "tp": self.LIMIT}
+        )
+        state.broker.submit_order.side_effect = self.REFUSAL
+
+        assert await self._told(state, close_option_position, self.OPTION) == (
+            f"{self.REFUSED}\n"
+            "The close had already sent cancels for:\n"
+            '{"order_id":"sl","side":"sell","order_type":"stop","qty":"10","stop_price":"0.9",'
+            '"time_in_force":"gtc","filled_qty":"0","status":"canceled","order_class":"simple"}\n'
+            '{"order_id":"tp","side":"sell","order_type":"limit","qty":"10","limit_price":"1.2",'
+            '"time_in_force":"gtc","filled_qty":"0","status":"canceled","order_class":"simple"}'
+        )
+
+    async def test_a_close_not_sent_names_them_too(self, tracking_store: TrackingStore) -> None:
+        """The stop's cancel fails, so it still sells the whole position and no close is
+        sent; the trailing stop's went through."""
+        trail = {"order_type": "trailing_stop", "trail_percent": Decimal("5")}
+        state = await self._held(
+            tracking_store, MarketType.STOCKS, "XYZ", {"stop": self.STOP, "trail": trail}
+        )
+        cancel = state.broker.cancel_order.side_effect
+
+        async def fail_the_stop(order_id: str, *, symbol: str) -> None:
+            if order_id == "stop":
+                raise AlpacaAPIError(500, "internal error")
+            await cancel(order_id, symbol=symbol)
+
+        state.broker.cancel_order.side_effect = fail_the_stop
+
+        told, canceled = self._split(await self._told(state, close_stock_position, "XYZ"))
+
+        assert told == (
+            "Close not submitted: order(s) stop could not be canceled and already sell all "
+            "10 XYZ. Retry the close in a few seconds."
+        )
+        assert [(o["order_id"], o["trail_percent"]) for o in canceled] == [("trail", "5")]
+        state.broker.submit_order.assert_not_called()
+
+    @CLOSES
+    async def test_a_close_that_goes_through_says_nothing_of_them(
+        self,
+        tracking_store: TrackingStore,
+        close: Callable[..., Any],
+        market: MarketType,
+        symbol: str,
+    ) -> None:
+        """Nor reads them back first: a read that failed there would leave the exits
+        canceled and the close never sent."""
+        state = await self._held(
+            tracking_store, market, symbol, {"stop": self.STOP, "limit": self.LIMIT}
+        )
+        state.tracker = tracker = AsyncMock()
+        sent = _sample_order(symbol=symbol)
+        state.broker.submit_order.return_value = sent
+
+        result = await close(symbol=symbol, ctx=make_ctx(state))
+
+        assert (result.order, result.warning) == (sent, None)
+        assert state.broker.cancel_order.call_count == 2
+        tracker.get_session_order.assert_not_called()
 
 
 class TestReadOnlyMode:
@@ -5733,8 +5987,14 @@ class TestReplaceOrder:
     @pytest.mark.parametrize(
         ("error", "message"),
         [
-            (AlpacaAPIError(422, "order already filled"), "replacement failed"),
-            (TimeoutError("request timed out"), "outcome unknown.*may be live"),
+            (
+                AlpacaAPIError(422, "order already filled"),
+                "Order replacement failed: Alpaca API error 422: order already filled",
+            ),
+            (
+                TimeoutError("request timed out"),
+                order_outcome_unknown("sent no response (request timed out)"),
+            ),
         ],
         ids=["rejected", "no-response"],
     )
@@ -5752,12 +6012,13 @@ class TestReplaceOrder:
 
         state.broker.replace_order.side_effect = error
 
-        with pytest.raises(ToolError, match=message):
+        with pytest.raises(ToolError) as exc:
             await replace_stock_order(
                 order_id="ord-123",
                 limit_price=155.0,
                 ctx=ctx,
             )
+        assert str(exc.value) == message
 
     async def test_replace_carries_forward_parent_order_id(
         self, tracking_store: TrackingStore
