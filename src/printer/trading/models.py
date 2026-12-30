@@ -554,13 +554,19 @@ def spread_order_max_loss(order: Order) -> Decimal | None:
     return compute_spread_max_loss(request)
 
 
-def _quote_mid(bid: Decimal, ask: Decimal) -> Decimal:
+def round_mid(symbol: str, mid: Decimal) -> Decimal:
+    """*mid* to 4 decimals; a coin's under a dollar whole, as those can leave it zero."""
+    whole = is_crypto_symbol(symbol) and mid < 1
+    return mid if whole else mid.quantize(Decimal("0.0001"))
+
+
+def _quote_mid(symbol: str, bid: Decimal, ask: Decimal) -> Decimal:
     # A one-sided book (thin extended hours, IEX after the close) would
     # otherwise average against 0 and halve the price — which flows into
     # risk-check order-value estimates and watcher price triggers.
     if bid <= 0 or ask <= 0:
-        return max(bid, ask, Decimal(0)).quantize(Decimal("0.0001"))
-    return ((bid + ask) / 2).quantize(Decimal("0.0001"))
+        return round_mid(symbol, max(bid, ask, Decimal(0)))
+    return round_mid(symbol, (bid + ask) / 2)
 
 
 class Quote(BaseModel):
@@ -575,7 +581,7 @@ class Quote(BaseModel):
 
     @property
     def mid_price(self) -> Decimal:
-        return _quote_mid(self.bid_price, self.ask_price)
+        return _quote_mid(self.symbol, self.bid_price, self.ask_price)
 
 
 class Bar(BaseModel):
@@ -653,7 +659,7 @@ class MarketSnapshot(BaseModel):
     def mid_price(self) -> Decimal | None:
         if self.bid_price is None or self.ask_price is None:
             return None
-        return _quote_mid(self.bid_price, self.ask_price)
+        return _quote_mid(self.symbol, self.bid_price, self.ask_price)
 
 
 class OptionSnapshot(MarketSnapshot):

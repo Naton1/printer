@@ -43,10 +43,12 @@ from printer.prompts.builder import (
     _format_recent_fills,
     _format_sleep_window,
     _format_watcher_summary,
+    _open_order_price_info,
     _position_unit,
     format_universe_enrichment,
 )
 from printer.prompts.macro_backdrop import format_macro_snapshot
+from printer.prompts.order_lines import fill_progress, format_order_line
 from printer.prompts.system_rules import SystemRulesParams, build_system_rules
 from printer.support.types import MarketType, OptionType
 from printer.support.utils import symbol_list_key
@@ -2216,6 +2218,114 @@ class TestFormatSleepWindow:
         assert big_pos < med_pos < small_pos
 
 
+def _priced(symbol: str, entry: str, now: str, high: str, low: str) -> dict[str, str]:
+    """Each place the prompt or a tool's text prices *symbol*, as the agent reads it."""
+    e, n, h, lo = (Decimal(p) for p in (entry, now, high, low))
+    bar = make_bar(symbol, close=n).model_copy(update={"open": lo, "high": h, "low": lo})
+    snap = MarketSnapshot(
+        symbol=symbol, latest_trade_price=n, bid_price=lo, ask_price=h, daily_bar=bar,
+        previous_daily_bar=make_bar(symbol, close=e),
+    )  # fmt: skip
+    order = OrderLog(
+        order_id="o1", symbol=symbol, side=OrderSide.BUY, qty=Decimal("900"),
+        filled_qty=Decimal("300"), filled_avg_price=e, order_type="stop_limit",
+        status="partially_filled", limit_price=h, stop_price=lo, created_at=datetime.now(UTC),
+    )  # fmt: skip
+    fill = FillEvent(
+        id="f", session_id="s", order_id="o1", symbol=symbol, side=OrderSide.BUY,
+        fill_qty=Decimal("300"), fill_price=lo, total_filled_qty=Decimal("300"),
+        total_qty=Decimal("300"), order_type="limit", limit_price=h, timestamp=datetime.now(UTC),
+    )  # fmt: skip
+    slept = replace(_make_sleep_summary(symbol), sleep_high=h, sleep_low=lo)
+    tech = _make_tech(symbol, price=float(n), atr=float(h - lo))
+    held = _tech_position(symbol).model_copy(update={"avg_entry_price": e, "current_price": n})
+    return {
+        "position": _format_positions([held]).split(" | ")[0],
+        "open order": _open_order_price_info(order),
+        "order line": format_order_line(order),
+        "partial fill": fill_progress(order, with_avg=True),
+        "fills since": _format_recent_fills([fill], [order]),
+        "watched symbol": format_universe_enrichment(UniverseEnrichment([snap], [])),
+        "while away": _format_sleep_window(_make_sleep_context(positions=[slept], index=slept)),
+        "index": _format_market_overview(_index_overview(snap, cross=[snap])),
+        "ATR": _format_holdings_tech([held], {symbol: tech}),
+    }
+
+
+class TestPricesUnderADollar:
+    """A coin priced under a dollar keeps four significant digits wherever the agent
+    reads a price; everything else reads in cents, a stock under a dollar included."""
+
+    @pytest.mark.parametrize(
+        ("symbol", "prices", "texts", "atr"),
+        [
+            (
+                "DOGE/USD", ("0.0509304", "0.05124", "0.05316", "0.049912"),
+                ("$0.05093", "$0.05124", "$0.05316", "$0.04991"), "$0.003248",
+            ),
+            (
+                "PEPE/USD", ("0.00000397694", "0.000004012", "0.00000421", "0.0000038"),
+                ("$0.000003977", "$0.000004012", "$0.000004210", "$0.000003800"), "$0.0000004100",
+            ),
+            (
+                "XRP/USD", ("2.05123", "2.0719", "2.1", "0.99871"),
+                ("$2.05", "$2.07", "$2.10", "$0.9987"), "$1.10",
+            ),
+            ("USDC/USD", ("1", "1.0001", "1", "0"), ("$1.00", "$1.00", "$1.00", "$0.00"), "$1.00"),
+            ("BTC/USD", ("50441.3", "50493.75", "51020", "49876.128"),
+             ("$50,441.30", "$50,493.75", "$51,020.00", "$49,876.13"), "$1,143.87"),
+            ("SNDL", ("0.4523", "0.4611", "0.4799", "0.0507"),
+             ("$0.45", "$0.46", "$0.48", "$0.05"), "$0.43"),
+        ],
+        ids=[
+            "five cents", "a hundred-thousandth", "over a dollar", "one and none", "thousands",
+            "stock",
+        ],
+    )  # fmt: skip
+    def test_each_place_reads(
+        self, symbol: str, prices: tuple[str, ...], texts: tuple[str, ...], atr: str
+    ) -> None:
+        entry, now, high, low = texts
+        read = {
+            place: re.findall(r"\$\d[\d,.]*\d", text)
+            for place, text in _priced(symbol, *prices).items()
+        }
+        assert read == {
+            "position": [entry, now],
+            "open order": [high, low],
+            "order line": [high, low, entry],
+            "partial fill": [entry],
+            "fills since": [entry, high],
+            "watched symbol": [now, low, high, low, high, low, entry],
+            "while away": [high, low, high, low],
+            "index": [now, high, low, now],
+            "ATR": [atr],
+        }
+
+    def test_a_days_old_close_reads(self) -> None:
+        """A coin with no bar yet today is shown against its last one's close."""
+        bar = make_bar("DOGE/USD", Decimal("0.0509304"), datetime.now(UTC) - timedelta(days=2))
+        snap = MarketSnapshot(
+            symbol="DOGE/USD", latest_trade_price=Decimal("0.05124"), daily_bar=bar
+        )
+        watched = format_universe_enrichment(UniverseEnrichment([snap], []))
+        assert " close $0.05093 | " in watched
+        assert " close $0.05093;" in _format_market_overview(_index_overview(snap))
+
+    def test_a_contracts_sub_cent_digits(self) -> None:
+        """Shown in its own prices, not in its highs and lows while away."""
+        priced = _priced("KXTEST-26DEC31:yes", "0.845", "0.851", "0.8625", "0.8375")
+        assert "@ $0.845 (now $0.851)" in priced["position"]
+        assert "@ $0.845 (limit yes=$0.8625)" in priced["fills since"]
+        assert priced["while away"].count("(H $0.86 / L $0.84)") == 2  # the index's and its own
+
+    def test_an_atr_rounds_from_its_float(self) -> None:
+        """2.675 is a hair under itself as a float: through its text it would read $2.68."""
+        tech = {"SPY": _make_tech("SPY", atr=2.675)}
+        text = _format_holdings_tech([_tech_position("SPY")], tech)
+        assert "ATR $2.67 " in text
+
+
 class TestSleepWindowInCyclePrompt:
     @staticmethod
     def _make_account() -> StrategyAccount:
@@ -3069,7 +3179,10 @@ class TestCatalystsInCyclePrompt:
 
 
 def _make_tech(
-    symbol: str = "SPY", price: float = 487.32, fetched_at: datetime | None = None
+    symbol: str = "SPY",
+    price: float = 487.32,
+    fetched_at: datetime | None = None,
+    atr: float = 6.20,
 ) -> SymbolTechSnapshot:
     """A populated snapshot. price 487.32 sits above EMA9/SMA200, below EMA21/SMA50."""
     d = TechnicalSnapshot(
@@ -3084,7 +3197,7 @@ def _make_tech(
         rsi_14=42.0,
         macd_result=None,
         bbands=None,
-        atr_14=6.20,
+        atr_14=atr,
         avg_volume_20=None,
     )
     w = TechnicalSnapshot(

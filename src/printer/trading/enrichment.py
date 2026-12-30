@@ -20,6 +20,7 @@ from printer.trading.models import (
     OptionSnapshot,
     Position,
     enrich_position,
+    round_mid,
 )
 
 logger = structlog.get_logger()
@@ -44,11 +45,11 @@ def _snapshot_price(snap: MarketSnapshot) -> Decimal | None:
     mid = (bid + ask) / 2 if bid is not None and ask is not None else None
 
     if isinstance(snap, OptionSnapshot) and mid is not None and mid > 0:
-        return mid.quantize(Decimal("0.0001"))
+        return round_mid(snap.symbol, mid)
     if snap.latest_trade_price is not None and snap.latest_trade_price > 0:
         return snap.latest_trade_price
     if mid is not None and mid > 0:
-        return mid.quantize(Decimal("0.0001"))
+        return round_mid(snap.symbol, mid)
     return None
 
 

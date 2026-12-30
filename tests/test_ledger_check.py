@@ -1,7 +1,8 @@
 """Tests for the ledger replay invariant."""
 
+import random
 import sqlite3
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from unittest.mock import MagicMock
@@ -20,7 +21,19 @@ from printer.core.ledger_check import (
     run_ledger_check,
     verify_session_ledger,
 )
-from printer.core.virtual_book import IncomeAttribution, IncomePlan, IncomeStatus, VirtualBook
+from printer.core.trade_replay import load_trade_journal, replay_trades
+from printer.core.virtual_book import (
+    IncomeAttribution,
+    IncomePlan,
+    IncomeStatus,
+    VirtualBook,
+    _compute_fill_delta,
+    apply_buy_fill,
+    apply_coin_fee_correction,
+    apply_position_adjustment,
+    apply_sell_fill,
+    round_price,
+)
 from printer.support.alerts import AlertEvent, AlertManager
 from printer.support.utils import ZERO
 from printer.tracking.models import (
@@ -37,6 +50,8 @@ from printer.trading.models import IncomeActivity, OrderSide
 from tests.helpers import alpaca_for_fees, coin_fee_broker, seed_position, unguarded
 
 _SID = "sess-ledger1"
+_M = Decimal("1000000")
+_LOW = Decimal("0.00000396787")
 
 
 @pytest.fixture
@@ -94,6 +109,108 @@ async def alpaca() -> AsyncIterator[AlpacaBroker]:
         yield broker
     finally:
         await broker.close()
+
+
+class TestLowPricedCoins:
+    """A coin at millionths of a dollar has few significant digits in 8 decimals: its
+    average entry keeps 6, so a session's P&L is the cash it made."""
+
+    @staticmethod
+    async def _trade(vbook: VirtualBook, alpaca: AlpacaBroker, *fills: tuple[str, str]) -> Decimal:
+        """Buy each (quantity, price) in turn, sell all of it at the last price, and
+        return the cash made: sales less their fee, less what was paid."""
+        cash = ZERO
+        for n, (qty, price) in enumerate(fills):
+            await _place_and_fill(
+                vbook,
+                f"b{n}",
+                "LOW/USD",
+                OrderSide.BUY,
+                Decimal(qty),
+                Decimal(price),
+                broker=alpaca,
+            )
+            cash -= Decimal(qty) * Decimal(price)
+        held, last = await vbook.get_position(_SID, "LOW/USD"), Decimal(fills[-1][1])
+        assert held is not None
+        fee = (held.qty * last * CRYPTO_FEE_RATE).quantize(Decimal("0.01"))
+        await _place_and_fill(
+            vbook, "s", "LOW/USD", OrderSide.SELL, held.qty, last, fee, broker=alpaca
+        )
+        return cash + held.qty * last - fee
+
+    @pytest.mark.parametrize(
+        "fills",
+        [
+            [("252000000", "0.000003967")],
+            [("306000000", "0.0000032663")],
+            [("490000000", "0.0000020409")],
+            # adds each too small to move an average kept to 8 decimals
+            [("250000000", "0.000004"), *[("2500000", "0.0000044")] * 40],
+            [("70000", "0.0143473")],
+            [("0.62", "1595.61")],
+        ],
+    )
+    async def test_a_round_trip_books_the_cash_it_made(
+        self,
+        tracking_store: TrackingStore,
+        vbook: VirtualBook,
+        alpaca: AlpacaBroker,
+        fills: list[tuple[str, str]],
+    ) -> None:
+        cash = await self._trade(vbook, alpaca, *fills)
+
+        realized = await vbook.get_total_realized_pnl(_SID)
+        trips = replay_trades(await load_trade_journal(tracking_store, _SID)).round_trips
+        assert abs(realized - cash) < Decimal("0.01")
+        assert abs(sum((t.pnl for t in trips), ZERO) - cash) < Decimal("0.01")
+        assert await verify_session_ledger(tracking_store, _SID) == []
+
+    async def test_a_fill_in_parts_costs_what_was_paid(
+        self, tracking_store: TrackingStore, vbook: VirtualBook, alpaca: AlpacaBroker
+    ) -> None:
+        """The second part's price is worked back from the order's average."""
+        await _place_and_fill(
+            vbook, "b", "LOW/USD", OrderSide.BUY, Decimal("100000000"), Decimal("0.000003961"),
+            broker=alpaca,
+        )  # fmt: skip
+        paid = Decimal("100000000") * Decimal("0.000003961")
+        paid += Decimal("150000000") * Decimal("0.0000039673")
+        total = Decimal("250000000")
+        await vbook.record_fill("b", total, paid / total, broker=alpaca)
+
+        held = await vbook.get_position(_SID, "LOW/USD")
+        assert held is not None
+        assert abs(held.qty * held.avg_entry_price - paid) < Decimal("0.01")
+        assert await verify_session_ledger(tracking_store, _SID) == []
+
+    @pytest.mark.parametrize(
+        "average",
+        [
+            lambda: _compute_fill_delta(_M, _LOW, 2 * _M, _LOW + Decimal("1E-10"))[1],
+            lambda: apply_buy_fill(_M, _LOW, _M, _LOW + Decimal("2E-10"), ZERO, ZERO)[1],
+            lambda: apply_sell_fill(-_M, _LOW, _M, _LOW + Decimal("2E-10"), ZERO, ZERO)[1],
+            lambda: apply_coin_fee_correction(_M, _LOW, -_M * Decimal("0.0001"))[1],
+            lambda: apply_position_adjustment(_M, _LOW, Decimal("10001"), Decimal("10000"))[1],
+        ],
+        ids=["part of a fill", "buy", "short", "coin fee", "rescale"],
+    )
+    def test_every_average_keeps_six_digits(self, average: Callable[[], Decimal]) -> None:
+        moved = average()
+        assert moved != _LOW
+        assert len(moved.as_tuple().digits) == 6
+        assert abs(moved - _LOW) < Decimal("1E-9")
+
+    def test_a_price_from_a_thousandth_of_a_dollar_is_stored_at_8_decimals(self) -> None:
+        rng = random.Random(0)
+        for _ in range(5_000):
+            price = Decimal(rng.randrange(1, 10**18)).scaleb(-rng.randrange(12, 26))
+            stored = round_price(price)
+            if price >= Decimal("0.001"):
+                assert str(stored) == str(price.quantize(Decimal("1E-8")))
+            else:
+                assert abs(stored - price) <= abs(price) * Decimal("5E-6")
+        assert str(round_price(ZERO)) == "0E-8"
 
 
 class TestVerifySessionLedger:

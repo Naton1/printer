@@ -111,13 +111,12 @@ class TestMessageText:
         ("symbol", "price", "shown"),
         [
             ("BTC/USD", "64250.5", "$64,250.50"),
-            ("DOGE/USD", "0.123456", "$0.12"),
+            ("DOGE/USD", "0.123456", "$0.1235"),
+            ("SNDL", "0.4523", "$0.45"),
             ("KXFED-25DEC-T4.00:yes", "0.845", "$0.845"),
         ],
     )
-    def test_prices_read_as_the_agent_and_dashboard_show_them(
-        self, symbol: str, price: str, shown: str
-    ) -> None:
+    def test_prices_read_as_the_agent_reads_them(self, symbol: str, price: str, shown: str) -> None:
         _, body = format_fills([_fill(symbol, "100", price)])
         assert f" at {shown} (" in body
 

@@ -35,6 +35,7 @@ from printer.core.risk import compute_risk_utilization
 from printer.harnesses.models import CycleReport
 from printer.prompts.macro_backdrop import format_macro_snapshot, month_abbr
 from printer.prompts.order_lines import (
+    dollar_text,
     fill_progress,
     format_order_line,
     is_prediction_symbol,
@@ -206,23 +207,26 @@ def format_universe_enrichment(
         if price is not None:
             spread = ""
             if snap.bid_price is not None and snap.ask_price is not None:
-                spread = f" (bid ${snap.bid_price:,.2f} / ask ${snap.ask_price:,.2f})"
-            parts.append(f"${price:,.2f}{spread}")
+                bid, ask = (dollar_text(snap.symbol, p) for p in (snap.bid_price, snap.ask_price))
+                spread = f" (bid {bid} / ask {ask})"
+            parts.append(f"{dollar_text(snap.symbol, price)}{spread}")
         db = snap.daily_bar
         frame: _DailyFrame | None = None
         if db is not None:
             frame = _daily_frame(snap.symbol, db, price, now, regular_open)
             if frame.vs_close is not None:
-                parts.append(f"{float(frame.vs_close):+.2%} vs {frame.close_ref} ${db.close:,.2f}")
+                close = dollar_text(snap.symbol, db.close)
+                parts.append(f"{float(frame.vs_close):+.2%} vs {frame.close_ref} {close}")
             pct = _calc_change(snap)
             change = f" {float(pct):+.2%}" if pct is not None else ""
-            ohl = f"O ${db.open:,.2f} H ${db.high:,.2f} L ${db.low:,.2f}"
+            start, high, low = (dollar_text(snap.symbol, p) for p in (db.open, db.high, db.low))
+            ohl = f"O {start} H {high} L {low}"
             parts.append(f"{frame.day or 'Day'}: {ohl}{change}")
         # The day-before close is the reference for the current bar's change; once
         # the bar is a prior session's, its own close (shown above) is the one that matters.
         prev = snap.previous_daily_bar
         if prev is not None and prev.close and (frame is None or frame.day is None):
-            parts.append(f"Prev close: ${prev.close:,.2f}")
+            parts.append(f"Prev close: {dollar_text(snap.symbol, prev.close)}")
 
         if parts:
             lines.append(f"{snap.symbol}: {' | '.join(parts)}")
@@ -653,7 +657,7 @@ def _open_order_price_info(o: OrderLog) -> str:
         label = "yes" if is_prediction_symbol(o.symbol) else "limit"
         info += f" {label}={price_text(o.symbol, limit_disp)}"
     if stop_disp is not None:
-        info += f" stop=${stop_disp:,.2f}"
+        info += f" stop={dollar_text(o.symbol, stop_disp)}"
     if o.trail_percent is not None:
         info += f" trail={o.trail_percent}%"
     return info
@@ -801,17 +805,15 @@ def _format_sleep_window(ctx: SleepWindowContext) -> str:
         index_line = f"\nPrices: {_UNAVAILABLE_NOTE}"
     elif ctx.index_summary is not None:
         ix = ctx.index_summary
-        index_line = (
-            f"\nMarket ({ix.symbol}): {float(ix.change):+.1%}"
-            f" (H ${ix.sleep_high:,.2f} / L ${ix.sleep_low:,.2f})"
-        )
+        high, low = (dollar_text(ix.symbol, p) for p in (ix.sleep_high, ix.sleep_low))
+        index_line = f"\nMarket ({ix.symbol}): {float(ix.change):+.1%} (H {high} / L {low})"
 
     # Position lines — sorted by biggest movers first
     sorted_positions = sorted(ctx.position_summaries, key=lambda p: abs(p.change), reverse=True)
     pos_lines = [
         f"  {p.symbol}: {float(p.change):+.1%}"
         f"{f' since {p.covered_from:%H:%M}' if p.covered_from else ''}"
-        f" (H ${p.sleep_high:,.2f} / L ${p.sleep_low:,.2f})"
+        f" (H {dollar_text(p.symbol, p.sleep_high)} / L {dollar_text(p.symbol, p.sleep_low)})"
         f" vol {_format_vol(p.volume)}"
         for p in sorted_positions
     ]
@@ -944,12 +946,13 @@ def _ma_distance_parts(price: float, pairs: list[tuple[str, float | None]]) -> l
     return parts
 
 
-def _fmt_atr(atr: float | None, price: float) -> str | None:
+def _fmt_atr(symbol: str, atr: float | None, price: float) -> str | None:
     """``ATR $6.20 (1.3%)`` — absolute and as a percent of price."""
     if atr is None:
         return None
     pct = f" ({atr / price:.1%})" if price > 0 else ""
-    return f"ATR ${atr:,.2f}{pct}"
+    # Not through str(): that can round a cent away from the float's own.
+    return f"ATR {dollar_text(symbol, Decimal(atr))}{pct}"
 
 
 def _fmt_rvol(v: float | None) -> str | None:
@@ -1045,7 +1048,7 @@ def _index_tech_lines(snap: SymbolTechSnapshot) -> list[str]:
         bits = _tf_tech_parts(
             d, [("EMA9", d.ema_9), ("EMA21", d.ema_21), ("SMA50", d.sma_50), ("SMA200", d.sma_200)]
         )
-        atr = _fmt_atr(d.atr_14, float(d.price))
+        atr = _fmt_atr(snap.symbol, d.atr_14, float(d.price))
         if atr:
             bits.append(atr)
         rvol = _fmt_rvol(snap.rvol)
@@ -1088,7 +1091,7 @@ def _holding_tech_body(snap: SymbolTechSnapshot) -> str | None:
     tech = ""
     if d is not None:
         bits = _tf_tech_parts(d, [("EMA21", d.ema_21), ("SMA50", d.sma_50), ("SMA200", d.sma_200)])
-        atr = _fmt_atr(d.atr_14, float(d.price))
+        atr = _fmt_atr(snap.symbol, d.atr_14, float(d.price))
         if atr:
             bits.append(atr)
         rvol = _fmt_rvol(snap.rvol)
@@ -1194,8 +1197,9 @@ def _format_market_overview(
                 stock_frame = frame
             if frame.vs_close is not None:
                 move = _fmt_signed_pct(float(frame.vs_close))
-                detail.append(f"{move} vs {frame.close_ref} ${bar.close:,.2f}")
-            session = f"H ${bar.high:,.2f} / L ${bar.low:,.2f}"
+                detail.append(f"{move} vs {frame.close_ref} {dollar_text(snap.symbol, bar.close)}")
+            high, low = (dollar_text(snap.symbol, p) for p in (bar.high, bar.low))
+            session = f"H {high} / L {low}"
             pct = _calc_change(snap)
             if pct is not None:
                 session = f"{frame.day or 'today'} {_fmt_signed_pct(float(pct))}, {session}"
@@ -1203,7 +1207,7 @@ def _format_market_overview(
                 session = f"{frame.day} {session}"
             detail.append(session)
 
-        line = f"{snap.symbol}: ${price:,.2f}"
+        line = f"{snap.symbol}: {dollar_text(snap.symbol, price)}"
         if detail:
             line += f" ({'; '.join(detail)})"
         lines.append(line)
@@ -1236,7 +1240,7 @@ def _format_market_overview(
                     detail.append(f"{frame.day or 'today'} {change}" if detail else change)
             change_str = f" ({'; '.join(detail)})" if detail else ""
             label = _CROSS_ASSET_LABELS.get(snap.symbol, "")
-            parts.append(f"{snap.symbol}{label} ${price:,.2f}{change_str}")
+            parts.append(f"{snap.symbol}{label} {dollar_text(snap.symbol, price)}{change_str}")
         if parts:
             lines.append("Cross-asset: " + ", ".join(parts))
 

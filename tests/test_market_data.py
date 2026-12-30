@@ -18,6 +18,7 @@ from printer.brokers.alpaca.data_common import (
     parse_timeframe,
 )
 from printer.brokers.alpaca.market_data import _parse_active, _parse_mover
+from printer.trading.models import MarketSnapshot
 from tests.helpers import make_settings
 from tests.helpers import mock_response as _mock_response
 
@@ -119,6 +120,25 @@ class TestConvertQuote:
         assert q.mid_price == Decimal("642.5200")
         q = parse_quote("SPY", _mock_quote_data(bp=0, ap=642.60))
         assert q.mid_price == Decimal("642.6000")
+
+    @pytest.mark.parametrize(
+        ("symbol", "bid", "ask", "mid"),
+        [
+            ("PEPE/USD", "0.000003964", "0.000003967", "0.0000039655"),
+            ("PEPE/USD", "0.000003964", "0", "0.000003964"),
+            ("DOGE/USD", "0.050912", "0.05093", "0.050921"),
+            ("BTC/USD", "50441.12345", "50441.12365", "50441.1236"),
+            ("SNDL", "0.05091", "0.05093", "0.0509"),
+        ],
+    )
+    def test_mid_price_of_a_coin_under_a_dollar_is_whole(
+        self, symbol: str, bid: str, ask: str, mid: str
+    ) -> None:
+        """At 4 decimals a coin priced in millionths of a dollar has a mid of zero, which a
+        price trigger reads as no quote."""
+        q = parse_quote(symbol, _mock_quote_data(bp=bid, ap=ask))
+        snap = MarketSnapshot(symbol=symbol, bid_price=q.bid_price, ask_price=q.ask_price)
+        assert q.mid_price == snap.mid_price == Decimal(mid)
 
     def test_mid_price_empty_book_is_zero(self) -> None:
         q = parse_quote("HALTED", _mock_quote_data(bp=0, ap=0))

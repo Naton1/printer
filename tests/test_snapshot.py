@@ -1268,6 +1268,17 @@ class TestSnapshotPriceMarking:
         )
         assert _snapshot_price(snap) == Decimal("2.50")
 
+    @pytest.mark.parametrize(("symbol", "mid"), [("PEPE/USD", "0.0000039655"), ("SNDL", "0.0000")])
+    def test_without_a_trade_a_coin_under_a_dollar_marks_at_its_whole_mid(
+        self, symbol: str, mid: str
+    ) -> None:
+        from printer.trading.enrichment import _snapshot_price
+
+        snap = MarketSnapshot(
+            symbol=symbol, bid_price=Decimal("0.000003964"), ask_price=Decimal("0.000003967")
+        )
+        assert _snapshot_price(snap) == Decimal(mid)
+
 
 class TestFetchOptionGreeks:
     async def test_returns_per_contract_snapshots(self) -> None:

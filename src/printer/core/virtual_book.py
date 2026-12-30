@@ -58,7 +58,7 @@ if TYPE_CHECKING:
     from printer.brokers.base import Broker
 
 logger = structlog.get_logger()
-_PRICE_QUANT = Decimal("0.00000001")  # 8 decimal places for price precision
+_PNL_QUANT = Decimal("0.00000001")
 # How long a drift must hold before it counts as persistent. Twice the slowest
 # fill-booking reconcile tick (60s idle), so a fill in flight is booked first even
 # when a tick waits behind a slow pass; well under the 5-minute full pass, which
@@ -93,6 +93,13 @@ def session_order_prefix(session_id: str) -> str:
 # ── Pure computation helpers ──────────────────────────────────────────────────
 
 
+def round_price(price: Decimal) -> Decimal:
+    """*price* to 8 decimals, or to 6 significant digits where they are finer: below a
+    thousandth of a dollar."""
+    places = max(8, 5 - price.adjusted()) if price else 8
+    return price.quantize(Decimal(1).scaleb(-places))
+
+
 def _compute_fill_delta(
     prev_filled: Decimal,
     prev_avg: Decimal | None,
@@ -111,7 +118,7 @@ def _compute_fill_delta(
     if prev_filled > ZERO and prev_avg is not None and prev_avg > ZERO:
         prev_cost = prev_filled * prev_avg
         total_cost = total_filled * avg_price
-        incremental_price = ((total_cost - prev_cost) / delta_qty).quantize(_PRICE_QUANT)
+        incremental_price = round_price((total_cost - prev_cost) / delta_qty)
         if incremental_price < ZERO:
             # Negative incremental price is nonsensical — fall back to cumulative avg
             logger.warning(
@@ -172,14 +179,14 @@ def apply_buy_fill(
     if old_qty < ZERO:
         # Covering a short (fee_in_base is crypto-buy-only; shorts are stocks-only).
         cover = min(delta, -old_qty)
-        new_realized = (old_realized + cover * (old_avg - price) - fee_delta).quantize(_PRICE_QUANT)
+        new_realized = (old_realized + cover * (old_avg - price) - fee_delta).quantize(_PNL_QUANT)
         new_qty = old_qty + delta
         new_avg = price if new_qty > ZERO else old_avg
         return new_qty, new_avg, new_realized
     net_delta = delta - fee_in_base
     new_qty = old_qty + net_delta
     if new_qty != ZERO:
-        new_avg = ((old_qty * old_avg + delta * price) / new_qty).quantize(_PRICE_QUANT)
+        new_avg = round_price((old_qty * old_avg + delta * price) / new_qty)
     else:
         new_avg = ZERO
     new_realized = old_realized - fee_delta
@@ -192,15 +199,15 @@ def apply_coin_fee_correction(
     """Move a long position by *delta* coin at kept cost basis: a crypto buy's coin
     fee as booked less the broker's (positive adds coin, negative removes it).
 
-    Returns the new ``(qty, avg)``, the avg rounded to 8 places and kept when the
-    qty is 0. Raises ValueError below 0.
+    Returns the new ``(qty, avg)``, the avg rounded (``round_price``) and kept when
+    the qty is 0. Raises ValueError below 0.
     """
     new_qty = qty + delta
     if new_qty < ZERO:
         raise ValueError(f"A coin fee correction of {delta} takes {qty} below zero")
     if new_qty == ZERO:
         return new_qty, avg
-    return new_qty, (qty * avg / new_qty).quantize(_PRICE_QUANT)
+    return new_qty, round_price(qty * avg / new_qty)
 
 
 def apply_sell_fill(
@@ -223,14 +230,14 @@ def apply_sell_fill(
     new_qty = old_qty - delta
     close_qty = min(delta, max(old_qty, ZERO))
     open_qty = delta - close_qty
-    new_realized = (old_realized + close_qty * (price - old_avg) - fee_delta).quantize(_PRICE_QUANT)
+    new_realized = (old_realized + close_qty * (price - old_avg) - fee_delta).quantize(_PNL_QUANT)
     if open_qty == ZERO:
         return new_qty, old_avg, new_realized  # avg entry doesn't change on closing sells
     if old_qty >= ZERO:
         # Opened a fresh short (possibly crossing zero) — entry is the fill price.
         return new_qty, price, new_realized
     # Extending an existing short — weight the short entry like a long add.
-    new_avg = ((-old_qty * old_avg + open_qty * price) / -new_qty).quantize(_PRICE_QUANT)
+    new_avg = round_price((-old_qty * old_avg + open_qty * price) / -new_qty)
     return new_qty, new_avg, new_realized
 
 
@@ -310,11 +317,11 @@ def apply_position_adjustment(
 ) -> tuple[Decimal, Decimal]:
     """Scale a position for a rate-pair adjustment: qty by new/old, avg by old/new.
 
-    Multiply-before-divide keeps whole-share splits exact; avg quantizes at the
-    same 8dp as the fill math. The ledger write and the replay check both call
+    Multiply-before-divide keeps whole-share splits exact; avg rounds as the fill
+    math's does (``round_price``). The ledger write and the replay check both call
     this, so they run identical Decimal ops and always agree.
     """
-    return qty * new_rate / old_rate, (avg * old_rate / new_rate).quantize(_PRICE_QUANT)
+    return qty * new_rate / old_rate, round_price(avg * old_rate / new_rate)
 
 
 class AdjustmentPlan(NamedTuple):
@@ -1269,7 +1276,7 @@ class VirtualBook:
 
             avg_entry = pos_row["avg_entry_price"]
             old_realized = pos_row["realized_pnl"]
-            settlement_pnl = (qty * (settlement_price - avg_entry)).quantize(_PRICE_QUANT)
+            settlement_pnl = (qty * (settlement_price - avg_entry)).quantize(_PNL_QUANT)
             new_realized = old_realized + settlement_pnl
 
             await self._store.record_settlement(

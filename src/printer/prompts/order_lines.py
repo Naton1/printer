@@ -4,7 +4,7 @@ from datetime import datetime
 from decimal import Decimal
 
 from printer.support.types import MarketType
-from printer.support.utils import ZERO, format_age, share_price
+from printer.support.utils import ZERO, format_age, is_crypto_symbol, share_price
 from printer.tracking.models import OrderLog
 from printer.trading.prediction import PRICE_PRECISION, contract_price_str
 
@@ -17,12 +17,18 @@ def is_prediction_symbol(symbol: str) -> bool:
     return classify_symbol(symbol) is MarketType.PREDICTION
 
 
+def dollar_text(symbol: str, price: Decimal) -> str:
+    """'$1,234.56'; a coin's price under a dollar, four significant digits ('$0.05093')."""
+    places = 3 - price.adjusted() if is_crypto_symbol(symbol) and ZERO < price < 1 else 2
+    return f"${price:,.{places}f}"
+
+
 def price_text(symbol: str, price: Decimal) -> str:
-    """'$1,234.56'; a prediction price keeps its sub-cent digits ('$0.845')."""
+    """As ``dollar_text``; a prediction price keeps its sub-cent digits ('$0.845')."""
     if is_prediction_symbol(symbol):
         # Fill averages can carry more digits than Kalshi prices do.
         return f"${contract_price_str(price.quantize(PRICE_PRECISION))}"
-    return f"${price:,.2f}"
+    return dollar_text(symbol, price)
 
 
 def fill_progress(order: OrderLog, *, with_avg: bool) -> str:
@@ -46,7 +52,7 @@ def format_order_line(order: OrderLog, *, suffix: str = "") -> str:
         yes = "yes=" if is_prediction_symbol(order.symbol) else ""
         price_info += f" @{yes}{price_text(order.symbol, limit_disp)}"
     if stop_disp is not None:
-        price_info += f" stop=${stop_disp:,.2f}"
+        price_info += f" stop={dollar_text(order.symbol, stop_disp)}"
     if order.trail_percent is not None:
         price_info += f" trail={order.trail_percent}%"
     if fill_disp is not None:
