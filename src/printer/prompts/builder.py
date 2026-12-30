@@ -741,32 +741,28 @@ def format_order_journal(orders: list[OrderLog], limit: int = 15) -> str:
 _MAX_RECENT_FILLS = 15
 
 
-def _format_recent_fills(fills: list[FillEvent]) -> str:
-    """Format fill events that occurred since the last cycle."""
+def _format_recent_fills(fills: list[FillEvent], orders: list[OrderLog]) -> str:
+    """A line for each of *orders* with one of *fills*, those since the last cycle, latest
+    first: all it has filled so far, at its average price."""
     if not fills:
         return ""
 
+    by_id = {o.order_id: o for o in orders}
+    shown = list(dict.fromkeys(f.order_id for f in fills))[:_MAX_RECENT_FILLS]
     lines: list[str] = []
-    for f in fills[:_MAX_RECENT_FILLS]:
+    for o in (by_id[order_id] for order_id in shown):
         # Stored per-position-unit; render per-share for prompt parity.
-        fill_disp = share_price(f.symbol, f.fill_price)
-        limit_disp = share_price(f.symbol, f.limit_price)
-        price_str = f" @ {price_text(f.symbol, fill_disp)}"
-        yes = "yes=" if is_prediction_symbol(f.symbol) else "@ "
+        avg_disp = share_price(o.symbol, o.filled_avg_price)
+        limit_disp = share_price(o.symbol, o.limit_price)
+        price_str = f" @ {price_text(o.symbol, avg_disp)}" if avg_disp is not None else ""
+        yes = "yes=" if is_prediction_symbol(o.symbol) else "@ "
         limit_str = (
-            f" (limit {yes}{price_text(f.symbol, limit_disp)})" if limit_disp is not None else ""
+            f" (limit {yes}{price_text(o.symbol, limit_disp)})" if limit_disp is not None else ""
         )
-        if f.total_filled_qty >= f.total_qty:
-            lines.append(
-                f"- {f.symbol}: {f.side.upper()} {f.total_qty} filled{price_str}{limit_str}"
-            )
-        else:
-            lines.append(
-                f"- {f.symbol}: {f.side.upper()} {f.total_filled_qty}/{f.total_qty} "
-                f"partially filled{price_str}{limit_str}"
-            )
+        progress = str(o.qty) if o.filled_qty >= o.qty else f"{o.filled_qty}/{o.qty} partially"
+        lines.append(f"- {o.symbol}: {o.side.upper()} {progress} filled{price_str}{limit_str}")
 
-    remaining = len(fills) - _MAX_RECENT_FILLS
+    remaining = sum(f.order_id not in shown for f in fills)
     if remaining > 0:
         lines.append(f"_({remaining} more fills — use get_fill_history for full details)_")
 
@@ -1882,7 +1878,9 @@ def build_cycle_prompt(
         f" ({format_age(live.previous_report_at)})" if live.previous_report_at is not None else ""
     )
     _add(f"Previous Cycle Output{elapsed_note}", previous_output)
-    _add("Fills Since Last Cycle", _format_recent_fills(live.recent_fills))
+    _add(
+        "Fills Since Last Cycle", _format_recent_fills(live.recent_fills, live.session_orders or [])
+    )
     _add(
         "While You Were Away",
         _format_sleep_window(live.sleep_context)

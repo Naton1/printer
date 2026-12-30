@@ -40,6 +40,7 @@ from printer.prompts.builder import (
     _format_market_overview,
     _format_option_greeks,
     _format_positions,
+    _format_recent_fills,
     _format_sleep_window,
     _format_watcher_summary,
     _position_unit,
@@ -50,6 +51,7 @@ from printer.prompts.system_rules import SystemRulesParams, build_system_rules
 from printer.support.types import MarketType, OptionType
 from printer.support.utils import symbol_list_key
 from printer.tracking.models import FillEvent, OrderLog
+from printer.tracking.store import TrackingStore
 from printer.trading.fundamentals import EarningsEvent, EconomicEvent
 from printer.trading.macro import (
     DailyIndicator,
@@ -1627,7 +1629,7 @@ class TestBuildCyclePrompt:
                 account=self._make_account(), recent_fills=[fill], session_orders=[journal]
             )
         )
-        assert "SELL 80 filled @ $0.25 (limit yes=$0.75)" in ctx
+        assert "SELL 80 filled @ $0.264 (limit yes=$0.75)" in ctx
         assert "SELL 80 KXSAMPLE:no limit @yes=$0.75 fill@$0.264" in ctx
 
     def test_prediction_sub_cent_prices_render_exactly(self) -> None:
@@ -1676,6 +1678,129 @@ class TestBuildCyclePrompt:
         assert "(limit yes=$0.382, GTC) — resting, filled 150.6/200 @ $0.6187" in ctx
         assert "partially filled @ $0.6187 (limit yes=$0.382)" in ctx
         assert "BUY 200 KXSAMPLE-27-B3.2:no limit @yes=$0.382 fill@$0.6187" in ctx
+
+
+class TestFillsSinceLastCycle:
+    """One line for each order with a fill since the last cycle, over the real book: what the
+    order has filled in all, at its average price."""
+
+    @staticmethod
+    async def _place(
+        store: TrackingStore,
+        order_id: str,
+        symbol: str = "F",
+        side: OrderSide = OrderSide.BUY,
+        qty: str = "100",
+        limit: str = "10.50",
+    ) -> None:
+        await store.virtual_book.record_order(
+            order_id=order_id,
+            client_order_id=f"ptr-s-{order_id}",
+            session_id="s",
+            strategy_name="test-strategy",
+            symbol=symbol,
+            side=side,
+            qty=Decimal(qty),
+            order_type="limit",
+            limit_price=Decimal(limit),
+        )
+
+    @staticmethod
+    async def _fill(store: TrackingStore, order_id: str, total: str, average: str) -> None:
+        """The order as the broker reports it after a fill: its total and average so far."""
+        await store.virtual_book.record_fill(order_id, Decimal(total), Decimal(average))
+
+    @staticmethod
+    async def _lines(store: TrackingStore, *, seen: int = 0) -> list[str]:
+        """The lines in a cycle whose last one ended after the first *seen* fills."""
+        booked = (await store.get_fill_events("s"))[::-1]
+        since = booked[seen - 1].timestamp if seen else booked[0].timestamp - timedelta(hours=1)
+        fills = await store.get_fill_events_since("s", since)
+        return _format_recent_fills(fills, await store.get_session_orders("s")).splitlines()
+
+    @pytest.mark.parametrize(
+        ("order", "fills", "line"),
+        [
+            pytest.param(
+                ("F", OrderSide.BUY, "100", "10.50"),
+                [("100", "10.00")],
+                "- F: BUY 100 filled @ $10.00 (limit @ $10.50)",
+                id="one piece",
+            ),
+            pytest.param(
+                ("F", OrderSide.BUY, "100", "10.50"),
+                [("60", "10.00"), ("100", "10.16")],
+                "- F: BUY 100 filled @ $10.16 (limit @ $10.50)",
+                id="60 at 10.00, 40 at 10.40",
+            ),
+            pytest.param(
+                ("F", OrderSide.BUY, "100", "10.50"),
+                [("20", "10.00"), ("50", "10.30"), ("80", "10.36")],
+                "- F: BUY 80/100 partially filled @ $10.36 (limit @ $10.50)",
+                id="still working",
+            ),
+            pytest.param(
+                ("F", OrderSide.SELL, "100", "9.50"),
+                [("60", "10.00"), ("100", "9.84")],
+                "- F: SELL 100 filled @ $9.84 (limit @ $9.50)",
+                id="a sell",
+            ),
+            # The placement's average is cut to four places: the 3 later work out at 0.7064
+            # a YES, and at 0.3083 a NO.
+            pytest.param(
+                ("KXEXAMPLE-26-A:yes", OrderSide.BUY, "11947", "0.56"),
+                [("11944", "0.5432"), ("11947", "0.54324098")],
+                "- KXEXAMPLE-26-A:yes: BUY 11947 filled @ $0.5432 (limit yes=$0.56)",
+                id="YES with a small remainder",
+            ),
+            pytest.param(
+                ("KXEXAMPLE-26-A:no", OrderSide.BUY, "11947", "0.44"),
+                [("11944", "0.5433"), ("11947", "0.54324098")],
+                "- KXEXAMPLE-26-A:no: BUY 11947 filled @ $0.5432 (limit yes=$0.44)",
+                id="NO with a small remainder",
+            ),
+        ],
+    )
+    async def test_an_order_reads_as_its_total_at_its_average(
+        self,
+        tracking_store: TrackingStore,
+        order: tuple[str, OrderSide, str, str],
+        fills: list[tuple[str, str]],
+        line: str,
+    ) -> None:
+        """Whichever of its fills came in earlier cycles."""
+        await self._place(tracking_store, "o1", *order)
+        for total, average in fills:
+            await self._fill(tracking_store, "o1", total, average)
+        for seen in range(len(fills)):
+            assert await self._lines(tracking_store, seen=seen) == [line]
+
+    async def test_orders_are_listed_latest_fill_first(self, tracking_store: TrackingStore) -> None:
+        for order_id in ("seen", "o1", "o2", "o3"):
+            await self._place(tracking_store, order_id)
+        await self._fill(tracking_store, "seen", "100", "9.90")
+        await self._fill(tracking_store, "o1", "60", "10.00")
+        await self._fill(tracking_store, "o2", "100", "10.30")
+        await self._fill(tracking_store, "o1", "100", "10.16")
+        await self._fill(tracking_store, "o3", "100", "10.40")
+        assert await self._lines(tracking_store, seen=1) == [
+            "- F: BUY 100 filled @ $10.40 (limit @ $10.50)",
+            "- F: BUY 100 filled @ $10.16 (limit @ $10.50)",
+            "- F: BUY 100 filled @ $10.30 (limit @ $10.50)",
+        ]
+
+    async def test_fills_past_the_last_line_are_counted(
+        self, tracking_store: TrackingStore
+    ) -> None:
+        """The oldest and the latest of 16 orders each fill in two pieces."""
+        for i in range(16):
+            await self._place(tracking_store, f"o{i}")
+            await self._fill(tracking_store, f"o{i}", "60", "10.00")
+            if i in (0, 15):
+                await self._fill(tracking_store, f"o{i}", "100", "10.16")
+        lines = await self._lines(tracking_store)
+        assert len(lines) == 16
+        assert lines[-1] == "_(2 more fills — use get_fill_history for full details)_"
 
 
 # A Friday afternoon, for tests that read clock times off the prompt.
@@ -2124,6 +2249,16 @@ class TestSleepWindowInCyclePrompt:
                         fill_price=Decimal("190"),
                         total_filled_qty=Decimal("5"),
                         total_qty=Decimal("5"),
+                    )
+                ],
+                session_orders=[
+                    OrderLog(
+                        order_id="o1",
+                        symbol="AAPL",
+                        side=OrderSide.BUY,
+                        qty=Decimal("5"),
+                        filled_qty=Decimal("5"),
+                        filled_avg_price=Decimal("190"),
                     )
                 ],
             )

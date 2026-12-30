@@ -465,9 +465,10 @@ async def fetch_upcoming_catalysts(
         end = today + timedelta(days=CATALYST_WINDOW_DAYS)
 
         # Expand OCC to underlier — earnings events are keyed by stock ticker,
-        # and crypto pairs and event contracts have none.
+        # and crypto pairs and event contracts have none. FMP writes a share class
+        # with a dash: BRK-B.
         relevant_symbols: set[str] = {
-            underlying_symbol(s).upper()
+            underlying_symbol(s).upper().replace(".", "-")
             for s in [*held_symbols, *(allowed_symbols or [])]
             if classify_symbol(s) not in (MarketType.CRYPTO, MarketType.PREDICTION)
         }

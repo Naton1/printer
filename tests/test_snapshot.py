@@ -1071,6 +1071,25 @@ class TestFetchUpcomingCatalysts:
         assert "GOOG" in symbols  # allowed
         assert "TSLA" not in symbols  # neither
 
+    @pytest.mark.parametrize(("held", "listed"), [("BRK.B", "BRK-B"), ("TPC", "TPC")])
+    @patch("printer.prompts.prefetch.FmpClient")
+    async def test_a_share_class_finds_its_own_earnings_only(
+        self, mock_cls: MagicMock, held: str, listed: str
+    ) -> None:
+        """FMP writes BRK.B as BRK-B. Matching without the dash would give a holder of TPC
+        the date of T-PC, another company's preferred share."""
+        mock_client = MagicMock()
+        mock_client.get_earnings_calendar = AsyncMock(
+            return_value=[_earnings(s) for s in ("BRK-A", "BRK-B", "T-PC", "TPC")]
+        )
+        mock_client.get_economic_calendar = AsyncMock(return_value=[])
+        mock_client.close = AsyncMock()
+        mock_cls.return_value = mock_client
+
+        result = await fetch_upcoming_catalysts(make_fmp_settings(), [held], None)
+        assert result is not None
+        assert [e.symbol for e in result.earnings] == [listed]
+
     @patch("printer.prompts.prefetch.FmpClient")
     async def test_earnings_filter_is_case_insensitive(self, mock_cls: MagicMock) -> None:
         """Lowercase held/allowed symbols still match FMP's uppercase tickers."""

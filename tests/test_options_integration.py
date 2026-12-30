@@ -1874,7 +1874,7 @@ class TestPromptUnitConsistency:
         from datetime import UTC, datetime
 
         from printer.prompts.builder import _format_recent_fills
-        from printer.tracking.models import FillEvent
+        from printer.tracking.models import FillEvent, OrderLog
 
         fill = FillEvent(
             id="f1",
@@ -1889,7 +1889,16 @@ class TestPromptUnitConsistency:
             limit_price=Decimal("150"),
             timestamp=datetime.now(UTC),
         )
-        out = _format_recent_fills([fill])
+        order = OrderLog(
+            order_id="o1",
+            symbol="SPY250127C00608000",
+            side=OrderSide.BUY,
+            qty=Decimal("1"),
+            filled_qty=Decimal("1"),
+            filled_avg_price=Decimal("150"),
+            limit_price=Decimal("150"),
+        )
+        out = _format_recent_fills([fill], [order])
         assert "$1.50" in out
         assert "$150.00" not in out
 

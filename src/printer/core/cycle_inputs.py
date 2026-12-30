@@ -477,14 +477,12 @@ async def _fetch_session_records(
     session_id: str,
 ) -> _SessionRecords:
     """Read the session's rows the cycle prompt carries."""
-    notes, operator_messages, all_session_orders, report_cycle, last_ran_at = await asyncio.gather(
+    notes, operator_messages, report_cycle, last_ran_at = await asyncio.gather(
         store.get_notes(session_id),
         store.get_unacknowledged_messages(session_id),
-        store.get_session_orders(session_id),
         store.get_last_report_cycle(session_id),
         store.last_ran_at(session_id),
     )
-    session_orders = all_session_orders or None
 
     # Two anchors: orders/fills/report-age are one-shot deliveries, so they hang off
     # the last report — anchoring on an attempt that produced none drops that
@@ -502,6 +500,8 @@ async def _fetch_session_records(
         )
         previous_orders = prev_orders or None
         recent_fills = fills
+    # After the fills, so each one's order is read with it booked.
+    session_orders = await store.get_session_orders(session_id) or None
     return _SessionRecords(
         notes=notes,
         previous_orders=previous_orders,

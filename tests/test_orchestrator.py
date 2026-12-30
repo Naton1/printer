@@ -70,6 +70,7 @@ from printer.tracking.models import (
     CANCELLED_CYCLE_ERROR,
     INTERRUPTED_CYCLE_ERROR,
     CycleStatus,
+    FillEvent,
     LifecycleEvent,
     ResumeReason,
     SessionStatus,
@@ -105,6 +106,7 @@ from tests.helpers import (
     mock_response,
     mock_session_brokers,
     registered_contexts,
+    seed_bought,
     seed_light_dream_entry,
     seed_report_cycle,
     seed_review,
@@ -2424,6 +2426,24 @@ class TestRunStrategyLoop:
         assert [f.id for f in sctx.recent_fills or []] == ["f1"]
         # Attempts rejected before any tool call don't move the sleep window off the report.
         assert sctx.sleep_started_at == report_cycle.ended_at != last_attempt.ended_at
+
+    async def test_a_fill_booked_while_the_records_are_read_shows_on_its_order(
+        self, tracking_store: TrackingStore, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The prompt words a new fill from its order's row."""
+        await tracking_store.create_session("s1", "strat-a", "claude_agent_sdk", "opus")
+        await seed_report_cycle(tracking_store, "s1")
+        read = tracking_store.get_fill_events_since
+
+        async def fill_then_read(session_id: str, since: datetime) -> list[FillEvent]:
+            await seed_bought(tracking_store, "s1", "RIVN", "64", "15.38")
+            return await read(session_id, since)
+
+        monkeypatch.setattr(tracking_store, "get_fill_events_since", fill_then_read)
+        sctx = await _fetch_session_records(tracking_store, "s1")
+
+        [fill], [order] = sctx.recent_fills, sctx.session_orders or []
+        assert (order.order_id, order.filled_qty) == (fill.order_id, Decimal("64"))
 
     async def test_sleep_window_starts_where_the_agent_last_ran(
         self, tracking_store: TrackingStore

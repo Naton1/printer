@@ -8265,7 +8265,7 @@ async def _filled_order_surfaces(state: StockServerState, broker_fill: Order) ->
     assert versions is not None
     return {
         "journal": format_order_line(row),
-        "recent_fills": _format_recent_fills(fills),
+        "recent_fills": _format_recent_fills(fills, [row]),
         "get_order": {k: v for k, v in order_json.items() if k not in volatile},
         "get_fill_history": {k: v for k, v in fill_json.items() if k not in volatile},
         "dashboard_order_qty": format_order_rows([row])[0]["qty"],
