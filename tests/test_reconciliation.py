@@ -27,6 +27,7 @@ from printer.brokers.alpaca.fees import CRYPTO_FEE_RATE, CRYPTO_QTY_QUANTUM
 from printer.brokers.alpaca.reconcile import _reconcile_alpaca_drift, _reconcile_alpaca_sessions
 from printer.core.external_close import record_external_close
 from printer.core.ledger_check import verify_session_ledger
+from printer.core.orchestrator import resume_strategy_loop
 from printer.core.reconciliation import ReconciliationError, run_reconciliation
 from printer.core.trade_replay import load_trade_journal, replay_trades
 from printer.core.virtual_book import AdjustmentPlan, VirtualBook, session_order_prefix
@@ -53,10 +54,13 @@ from printer.trading.models import (
 from printer.trading.sessions import ET
 from tests.helpers import (
     closed_position_row,
+    make_services,
     make_settings,
+    make_strategy,
     mock_alpaca_client,
     mock_kalshi_client,
     mock_response,
+    mock_session_brokers,
     seed_position,
     ticking_datetime,
     unguarded,
@@ -467,12 +471,13 @@ class TestReconciliationHeartbeat:
 # ── Crypto sell fees: the dollar true-up ─────────────────────────────────
 
 
-async def _booked_crypto_sell(tracking_store: TrackingStore) -> str:
-    """A terminal BTC sell booked with its estimated 2.50 taker fee; returns the session."""
+async def _booked_crypto_sell(
+    tracking_store: TrackingStore, market: MarketType = MarketType.CRYPTO
+) -> str:
+    """A terminal BTC sell booked with its estimated 2.50 taker fee; returns the session,
+    recorded as trading *market*."""
     session_id = "sess-cfee"
-    await tracking_store.create_session(
-        session_id, "test-strategy", "test", "test", MarketType.CRYPTO
-    )
+    await tracking_store.create_session(session_id, "test-strategy", "test", "test", market)
     await tracking_store.record_session_order(
         order_id="ord-cfee",
         client_order_id=f"ptr-{session_id[:8]}-x",
@@ -2618,6 +2623,49 @@ def _patched_market_data(bars: list[Bar]) -> Any:
     md.__aexit__.return_value = False
     md.get_bars = AsyncMock(return_value=bars)
     return patch("printer.brokers.alpaca.reconcile.MarketDataClient", return_value=md)
+
+
+class TestMarketsAddedSinceASessionStarted:
+    async def test_their_reads_run_once_it_resumes(self, tracking_store: TrackingStore) -> None:
+        """A session that started on stocks has sold crypto and holds an expired option.
+        Passes true the fee and settle the option once a resume has recorded both markets."""
+        sid = await _booked_crypto_sell(tracking_store, MarketType.STOCKS)
+        await seed_position(tracking_store, sid, _EXPIRED_CALL, "1", "200", "0")
+        alpaca = mock_alpaca_client()
+        alpaca.get_positions.return_value = []
+        alpaca.get_orders_since.return_value = [_make_broker_order("ord-cfee", "BTC/USD")]
+        alpaca.get_crypto_fee_activities.return_value = CryptoFees(
+            {"ord-cfee": Decimal("1.50")}, {}, None
+        )
+
+        async def after_a_pass() -> tuple[Decimal | None, list[str]]:
+            with _patched_market_data([_bar("SPY", date(2025, 6, 20), "495")]):
+                await run_reconciliation(
+                    tracking_store,
+                    make_settings(),
+                    structlog.get_logger(),
+                    brokers={BrokerName.ALPACA: alpaca},
+                    session_ids={sid},
+                )
+            order = await tracking_store.get_session_order("ord-cfee")
+            assert order is not None
+            held = await tracking_store.virtual_book.get_positions(sid)
+            return order.total_fees, [p.symbol for p in held]
+
+        assert await after_a_pass() == (Decimal("2.50"), [_EXPIRED_CALL])
+
+        await tracking_store.complete_session(sid, SessionStatus.STOPPED)
+        session = await tracking_store.get_session(sid)
+        assert session is not None
+        with patch("printer.core.orchestrator._strategy_loop", new_callable=AsyncMock):
+            await resume_strategy_loop(
+                make_strategy(markets=[MarketType.STOCKS, MarketType.OPTIONS, MarketType.CRYPTO]),
+                make_services(tracking_store),
+                asyncio.Event(),
+                session,
+                session_brokers=mock_session_brokers(alpaca=alpaca),
+            )
+        assert await after_a_pass() == (Decimal("1.50"), [])
 
 
 class TestExpiredOptionsSettlement:

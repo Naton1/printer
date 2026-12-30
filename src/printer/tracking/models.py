@@ -723,7 +723,7 @@ class Session(BaseModel):
 
     @property
     def market_types(self) -> frozenset[MarketType]:
-        """All enabled market types for this session."""
+        """Every market this session's strategy has named, at its start or a resume since."""
         return frozenset(MarketType(m.strip()) for m in self.market.split(","))
 
 

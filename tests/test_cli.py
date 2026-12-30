@@ -3087,6 +3087,18 @@ class TestCtlResolveByScope:
         error = result.output[result.output.index("Error:") :]
         assert " ".join(error.split()) == f"Error: {kept}"
 
+    def test_a_refused_resume_prints_why_and_fails(self) -> None:
+        why = "Strategy 'mover' can't resume this session. Its markets are now at Kalshi."
+        answers = [
+            _mock_response(json_data={"sessions": [_OLD]}),
+            _mock_response(status_code=409, json_data={"detail": why}),
+        ]
+        with patch("printer.cli_ctl.httpx.request", side_effect=answers):
+            result = runner.invoke(app, ["ctl", "resume", "0123456789ab"])
+
+        assert result.exit_code == 1
+        assert " ".join(result.output.split()).endswith(f"Error: {why}")
+
     def test_two_live_sessions_of_one_name_error(self) -> None:
         other_live = {**_OLD, "status": "running"}
         result, calls = _invoke_against([_NEW, other_live], "stop", "example-options-trader")

@@ -66,7 +66,7 @@ LLM-powered automated trading system. Uses AI agents to research markets, execut
 
 A **strategy** is a YAML file (`strategies/**/*.yml`) defining a trading mandate: what to trade, how to trade it, and risk limits. It's a static document.
 
-A **session** is a long-lived instance of a strategy. Starting a strategy creates a session with its own ID, P&L tracking, and position book. Sessions are meant to persist: when you stop one, you resume it rather than starting a new one. This preserves the full history of positions, trades, and context. Multiple strategies run concurrently, each in its own session.
+A **session** is a long-lived instance of a strategy. Starting a strategy creates a session with its own ID, P&L tracking, and position book. Sessions are meant to persist: when you stop one, you resume it rather than starting a new one, except when its strategy's markets have moved to another broker (a session's broker never changes, so that resume is refused). This preserves the full history of positions, trades, and context. Multiple strategies run concurrently, each in its own session.
 
 A **cycle** is one agent turn. Each cycle, the orchestrator:
 1. Injects context: previous cycle output, positions, account, market state, notes, running memory

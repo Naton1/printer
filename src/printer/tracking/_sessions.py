@@ -68,6 +68,10 @@ class ReapResult:
     unclean_sessions: int
 
 
+def _joined(markets: frozenset[MarketType]) -> str:
+    return ",".join(sorted(m.value for m in markets))
+
+
 class SessionsMixin(RunsMixin, SearchMixin):
     """Session CRUD, status transitions, resume logic, and cascade delete."""
 
@@ -83,11 +87,7 @@ class SessionsMixin(RunsMixin, SearchMixin):
     ) -> str:
         """Create a new session record and return its ID."""
         now = _now_iso()
-        market_str = (
-            ",".join(sorted(m.value for m in market))
-            if isinstance(market, frozenset)
-            else market.value
-        )
+        markets = market if isinstance(market, frozenset) else frozenset({market})
         await self._write(
             "INSERT INTO sessions (id, strategy_name, harness, model, "
             "started_at, status, market) VALUES (?, ?, ?, ?, ?, ?, ?)",
@@ -98,7 +98,7 @@ class SessionsMixin(RunsMixin, SearchMixin):
                 model,
                 now,
                 SessionStatus.RUNNING.value,
-                market_str,
+                _joined(markets),
             ),
         )
         self._log.info("session_created", session_id=session_id, strategy=strategy_name)
@@ -560,13 +560,14 @@ class SessionsMixin(RunsMixin, SearchMixin):
         *,
         harness: str,
         model: str,
+        markets: frozenset[MarketType],
         reason: ResumeReason = ResumeReason.OPERATOR,
     ) -> SessionLifecycleEvent | None:
         """Reopen a stopped session for resumption, returning the resume record.
 
-        Refreshes ``harness``/``model`` from the resolved strategy — config may
-        have changed while the session was stopped, and resume is the point
-        where new config takes effect.
+        Refreshes ``harness``/``model``/``markets`` — config may have changed while
+        the session was stopped, and resume is the point where new config takes
+        effect.
 
         The lifecycle row goes in first: the UPDATE below erases ``ended_at``,
         which is the only record of how long the pause was.  That makes this
@@ -598,12 +599,12 @@ class SessionsMixin(RunsMixin, SearchMixin):
             operator = reason is ResumeReason.OPERATOR
             await self._conn.execute(
                 "UPDATE sessions SET ended_at = NULL, status = 'running', "
-                "next_wake_at = NULL, restart_requested = 0, harness = ?, model = ?, "
+                "next_wake_at = NULL, restart_requested = 0, harness = ?, model = ?, market = ?, "
                 "rate_limited_since = CASE WHEN ? THEN NULL ELSE rate_limited_since END, "
                 "failing_since = CASE WHEN ? THEN NULL ELSE failing_since END, "
                 "failing_reason = CASE WHEN ? THEN NULL ELSE failing_reason END "
                 "WHERE id = ? AND status = 'stopped'",
-                (harness, model, operator, operator, operator, session_id),
+                (harness, model, _joined(markets), operator, operator, operator, session_id),
             )
         self._log.info(
             "session_reopened", session_id=session_id, harness=harness, model=model, reason=reason

@@ -187,6 +187,8 @@ async def resume_strategy_loop(
         session.id,
         harness=strategy.harness,
         model=resolved_agent_model(strategy.model, strategy.harness, services.settings.models),
+        # A market its strategy dropped stays: the session may still hold something in it.
+        markets=session.market_types | strategy.market_types,
         reason=resume_reason,
     )
 

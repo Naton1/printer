@@ -992,6 +992,31 @@ class TestResumeSession:
             resp = await client.post("/api/ctl/sessions/old-id/resume")
             assert resp.status_code == 409
 
+    async def test_a_strategy_now_at_another_broker_is_refused_with_why(
+        self,
+        make_app: Callable[..., FastAPI],
+        tracking_store: TrackingStore,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """The dashboard's Resume and the API say the same."""
+        monkeypatch.setattr("printer.core.strategy._strategies_dir", lambda: tmp_path)
+        (tmp_path / "mover.yml").write_text(
+            "name: mover\nharness: noop\nstrategy: x\nmarkets: [prediction]\n"
+        )
+        sid = await seed_stopped_session(tracking_store, strategy="mover", market=MarketType.STOCKS)
+        why = (
+            "Strategy 'mover' can't resume this session. Its markets are now at Kalshi, but the "
+            "session started at Alpaca, the only broker Printer reconciles it with. If the "
+            "session still holds anything, liquidate it. Then start the strategy as a new session."
+        )
+        app = make_app(manager=_real_manager(tracking_store), with_auth=False)
+        async with _anon_client(app) as client:
+            api = await client.post(f"/api/ctl/sessions/{sid}/resume")
+            toast = await client.post(f"/api/sessions/{sid}/resume")
+        assert (api.status_code, api.json()) == (409, {"detail": why})
+        assert (toast.status_code, toast.text) == (409, _fail_toast(html.escape(why)))
+
 
 class TestWakeSession:
     async def test_wake_success(self, make_app: Callable[..., FastAPI]) -> None:

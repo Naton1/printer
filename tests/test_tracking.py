@@ -60,6 +60,8 @@ from tests.helpers import (
     unguarded,
 )
 
+_STOCKS = frozenset({MarketType.STOCKS})
+
 
 class TestTransactionResilience:
     """A cancel landing on ``_transaction()``'s ``BEGIN`` must not leave the
@@ -2682,7 +2684,9 @@ class TestMarkSessionsForRestart:
         assert result.unclean_sessions == 1
         assert sorted(await tracking_store.get_active_session_ids()) == ["deployed", "killed"]
         # Resuming clears the flag, whether or not the resume went through.
-        await tracking_store.reopen_session("deployed", harness="claude_agent_sdk", model="opus")
+        await tracking_store.reopen_session(
+            "deployed", harness="claude_agent_sdk", model="opus", markets=_STOCKS
+        )
         await tracking_store.clear_restart_requested("killed")
         await tracking_store.complete_session("deployed", SessionStatus.STOPPED)
         assert await tracking_store.get_active_session_ids() == []
@@ -2707,7 +2711,11 @@ class TestSessionLifecycleEvents:
             "s1", SessionStatus.STOPPED, reason=StopReason.GRACEFUL
         )
         await tracking_store.reopen_session(
-            "s1", harness="claude_agent_sdk", model="opus", reason=ResumeReason.OPERATOR
+            "s1",
+            harness="claude_agent_sdk",
+            model="opus",
+            markets=_STOCKS,
+            reason=ResumeReason.OPERATOR,
         )
 
         events = await tracking_store.get_session_lifecycle_events("s1")
@@ -2725,7 +2733,9 @@ class TestSessionLifecycleEvents:
         # Backdate the stop by six days, as an operator pause would look.
         await backdate_session_end(tracking_store, "s1", days=6)
 
-        await tracking_store.reopen_session("s1", harness="claude_agent_sdk", model="opus")
+        await tracking_store.reopen_session(
+            "s1", harness="claude_agent_sdk", model="opus", markets=_STOCKS
+        )
 
         session = await tracking_store.get_session("s1")
         assert session is not None
@@ -2741,7 +2751,9 @@ class TestSessionLifecycleEvents:
         await tracking_store.create_session("s1", "strat-a", "claude_agent_sdk", "opus")
         for _ in range(3):
             await tracking_store.complete_session("s1", SessionStatus.STOPPED)
-            await tracking_store.reopen_session("s1", harness="claude_agent_sdk", model="opus")
+            await tracking_store.reopen_session(
+                "s1", harness="claude_agent_sdk", model="opus", markets=_STOCKS
+            )
 
         events = await tracking_store.get_session_lifecycle_events("s1")
         assert len(events) == 6
@@ -2819,7 +2831,11 @@ class TestSessionLifecycleEvents:
         await tracking_store.create_session("s1", "strat-a", "claude_agent_sdk", "opus")
         await tracking_store.reap_stale_sessions()
         await tracking_store.reopen_session(
-            "s1", harness="claude_agent_sdk", model="opus", reason=ResumeReason.AUTO_RESUME_BOOT
+            "s1",
+            harness="claude_agent_sdk",
+            model="opus",
+            markets=_STOCKS,
+            reason=ResumeReason.AUTO_RESUME_BOOT,
         )
         await tracking_store.complete_session(
             "s1", SessionStatus.STOPPED, reason=StopReason.GRACEFUL
@@ -2847,7 +2863,9 @@ class TestResumeSession:
         await tracking_store.complete_session("s1", SessionStatus.STOPPED)
 
         # Strategy config changed while stopped — reopen refreshes harness/model.
-        await tracking_store.reopen_session("s1", harness="claude_agent_sdk", model="opus-4-8")
+        await tracking_store.reopen_session(
+            "s1", harness="claude_agent_sdk", model="opus-4-8", markets=_STOCKS
+        )
         session = await tracking_store.get_session("s1")
         assert session is not None
         assert session.status == SessionStatus.RUNNING
@@ -2877,7 +2895,7 @@ class TestResumeSession:
         ) -> tuple[datetime | None, datetime | None, str | None]:
             await tracking_store.complete_session("s1", SessionStatus.STOPPED)
             await tracking_store.reopen_session(
-                "s1", harness="claude_agent_sdk", model="opus", reason=reason
+                "s1", harness="claude_agent_sdk", model="opus", markets=_STOCKS, reason=reason
             )
             session = await tracking_store.get_session("s1")
             assert session is not None
@@ -2911,7 +2929,9 @@ class TestResumeSession:
     async def test_reopen_only_affects_stopped(self, tracking_store: TrackingStore) -> None:
         await tracking_store.create_session("s1", "strat-a", "claude_agent_sdk", "opus")
         # s1 is running — reopen should be a no-op
-        await tracking_store.reopen_session("s1", harness="claude_agent_sdk", model="opus")
+        await tracking_store.reopen_session(
+            "s1", harness="claude_agent_sdk", model="opus", markets=_STOCKS
+        )
         session = await tracking_store.get_session("s1")
         assert session is not None
         assert session.status == SessionStatus.RUNNING

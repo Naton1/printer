@@ -58,6 +58,7 @@ from printer.core.orchestrator import resume_strategy_loop, run_strategy_loop
 from printer.core.readiness import (
     SIGN_IN_COMMAND,
     SignIn,
+    broker_change_refusal,
     keys_refusal,
     model_sign_ins,
     sign_in_refusal,
@@ -681,6 +682,9 @@ class StrategyManager:
             # is likeliest, after an upgrade.
             except (InvalidStrategyNameError, StrategyFileError) as unloadable:
                 raise StartRefusedError(str(unloadable)) from None
+            if refusal := broker_change_refusal(session, strategy):
+                msg = f"Strategy '{strategy_name}' can't resume this session. {refusal}"
+                raise StartRefusedError(msg)
 
             self._register_task(
                 strategy_name,

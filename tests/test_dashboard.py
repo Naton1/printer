@@ -98,6 +98,8 @@ from tests.helpers import (
     tool_mcp_host,
 )
 
+_STOCKS = frozenset({MarketType.STOCKS})
+
 
 def _connected_alpaca() -> AsyncMock:
     """Create a mock AlpacaClient with market clock data."""
@@ -2351,7 +2353,9 @@ class TestSessionDetailPage:
         sid = await seed_session(tracking_store)
         await tracking_store.complete_session(sid, status=SessionStatus.STOPPED)
         await backdate_session_end(tracking_store, sid, days=6)
-        await tracking_store.reopen_session(sid, harness="claude_agent_sdk", model="opus")
+        await tracking_store.reopen_session(
+            sid, harness="claude_agent_sdk", model="opus", markets=_STOCKS
+        )
 
         app = make_app()
         async with _client(app) as client:
@@ -2367,7 +2371,9 @@ class TestSessionDetailPage:
         sid = await seed_session(tracking_store)
         await tracking_store.complete_session(sid, status=SessionStatus.STOPPED)
         await backdate_session_end(tracking_store, sid, days=6)
-        await tracking_store.reopen_session(sid, harness="claude_agent_sdk", model="opus")
+        await tracking_store.reopen_session(
+            sid, harness="claude_agent_sdk", model="opus", markets=_STOCKS
+        )
         await tracking_store._conn.execute(
             "UPDATE session_lifecycle_events SET created_at = ? WHERE event = 'resumed'",
             ((datetime.now(UTC) - timedelta(days=8)).isoformat(),),
@@ -2484,7 +2490,11 @@ class TestSessionDetailPage:
         )
         await backdate_session_end(tracking_store, sid, days=6)
         await tracking_store.reopen_session(
-            sid, harness="claude_agent_sdk", model="opus", reason=ResumeReason.AUTO_RESUME_BOOT
+            sid,
+            harness="claude_agent_sdk",
+            model="opus",
+            markets=_STOCKS,
+            reason=ResumeReason.AUTO_RESUME_BOOT,
         )
 
         app = make_app()

@@ -81,6 +81,7 @@ from tests.helpers import (
     alpaca_receipt,
     close_receipt,
     confined_settings,
+    create_test_cycle,
     fake_loop,
     kalshi_broker_over,
     kalshi_test_pem,
@@ -787,6 +788,139 @@ class TestResumeSession:
             await manager.resume_session(session_id)
 
 
+class TestSessionKeepsItsBroker:
+    """A session's broker never changes: a resume is refused once its strategy's markets
+    are at another, and whatever else changed in the file, only then."""
+
+    @pytest.fixture(autouse=True)
+    def _files(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        self._dir = tmp_path
+        monkeypatch.setattr("printer.core.strategy._strategies_dir", lambda: tmp_path)
+
+    def _write(self, name: str, *markets: MarketType) -> None:
+        text = f"name: {name}\nharness: noop\nstrategy: x\nmarkets: [{', '.join(markets)}]\n"
+        (self._dir / f"{name}.yml").write_text(text)
+
+    @pytest.mark.parametrize("at_boot", [False, True], ids=["resume", "boot"])
+    @pytest.mark.parametrize(
+        ("began", "now", "own", "other"),
+        [
+            (MarketType.STOCKS, MarketType.PREDICTION, "Alpaca", "Kalshi"),
+            (MarketType.PREDICTION, MarketType.CRYPTO, "Kalshi", "Alpaca"),
+        ],
+        ids=["to-kalshi", "to-alpaca"],
+    )
+    async def test_another_broker_is_refused(
+        self,
+        settings: Settings,
+        tracking_store: TrackingStore,
+        at_boot: bool,
+        began: MarketType,
+        now: MarketType,
+        own: str,
+        other: str,
+    ):
+        """At boot it alerts once and no later boot retries it. The way out it names works."""
+        self._write("mover", now)
+        await tracking_store.create_session("s1", "mover", "noop", "", began)
+        manager = _make_manager(settings, tracking_store)
+        reason = (
+            f"Strategy 'mover' can't resume this session. Its markets are now at {other}, but "
+            f"the session started at {own}, the only broker Printer reconciles it with. If the "
+            "session still holds anything, liquidate it. Then start the strategy as a new "
+            "session."
+        )
+
+        if at_boot:
+            alerts = await _boot(manager, tracking_store)
+            alerts.send_nowait.assert_called_once()
+            assert alerts.send_nowait.call_args.args[2] == (
+                "mover (session s1) is stopped, its positions and open orders unmanaged. Resume "
+                f"it by hand once fixed: a restart alone won't bring it back.\nReason: {reason}"
+            )
+        else:
+            await tracking_store.complete_session("s1", SessionStatus.STOPPED)
+            with pytest.raises(StartRefusedError) as refused:
+                await manager.resume_session("s1")
+            assert str(refused.value) == reason
+
+        assert manager.list_active() == []
+        assert await tracking_store.get_active_session_ids() == []
+        session = await tracking_store.get_session("s1")
+        assert session is not None and session.status == SessionStatus.STOPPED
+
+        assert await manager.liquidate_session("s1") is not None
+        with patch("printer.core.manager.run_strategy_loop", new_callable=AsyncMock):
+            assert await manager.start_strategy("mover") != "s1"
+
+    @pytest.mark.parametrize(
+        ("began", "now", "recorded"),
+        [
+            ({MarketType.STOCKS}, [MarketType.STOCKS], "stocks"),
+            ({MarketType.STOCKS}, [MarketType.STOCKS, MarketType.OPTIONS], "options,stocks"),
+            ({MarketType.STOCKS, MarketType.CRYPTO}, [MarketType.STOCKS], "crypto,stocks"),
+            ({MarketType.STOCKS}, [MarketType.CRYPTO], "crypto,stocks"),
+            # Recorded before a strategy had to stay within one broker.
+            (
+                {MarketType.STOCKS, MarketType.PREDICTION},
+                [MarketType.PREDICTION],
+                "prediction,stocks",
+            ),
+        ],
+        ids=["unchanged", "added", "removed", "replaced", "both-brokers"],
+    )
+    async def test_other_markets_at_its_broker_resume(
+        self,
+        settings: Settings,
+        tracking_store: TrackingStore,
+        began: set[MarketType],
+        now: list[MarketType],
+        recorded: str,
+    ):
+        """The session records each market it is given and keeps the ones it had, in which
+        it may still hold something."""
+        self._write("same", *now)
+        await tracking_store.create_session("s1", "same", "noop", "", frozenset(began))
+        await tracking_store.complete_session("s1", SessionStatus.STOPPED)
+        manager = _make_manager(settings, tracking_store)
+        with patch("printer.core.orchestrator._strategy_loop", new_callable=AsyncMock):
+            assert await manager.resume_session("s1") == "s1"
+            [entry] = manager.list_active()
+            await entry.task
+        session = await tracking_store.get_session("s1")
+        assert session is not None and session.market == recorded
+
+    async def test_a_boot_resumes_every_sleeping_session_of_unchanged_strategies(
+        self, settings: Settings, tracking_store: TrackingStore
+    ):
+        """Five on two brokers, each picking up what is left of its sleep."""
+        fleet = {
+            "shares": [MarketType.STOCKS],
+            "coins": [MarketType.CRYPTO],
+            "spreads": [MarketType.STOCKS, MarketType.OPTIONS],
+            "contracts": [MarketType.PREDICTION],
+            "more-contracts": [MarketType.PREDICTION],
+        }
+        wakes = {}
+        for hours, (name, markets) in enumerate(fleet.items(), start=1):
+            self._write(name, *markets)
+            sid = f"s-{name}"
+            await tracking_store.create_session(sid, name, "noop", "", frozenset(markets))
+            cycle_id = await create_test_cycle(tracking_store, sid)
+            wakes[sid] = datetime.now(UTC) + timedelta(hours=hours)
+            await tracking_store.set_next_wake_at(sid, cycle_id, wakes[sid])
+        manager = _make_manager(settings, tracking_store)
+
+        with patch("printer.core.manager.resume_strategy_loop", new_callable=AsyncMock) as loop:
+            alerts = await _boot(manager, tracking_store)
+
+        assert {c.args[3].id: c.kwargs["initial_sleep_wake_at"] for c in loop.call_args_list} == (
+            wakes
+        )
+        assert {c.args[0].name: c.args[0].markets for c in loop.call_args_list} == fleet
+        alerts.send_nowait.assert_not_called()
+
+
 class TestWakeSession:
     async def test_wake_sets_event(self, settings: Settings, tracking_store: TrackingStore):
         manager = _make_manager(settings, tracking_store)
@@ -1155,7 +1289,9 @@ class TestBootSweep:
 
         async def run_session(sid: str) -> None:
             await first_step.wait()
-            await opened[1].reopen_session(sid, harness="noop", model="")
+            await opened[1].reopen_session(
+                sid, harness="noop", model="", markets=frozenset({MarketType.STOCKS})
+            )
 
         async def resume(sid: str, *, auto_resume: bool) -> str:
             sessions.append(asyncio.create_task(run_session(sid)))
@@ -1915,7 +2051,7 @@ class TestForceStopOutlivedByItsTask:
             **_kwargs: object,
         ) -> None:
             await services.store.reopen_session(
-                session.id, harness="claude_agent_sdk", model="opus"
+                session.id, harness="claude_agent_sdk", model="opus", markets=session.market_types
             )
             await shutdown.wait()
 

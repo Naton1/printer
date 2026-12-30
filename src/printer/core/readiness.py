@@ -1,5 +1,6 @@
 """Whether this instance can run a strategy: broker credentials, a capital allocation
-to trade live, and a sign-in for each model harness it runs on."""
+to trade live, and a sign-in for each model harness it runs on; and whether the strategy
+can still resume a session."""
 
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass
@@ -19,6 +20,7 @@ from printer.support.model_config import (
 )
 from printer.support.paths import codex_auth_path
 from printer.support.types import AgentHarnessType, AgentRole
+from printer.tracking.models import Session
 
 if TYPE_CHECKING:
     from printer.harnesses.claude_agent_sdk import ClaudeCodeLogin
@@ -127,6 +129,21 @@ def _custom_openai_refusal(settings: Settings, strategy: Strategy) -> str | None
                 resolve_context_window(model, cfg.base_url, cfg.context_window)
             except ValueError as e:
                 return str(e)
+    return None
+
+
+def broker_change_refusal(session: Session, strategy: Strategy) -> str | None:
+    """Why *strategy* can't resume *session*: its markets are at another broker than the
+    session's, and reconciliation reads only the session's. None when they aren't."""
+    own = {broker_for_market(market).name for market in session.market_types}
+    for market in strategy.market_types:
+        if (broker := broker_for_market(market).name) not in own:
+            return (
+                f"Its markets are now at {broker.value.title()}, but the session started at "
+                f"{' and '.join(name.value.title() for name in own)}, the only broker Printer "
+                "reconciles it with. If the session still holds anything, liquidate it. Then "
+                "start the strategy as a new session."
+            )
     return None
 
 
