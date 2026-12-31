@@ -553,29 +553,29 @@ class TestAlpacaClientExecutions:
         """Newest first, in no order within a millisecond; ``cum_qty`` is the order's filled
         quantity after each."""
 
-        def row(qty: str, cum: str, n: int, kind: str = "fill") -> dict[str, Any]:
+        def row(qty: str, cum: str, n: int) -> dict[str, Any]:
             return {
                 "id": f"20261022093006163::{n:08x}-0000-4000-8000-000000000000",
                 "activity_type": "FILL",
                 "transaction_time": f"2026-10-22T13:30:06.163{n:03}Z",
-                "type": kind,
+                "type": "partial_fill",
                 "price": "1600.25",
                 "qty": qty,
                 "side": "buy",
                 "symbol": "ETH/USD",
-                "leaves_qty": "0" if kind == "fill" else "0.012",
+                "leaves_qty": "0.012",
                 "order_id": "b1",
                 "cum_qty": cum,
                 "order_status": "filled",
                 "swap_rate": "1",
             }
 
-        first = [row("0.001", f"0.{100 - n:03}", n, "partial_fill") for n in range(100)]
+        first = [row("0.001", f"0.{100 - n:03}", n) for n in range(100)]
         client = _make_client()
         client._http.request = AsyncMock(
             side_effect=[
                 _mock_response(json_data=first),
-                _mock_response(json_data=[row("0.0005", "0.0005", 100, "partial_fill")]),
+                _mock_response(json_data=[row("0.0005", "0.0005", 100)]),
             ]
         )
 

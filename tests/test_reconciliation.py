@@ -6,12 +6,14 @@ tested in test_virtual_book.py — here we verify the orchestration layer.
 """
 
 import asyncio
+import contextlib
 from collections import defaultdict
+from collections.abc import AsyncIterator, Awaitable
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
 from decimal import ROUND_UP, Decimal
 from functools import partial
-from time import monotonic
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -869,6 +871,64 @@ class _Execution:
     cum: Decimal  # the order's filled quantity after it
 
 
+class _WaitClock:
+    """What the wait for fill records runs on in place of real time, so a stalled machine
+    changes no outcome. A read that takes time and the pause before a second read move the
+    clock, each to its end in turn once nothing else can go on, and take no real time. The
+    wait's own limit ends as the clock passes it, never while only real work is under way."""
+
+    def __init__(self) -> None:
+        self.now = 0.0
+        self._ends: dict[asyncio.Timeout, float] = {}
+        self._pauses = 0
+        self._quiet = 0  # turns of the loop since a pause last began or ended
+        self._mover: asyncio.Task[None] | None = None
+
+    def monotonic(self) -> float:
+        return self.now
+
+    @contextlib.asynccontextmanager
+    async def timeout(self, seconds: float) -> AsyncIterator[None]:
+        async with asyncio.timeout(None if seconds > 0 else 0) as limit:
+            if seconds > 0:
+                self._ends[limit] = self.now + seconds
+            try:
+                yield
+            finally:
+                self._ends.pop(limit, None)
+
+    async def wait_for(self, awaited: Awaitable[object], seconds: float) -> None:
+        self._pauses += 1
+        self._quiet = 0
+        if self._mover is None:
+            self._mover = asyncio.create_task(self._move())
+        try:
+            async with self.timeout(seconds):
+                await awaited
+        finally:
+            self._pauses -= 1
+            self._quiet = 0
+
+    async def sleep(self, seconds: float) -> None:
+        if seconds:
+            with contextlib.suppress(TimeoutError):
+                await self.wait_for(asyncio.Event().wait(), seconds)
+        else:
+            await asyncio.sleep(0)
+
+    async def _move(self) -> None:
+        while self._pauses:
+            await asyncio.sleep(0)
+            self._quiet += 1
+            if self._quiet > 20:  # what the last one set off has come to rest
+                limit = min(self._ends, key=self._ends.__getitem__)
+                # A hair late, as a real one is.
+                self.now = max(self.now, self._ends.pop(limit)) + 1e-6
+                limit.reschedule(0)
+                self._quiet = 0
+        self._mover = None
+
+
 class _Venue:
     """The broker and its account in a fee true-up test.
 
@@ -879,13 +939,15 @@ class _Venue:
     every sell and what was swept. Its order list and its fee records honor a read's
     start, and its fill records are read by their order; the real client reads both
     records over HTTP. *clock* is the store's, the book's and the pass's, each reading a
-    microsecond after the last so writes keep their order.
+    microsecond after the last so writes keep their order; the wait for fill records runs
+    on its own.
     """
 
     def __init__(self, store: TrackingStore, alpaca: AsyncMock, clock: Any) -> None:
         self.store = store
         self.alpaca = alpaca
         self.clock = clock
+        self.wait_clock = _WaitClock()
         self.sessions: set[str] = set()
         self.reports: dict[str, Order] = {}
         self.executions: defaultdict[str, list[_Execution]] = defaultdict(list)
@@ -1026,7 +1088,7 @@ class _Venue:
         self.reading += 1
         self.most_reading = max(self.reading, self.most_reading)
         try:
-            await asyncio.sleep(self.takes.get(order_id, self.fill_records_take))
+            await self.wait_clock.sleep(self.takes.get(order_id, self.fill_records_take))
         finally:
             self.reading -= 1
         match self.refused.get(order_id):
@@ -1171,7 +1233,13 @@ def venue(tracking_store: TrackingStore, monkeypatch: pytest.MonkeyPatch) -> _Ve
         "printer.brokers.alpaca.reconcile",
     ):
         monkeypatch.setattr(f"{module}.datetime", clock)
-    return _Venue(tracking_store, mock_alpaca_client(), clock)
+    venue = _Venue(tracking_store, mock_alpaca_client(), clock)
+    wait = venue.wait_clock
+    timed = {"timeout": wait.timeout, "wait_for": wait.wait_for}
+    book = "printer.core.virtual_book"
+    monkeypatch.setattr(f"{book}.time", SimpleNamespace(monotonic=wait.monotonic))
+    monkeypatch.setattr(f"{book}.asyncio", SimpleNamespace(**vars(asyncio) | timed))
+    return venue
 
 
 class TestCryptoCoinFeeTrueUp:
@@ -1696,10 +1764,7 @@ class TestCryptoFeePerExecution:
         """Its answer was lost, so the next full pass finds it: with nothing else in the
         book, that is the one before its session's next cycle."""
         await venue.session("S")
-        await venue.place("S", "b", OrderSide.BUY, "0.000801002", recorded=False)
-        venue.reports["b"].client_order_id = f"{session_order_prefix('S')}b"
-        for size in self._pieces(2):
-            venue.execute("b", size, "46000")
+        await self._buys(venue, "b", recorded=False)
         venue.clock.last += timedelta(hours=hours)
 
         await venue.full_pass()
@@ -1754,10 +1819,15 @@ class TestCryptoFeePerExecution:
         assert sum((f.fill_qty for f in fills), ZERO) == sum(map(Decimal, sizes), ZERO)
         await self._closes_flat(venue)
 
-    async def _buys(self, venue: _Venue, *order_ids: str, sid: str = "S") -> None:
-        """Buys that filled in two executions, booked a billionth high at one fee each."""
+    async def _buys(
+        self, venue: _Venue, *order_ids: str, sid: str = "S", recorded: bool = True
+    ) -> None:
+        """Buys that filled in two executions, booked a billionth high at one fee each. Not
+        *recorded*, their answers were lost, and a full pass adopts them."""
         for order_id in order_ids:
-            await venue.place(sid, order_id, OrderSide.BUY, "0.000801002")
+            await venue.place(sid, order_id, OrderSide.BUY, "0.000801002", recorded=recorded)
+            if not recorded:
+                venue.reports[order_id].client_order_id = f"{session_order_prefix(sid)}{order_id}"
             for size in self._pieces(2):
                 venue.execute(order_id, size, "46000")
 
@@ -1767,9 +1837,8 @@ class TestCryptoFeePerExecution:
         return int((sum((await venue.books()).values()) - venue.held()) / CRYPTO_QTY_QUANTUM)
 
     async def test_records_not_all_there_at_first_are_asked_for_once_more(
-        self, venue: _Venue, monkeypatch: pytest.MonkeyPatch
+        self, venue: _Venue
     ) -> None:
-        monkeypatch.setattr("printer.core.virtual_book._EXECUTIONS_REREAD_SECONDS", 0)
         await venue.session("S")
         await venue.store.mark_session_running("S")
         await self._buys(venue, "there", "late")
@@ -1782,53 +1851,31 @@ class TestCryptoFeePerExecution:
         assert await venue.coin_corrections() == []
         await self._closes_flat(venue)
 
-    @pytest.mark.parametrize(
-        ("records", "reads"),
-        [("none", 2), ("some", 2), ("no answer", 1), (403, 1), (500, 1)],
-    )
+    @pytest.mark.parametrize("unshown", [1, 2], ids=["some", "none"])
     async def test_one_fee_is_booked_without_every_record(
-        self, venue: _Venue, monkeypatch: pytest.MonkeyPatch, records: str | int, reads: int
+        self, venue: _Venue, unshown: int
     ) -> None:
-        """At once when they are refused; a buy beside it whose records come later books its
-        own. They are never asked for again; the fee records true the book."""
-        monkeypatch.setattr("printer.core.virtual_book._EXECUTIONS_REREAD_SECONDS", 0.1)
-        monkeypatch.setattr("printer.core.virtual_book._EXECUTIONS_WAIT_SECONDS", 0.6)
+        """They are asked for twice and never again; the fee records true the book."""
         await venue.session("S")
-        await self._buys(venue, "b", "beside")
-        venue.unshown["beside"] = [1, 0]
-        match records:
-            case int():
-                venue.refused["b"] = records
-            case "no answer":
-                venue.takes["b"] = 60
-            case _:
-                venue.unshown["b"] = [1 if records == "some" else 2]
+        await self._buys(venue, "b")
+        venue.unshown["b"] = [unshown]
 
-        started = monotonic()
-        with structlog.testing.capture_logs() as captured:
-            await venue.full_pass()
+        await venue.full_pass()
 
-        # A 500 backs off a second in the client's shared retry.
-        assert monotonic() - started < 0.9
-        assert not [e for e in captured if e["log_level"] == "error"]
-        assert venue.fill_reads.count("b") == reads
         assert await self._over(venue) == 1
-        venue.posted |= {"b", "beside"}
+        venue.posted.add("b")
         await venue.pass_later()
         assert await venue.settle() == {"S": venue.held()}
-        assert venue.fill_reads.count("b") == reads
+        assert venue.fill_reads == ["b", "b"]
         await self._closes_flat(venue)
 
-    async def test_a_pass_reads_its_buys_together(
-        self, venue: _Venue, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """25 buys of two sessions, 0.1 s a read, 1 s to wait: one after another, ten would
+    async def test_a_pass_reads_its_buys_together(self, venue: _Venue) -> None:
+        """25 buys of two sessions, 0.5 s a read, 3 s to wait: one after another, six would
         have their records."""
-        monkeypatch.setattr("printer.core.virtual_book._EXECUTIONS_WAIT_SECONDS", 1)
         for sid, n in (("S", 15), ("T", 10)):
             await venue.session(sid)
             await self._buys(venue, *(f"{sid}{i}" for i in range(n)), sid=sid)
-        venue.fill_records_take = 0.1
+        venue.fill_records_take = 0.5
 
         await venue.fast_pass()
 
@@ -1842,20 +1889,16 @@ class TestCryptoFeePerExecution:
         await venue.session("S")
         buys = [f"b{i}" for i in range(20)]
         await self._buys(venue, *buys)
-        await venue.place("S", "adopted", OrderSide.BUY, "0.000801002", recorded=False)
-        venue.reports["adopted"].client_order_id = f"{session_order_prefix('S')}adopted"
-        for size in self._pieces(2):
-            venue.execute("adopted", size, "46000")
+        await self._buys(venue, "adopted", recorded=False)
         venue.fill_records_take = 0.2
         venue.takes = {"b0": 0, "b2": 0.1}
         venue.unshown = {"b0": [1, 0], "b5": [1, 0]}
         venue.refused["b2"] = 429
 
-        started = monotonic()
         with structlog.testing.capture_logs() as captured:
             await venue.full_pass()
 
-        assert monotonic() - started < 0.9
+        assert venue.wait_clock.now == pytest.approx(0.2, abs=0.001)
         assert venue.fill_reads == buys[:11]
         estimated = ["b0", "b2", "b5", *buys[11:], "adopted"]
         assert [e["order_id"] for e in captured if e["event"] == "executions_not_read"] == estimated
@@ -1870,17 +1913,19 @@ class TestCryptoFeePerExecution:
         await self._closes_flat(venue)
 
     @pytest.mark.parametrize(
-        "failure", ["no answer", httpx.ReadTimeout("timed out"), httpx.ReadError("dropped"), 503]
+        "failure",
+        ["no answer", httpx.ReadTimeout("timed out"), httpx.ReadError("dropped"), 403, 503],
     )
     async def test_any_other_failure_is_that_buys_alone(
-        self, venue: _Venue, monkeypatch: pytest.MonkeyPatch, failure: str | int | Exception
+        self, venue: _Venue, failure: str | int | Exception
     ) -> None:
-        """Of twenty buys, the third's read fails and the other nineteen's go on."""
-        monkeypatch.setattr("printer.core.virtual_book._EXECUTIONS_WAIT_SECONDS", 0.6)
+        """Of twenty buys, the third's read fails, which is final, and the other nineteen's go
+        on, the fourth's to a second."""
         await venue.session("S")
         buys = [f"b{i}" for i in range(20)]
         await self._buys(venue, *buys)
         venue.fill_records_take = 0.1
+        venue.unshown["b3"], venue.takes["b3"] = [1, 0], 0
         if isinstance(failure, str):
             venue.takes["b2"] = 60
         else:
@@ -1890,24 +1935,22 @@ class TestCryptoFeePerExecution:
         with structlog.testing.capture_logs() as captured:
             await venue.full_pass()
 
-        assert sorted(venue.fill_reads) == sorted(buys)
+        assert sorted(venue.fill_reads) == sorted([*buys, "b3"])
         [missed] = [e for e in captured if e["event"] == "executions_not_read"]
         assert missed["order_id"] == "b2"
         assert await self._over(venue) == 1
 
     async def test_reads_that_never_answer_hold_a_pass_for_its_wait_alone(
-        self, venue: _Venue, monkeypatch: pytest.MonkeyPatch
+        self, venue: _Venue
     ) -> None:
         """The orders not asked for by then aren't, and the next pass has its own wait."""
-        monkeypatch.setattr("printer.core.virtual_book._EXECUTIONS_WAIT_SECONDS", 0.3)
         await venue.session("S")
         await self._buys(venue, *(f"b{i}" for i in range(12)))
         venue.fill_records_take = 60
 
-        started = monotonic()
         await venue.full_pass()
 
-        assert monotonic() - started < 0.9
+        assert venue.wait_clock.now == pytest.approx(3, abs=0.001)
         assert (len(venue.fill_reads), await self._over(venue)) == (10, 12)
         venue.fill_records_take = 0
         await venue.pass_later()
@@ -1917,46 +1960,52 @@ class TestCryptoFeePerExecution:
         assert (len(venue.fill_reads), await self._over(venue)) == (11, 12)
 
     async def test_a_queued_pass_waits_on_its_own_and_not_for_the_running_one(
-        self, venue: _Venue, monkeypatch: pytest.MonkeyPatch
+        self, venue: _Venue
     ) -> None:
-        """A fast pass queues behind one that has read a replaced buy's records and has
-        0.15 s of its 0.6 s left for a working one's. The buy the running pass then adopts
-        is still not asked for, and the queued one's own buy is."""
-        monkeypatch.setattr("printer.core.virtual_book._EXECUTIONS_WAIT_SECONDS", 0.6)
+        """A fast pass queues behind one that has read a replaced buy's records and has 1 s
+        of its 3 s left for a working one's. The buy the running pass then adopts is still
+        not asked for, and the queued one's own buy is."""
         await venue.session("S")
         await venue.place("S", "replaced", OrderSide.BUY, "0.01")
         for size in self._pieces(2):
             venue.execute("replaced", size, "46000")
         await venue.replace("replaced", "resting")
         await self._buys(venue, "working")
-        await venue.place("S", "adopted", OrderSide.BUY, "0.000801002", recorded=False)
-        venue.reports["adopted"].client_order_id = f"{session_order_prefix('S')}adopted"
-        for size in self._pieces(2):
-            venue.execute("adopted", size, "46000")
-        venue.fill_records_take = 0.35
+        await self._buys(venue, "adopted", recorded=False)
+        venue.fill_records_take = 2
+        read, queued = venue.alpaca.get_executions.side_effect, []
 
-        running = asyncio.create_task(venue.full_pass())
-        await asyncio.sleep(0.45)
-        queued = asyncio.create_task(venue.fast_pass())
-        await running
+        async def queued_behind(order_id: str) -> Any:
+            if order_id == "working":
+                queued.append(asyncio.create_task(venue.fast_pass()))
+                await asyncio.sleep(0)  # to the lock the running pass holds
+            return await read(order_id)
+
+        venue.alpaca.get_executions.side_effect = queued_behind
+        await venue.full_pass()
         assert venue.fill_reads == ["replaced", "working"]
         await self._buys(venue, "next")
-        await queued
+        await asyncio.gather(*queued)
         await venue.fast_pass()
 
         assert venue.fill_reads == ["replaced", "working", "next"]
         assert await self._over(venue) == 2
 
-    async def test_a_replacement_that_cannot_book_yet_is_not_asked_for(self, venue: _Venue) -> None:
-        """Its original can't be read, so its totals can't be told from the original's."""
+    async def _replaced_unread(self, venue: _Venue) -> None:
+        """b2 replaced b1, which is booked, and has filled. No pass can read b1, so b2's totals
+        can't be told from b1's."""
         await venue.session("S")
         await self._buys(venue, "b1")
         venue.reports["b1"].qty = Decimal("0.01")
         await venue.full_pass()
         await venue.replace("b1", "b2")
-        venue.execute("b2", "0.000400001", "46000")
+        for size in self._pieces(2):
+            venue.execute("b2", size, "46000")
         venue.unlisted.add("b1")
         venue.alpaca.get_order.side_effect = ConnectionError("read failed")
+
+    async def test_a_replacement_that_cannot_book_yet_is_not_asked_for(self, venue: _Venue) -> None:
+        await self._replaced_unread(venue)
         await venue.full_pass()
         assert venue.fill_reads == ["b1"]
 
@@ -1968,18 +2017,10 @@ class TestCryptoFeePerExecution:
     async def test_a_replacement_a_tool_settles_during_a_passs_reads_is_asked_for(
         self, venue: _Venue
     ) -> None:
-        """The pass can't read the original, and an order tool does as the pass reads another
-        buy's records: the replacement can book now, so its own are read."""
-        await venue.session("S")
-        await self._buys(venue, "b1")
-        venue.reports["b1"].qty = Decimal("0.01")
-        await venue.full_pass()
-        await venue.replace("b1", "b2")
-        for size in self._pieces(2):
-            venue.execute("b2", size, "46000")
+        """An order tool reads the original as the pass reads another buy's records: the
+        replacement can book now, so its own are read."""
+        await self._replaced_unread(venue)
         await self._buys(venue, "beside")
-        venue.unlisted.add("b1")
-        venue.alpaca.get_order.side_effect = ConnectionError("read failed")
         read = venue.alpaca.get_executions.side_effect
 
         async def settled_meanwhile(order_id: str) -> Any:

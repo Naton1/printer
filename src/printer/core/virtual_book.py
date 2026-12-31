@@ -68,7 +68,7 @@ _DRIFT_PERSISTENCE = timedelta(seconds=120)
 # so every cycle's start, waits behind them.
 _EXECUTIONS_WAIT_SECONDS = 3.0
 # A record can come a second or two after its fill: an order's that aren't all there are
-# asked for once more, this much later. So a buy costs two reads at most.
+# asked for once more, this much later. So a booking costs two reads at most.
 _EXECUTIONS_REREAD_SECONDS = 1.5
 # Orders read together: at 0.2 s an answer, about 140 in the wait. An account can't place
 # many more, at Alpaca's 200 requests a minute.
@@ -802,11 +802,9 @@ class VirtualBook:
     async def _read_executions(
         self, broker: Broker | None, fills: Iterable[tuple[OrderLog, Decimal]]
     ) -> dict[str, list[Execution]]:
-        """By order, the executions of each of *fills* (an order and what it has filled) that
-        can be booked now and whose fee is taken in the coin; any other is left out. None are
-        given when the broker's records can't be read, aren't asked for after a 429 or, at
-        the second read or once the pass's wait is over, don't show every execution past what
-        the order has booked."""
+        """By order id, the executions of each of *fills* (an order and what it has filled), or
+        none when the broker's records can't be had whole within the pass's wait. An order
+        that can't be booked now, or whose fee isn't taken in the coin, is left out."""
         if broker is None:
             return {}
         wanted = [
@@ -817,29 +815,32 @@ class VirtualBook:
         ]
         if not wanted:
             return {}
-        read: dict[str, list[Execution]] = {}
-        errors: dict[str, str] = {}
+        read: dict[str, list[Execution]] = {order.order_id: [] for order, _ in wanted}
+        missed = dict.fromkeys(read, "not whole in time")
         at_once = asyncio.Semaphore(_EXECUTION_READS_AT_ONCE)
         rate_limited = self._executions_rate_limited
 
+        async def ask(order: OrderLog, filled: Decimal) -> bool:
+            """Whether the order's records are all there, and so kept."""
+            async with at_once:
+                if rate_limited.is_set():
+                    raise RuntimeError("not asked for after a 429")
+                executions = await broker.get_executions(order.order_id)
+            if whole := bool(execution_sizes(executions, order.filled_qty, filled)):
+                read[order.order_id] = executions
+                del missed[order.order_id]
+            return whole
+
         async def read_one(order: OrderLog, filled: Decimal) -> None:
-            for wait in (0, _EXECUTIONS_REREAD_SECONDS):
-                with contextlib.suppress(TimeoutError):
-                    await asyncio.wait_for(rate_limited.wait(), wait)
-                try:
-                    async with at_once:
-                        if rate_limited.is_set():
-                            errors[order.order_id] = "not asked for after a 429"
-                            return
-                        executions = await broker.get_executions(order.order_id)
-                except Exception as e:
-                    if isinstance(e, BrokerAPIError) and e.status_code == 429:
-                        rate_limited.set()
-                    errors[order.order_id] = error_text(e)
-                    return
-                if execution_sizes(executions, order.filled_qty, filled):
-                    read[order.order_id] = executions
-                    return
+            try:
+                if not await ask(order, filled):
+                    with contextlib.suppress(TimeoutError):  # a 429 ends the wait
+                        await asyncio.wait_for(rate_limited.wait(), _EXECUTIONS_REREAD_SECONDS)
+                    await ask(order, filled)
+            except Exception as e:
+                if isinstance(e, BrokerAPIError) and e.status_code == 429:
+                    rate_limited.set()
+                missed[order.order_id] = error_text(e)
 
         started = time.monotonic()
         try:
@@ -849,11 +850,8 @@ class VirtualBook:
             pass  # what was read is kept
         finally:
             self._executions_wait_left -= time.monotonic() - started
-        for order, _ in wanted:
-            if (oid := order.order_id) not in read:
-                error = errors.get(oid, "not whole in time")
-                self._log.warning("executions_not_read", order_id=oid, error=error)
-                read[oid] = []
+        for order_id, error in missed.items():
+            self._log.warning("executions_not_read", order_id=order_id, error=error)
         return read
 
     async def record_fill_and_status(
