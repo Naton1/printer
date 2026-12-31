@@ -10,9 +10,10 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Sequence
+from decimal import Decimal
 
 from printer.core.virtual_book import BookedFill
-from printer.prompts.order_lines import price_text
+from printer.prompts.order_lines import price_text, small_price_text
 from printer.support.alerts import AlertEvent, AlertManager
 from printer.support.types import KalshiVenue
 from printer.support.utils import (
@@ -31,6 +32,7 @@ _BATCH_SECONDS = 5.0
 # Entries per message, the rest counted: a full message stays inside Discord's
 # 2,000 characters.
 _MAX_ENTRIES = 15
+_CENT = Decimal("0.01")
 
 
 class FillAlerts:
@@ -129,5 +131,9 @@ def _line(o: BookedFill, simulated_kalshi: bool = False) -> str:
         )
     else:
         what = f"{dec_str(o.qty)} {o.symbol}"
-    price = price_text(o.symbol, share_price(o.symbol, o.price))
+    quoted = share_price(o.symbol, o.price)
+    if ZERO < quoted < _CENT and not is_prediction_vbook_symbol(o.symbol):
+        price = small_price_text(quoted)  # a stock's too, which in cents would read $0.00
+    else:
+        price = price_text(o.symbol, quoted)
     return f"{verb} {what} at {price} (${o.qty * o.price:,.2f}){mark}"

@@ -15,8 +15,13 @@ from printer.dashboard.routes._formatting import (
     _utilization_row,
     build_risk_limits_table,
     build_risk_utilization,
+    closed_position_to_row,
     enrich_for_catalog,
+    format_fill_rows,
+    format_open_order_rows,
+    format_order_rows,
     format_round_trip_rows,
+    format_settlement_rows,
     format_subagent_usage_rows,
     format_tool_call_rows,
     format_tool_catalog_rows,
@@ -40,10 +45,14 @@ from printer.tracking.models import (
     AgentRunStatus,
     CycleStatus,
     DreamScreenStatus,
+    FillEvent,
     OperatorOutcome,
     OpsFindingRow,
     OpsRunRow,
+    OrderLog,
+    PositionRow,
     SessionStatus,
+    SettlementRecord,
     ToolCallRecord,
     WatcherCheckRow,
     WatcherCheckStatus,
@@ -147,6 +156,54 @@ class TestPositionToRow:
             _make_position(qty=Decimal(qty), avg_entry=Decimal("100")), Decimal(price)
         )
         assert position_to_row(pos)["pnl_pct"]["value"] == shown
+
+
+@pytest.mark.parametrize(
+    ("symbol", "price", "shown"),
+    [
+        ("PEPE/USD", "0.00000397694", "$0.000003977"),
+        ("DOGE/USD", "0.0509304", "$0.05093"),
+        ("BTC/USD", "64250.5", "$64,250.50"),
+        ("KXEXAMPLE-26-A:yes", "0.001", "$0.001"),
+        ("KXEXAMPLE-26-A:no", "0.999", "$0.999"),
+        ("KXEXAMPLE-26-A:yes", "0.4", "$0.40"),
+        ("SNDL", "0.4523", "$0.45"),
+    ],
+)
+def test_a_low_price_keeps_its_digits_in_every_row(symbol: str, price: str, shown: str) -> None:
+    paid = Decimal(price)
+    order = OrderLog(
+        order_id="o", symbol=symbol, side=OrderSide.BUY, qty=Decimal("10"), order_type="limit",
+        filled_qty=Decimal("5"), filled_avg_price=paid, limit_price=paid, stop_price=paid,
+    )  # fmt: skip
+    fill = FillEvent(
+        id="f", session_id="s", order_id="o", symbol=symbol, side=OrderSide.BUY,
+        fill_qty=Decimal("5"), fill_price=paid, total_filled_qty=Decimal("5"),
+        total_qty=Decimal("10"), order_type="limit", limit_price=paid,
+    )  # fmt: skip
+    closed: PositionRow = {
+        "session_id": "s", "symbol": symbol, "qty": Decimal("0"), "avg_entry_price": paid,
+        "realized_pnl": Decimal("0"), "updated_at": "", "opened_at": None,
+    }  # fmt: skip
+    settlement = SettlementRecord(
+        id="x", session_id="s", symbol=symbol, qty=Decimal("5"), avg_entry_price=paid,
+        settlement_price=paid, pnl=Decimal("0"), settled_at=datetime(2026, 1, 15, tzinfo=UTC),
+    )  # fmt: skip
+    held = enrich_position(_make_position(symbol, avg_entry=paid), paid)
+    [in_cycle] = format_order_rows([order], include_limit=True)
+    [working] = format_open_order_rows([order])
+    [filled] = format_fill_rows([fill])
+    [trade] = format_round_trip_rows([_make_round_trip(symbol, entry_price=paid, exit_price=paid)])
+    [settled] = format_settlement_rows([settlement])
+
+    prices = [position_to_row(held)[k] for k in ("current_price", "avg_entry")]
+    prices.append(closed_position_to_row(closed)["avg_entry"])
+    prices += [in_cycle[k] for k in ("fill", "limit", "stop")]
+    prices += [working[k] for k in ("fill_price", "limit", "stop")]
+    prices += [filled[k] for k in ("fill_price", "limit")]
+    prices += [trade[k] for k in ("entry", "exit")]
+    prices += [settled[k] for k in ("avg_entry", "settlement_price")]
+    assert set(prices) == {shown}
 
 
 # ── _utilization_row ────────────────────────────────────────────────────────
@@ -425,7 +482,7 @@ class TestFormatRoundTripRows:
         # Should show 0% (neutral, no sign) without division error
         assert rows[0]["pnl_pct"]["value"] == "0.00%"
 
-    def test_winning_credit_spread_shows_positive_percent(self):
+    def test_winning_credit_spread_shows_its_credit_and_a_positive_percent(self):
         rt = _make_round_trip(
             symbol="SPY spread (2 legs)",
             qty=Decimal("1"),
@@ -435,6 +492,7 @@ class TestFormatRoundTripRows:
             direction="spread",
         )
         [row] = format_round_trip_rows([rt])
+        assert (row["entry"], row["exit"]) == ("-$120.00", "-$80.00")
         assert row["pnl_pct"]["css_class"] == "positive"
         assert row["pnl_pct"]["value"].startswith("+")
 

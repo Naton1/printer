@@ -17,10 +17,16 @@ def is_prediction_symbol(symbol: str) -> bool:
     return classify_symbol(symbol) is MarketType.PREDICTION
 
 
+def small_price_text(price: Decimal) -> str:
+    """A price between zero and a dollar, to four significant digits ('$0.05093')."""
+    return f"${price:.{3 - price.adjusted()}f}"
+
+
 def dollar_text(symbol: str, price: Decimal) -> str:
     """'$1,234.56'; a coin's price under a dollar, four significant digits ('$0.05093')."""
-    places = 3 - price.adjusted() if is_crypto_symbol(symbol) and ZERO < price < 1 else 2
-    return f"${price:,.{places}f}"
+    if is_crypto_symbol(symbol) and ZERO < price < 1:
+        return small_price_text(price)
+    return f"${price:,.2f}"
 
 
 def price_text(symbol: str, price: Decimal) -> str:

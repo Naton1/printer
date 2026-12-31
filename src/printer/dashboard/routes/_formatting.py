@@ -20,6 +20,7 @@ from printer.dashboard.formatters import (
     fmt_pnl_pct,
 )
 from printer.harnesses.models import CycleReport
+from printer.prompts.order_lines import price_text
 from printer.support.types import AgentRole
 from printer.support.utils import ZERO, dec_str, format_age, pluralize, pnl_fraction, share_price
 from printer.tracking.metrics import (
@@ -90,9 +91,17 @@ def _fmt_qty(d: Decimal) -> str:
     return dec_str(d)
 
 
+def _fmt_price(symbol: str, price: Decimal | None) -> str:
+    """A price with the digits it needs (see ``price_text``), or a dash. A spread sold for a
+    credit has a negative one."""
+    if price is None:
+        return "—"
+    return f"{'-' if price < ZERO else ''}{price_text(symbol, abs(price))}"
+
+
 def _fmt_share_price(symbol: str, price: Decimal | None) -> str:
     """A stored order/fill price as quoted (per share for options), or a dash."""
-    return fmt_decimal(share_price(symbol, price)) if price is not None else "—"
+    return _fmt_price(symbol, share_price(symbol, price))
 
 
 def _fmt_count(d: Decimal) -> str:
@@ -117,8 +126,8 @@ def position_to_row(p: Position) -> dict[str, Any]:
         "qty": _fmt_qty(p.qty),
         "direction": p.direction,
         "direction_class": _DIRECTION_CLASSES.get(p.direction, ""),
-        "current_price": fmt_decimal(p.current_price) if p.current_price is not None else "—",
-        "avg_entry": fmt_decimal(p.avg_entry_price),
+        "current_price": _fmt_price(p.symbol, p.current_price),
+        "avg_entry": _fmt_price(p.symbol, p.avg_entry_price),
         "cost_basis": fmt_decimal(p.cost_basis),
         "market_value": fmt_decimal(p.market_value) if p.market_value is not None else "—",
         "pnl": fmt_pnl(p.unrealized_pnl),
@@ -247,7 +256,7 @@ def closed_position_to_row(row: PositionRow) -> dict[str, Any]:
     """Convert a closed position DB row to a template-friendly dict."""
     return {
         "symbol": row["symbol"],
-        "avg_entry": fmt_decimal(row["avg_entry_price"]),
+        "avg_entry": _fmt_price(row["symbol"], row["avg_entry_price"]),
         "pnl": fmt_pnl(row["realized_pnl"]),
     }
 
@@ -589,8 +598,8 @@ def format_settlement_rows(settlements: list[SettlementRecord]) -> list[dict[str
                 "time": s.settled_at.strftime(DATETIME_FMT),
                 "symbol": s.symbol,
                 "qty": _fmt_qty(s.qty),
-                "avg_entry": fmt_decimal(s.avg_entry_price),
-                "settlement_price": fmt_decimal(s.settlement_price),
+                "avg_entry": _fmt_price(s.symbol, s.avg_entry_price),
+                "settlement_price": _fmt_price(s.symbol, s.settlement_price),
                 "pnl": pnl["value"],
                 "pnl_class": pnl["css_class"],
                 "result": (
@@ -710,8 +719,8 @@ def format_round_trip_rows(rts: list[RoundTrip]) -> list[dict[str, Any]]:
                 "direction": direction,
                 "direction_class": _DIRECTION_CLASSES.get(direction, ""),
                 "qty": _fmt_qty(rt.qty),
-                "entry": fmt_decimal(rt.entry_price),
-                "exit": fmt_decimal(rt.exit_price),
+                "entry": _fmt_price(rt.symbol, rt.entry_price),
+                "exit": _fmt_price(rt.symbol, rt.exit_price),
                 "pnl": pnl,
                 "pnl_pct": pnl_pct,
             }

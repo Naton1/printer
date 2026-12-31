@@ -120,9 +120,18 @@ class TestMessageText:
         _, body = format_fills([_fill(symbol, "100", price)])
         assert f" at {shown} (" in body
 
-    def test_a_price_under_a_cent_keeps_its_digits(self) -> None:
-        _, body = format_fills([_fill("PEPE/USD", "50000000", "0.00001024")])
-        assert body == "strategy-a bought 50000000 PEPE/USD at $0.00001024 ($512.00)"
+    @pytest.mark.parametrize(
+        ("symbol", "qty", "price", "shown"),
+        [
+            ("PEPE/USD", "50000000", "0.00001024", "$0.00001024 ($512.00)"),
+            ("SNDL", "10000", "0.0042", "$0.004200 ($42.00)"),
+        ],
+    )
+    def test_a_price_under_a_cent_keeps_its_digits(
+        self, symbol: str, qty: str, price: str, shown: str
+    ) -> None:
+        _, body = format_fills([_fill(symbol, qty, price)])
+        assert body == f"strategy-a bought {qty} {symbol} at {shown}"
 
     def test_a_burst_is_capped_and_counted(self) -> None:
         burst = [_fill(f"S{i}", side=OrderSide.SELL, strategy="liquidated") for i in range(20)]
