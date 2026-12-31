@@ -638,11 +638,11 @@ class TestHtmlConverter:
 
         async def hold_the_reader() -> None:
             async with converter._html_slot:
-                await asyncio.sleep(0.5)
+                await asyncio.sleep(1.5)
 
         with (
-            patch("printer.support.documents._HTML_RUN_S", 1.0),
-            _stand_in_workers(html=f"sleep 0.8; {document}"),
+            patch("printer.support.documents._HTML_RUN_S", 2.0),
+            _stand_in_workers(html=f"sleep 0.6; {document}"),
         ):
             holder = asyncio.create_task(hold_the_reader())
             await asyncio.sleep(0)

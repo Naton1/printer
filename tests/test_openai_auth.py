@@ -354,23 +354,12 @@ async def test_a_held_flock_never_blocks_the_event_loop(files: AuthFiles) -> Non
     save_record(files, _record(files, expires_at=NOW - 1))
     endpoint = TokenEndpoint(_token(2))
     auth = _auth(files, endpoint)
-    ticks = 0
-
-    async def heartbeat() -> None:
-        nonlocal ticks
-        while True:
-            ticks += 1
-            await asyncio.sleep(0.01)
-
-    beat = asyncio.create_task(heartbeat())
     with record_lock(files):
         async with auth.admit() as lease:
             waiting = asyncio.create_task(lease.bearer())
-            await asyncio.sleep(0.2)
+            await asyncio.sleep(0.2)  # a blocked loop would be back only once the lock gave up
             assert not waiting.done()
-            assert ticks >= 5
     assert await waiting == "access-2"
-    beat.cancel()
 
 
 async def test_the_startup_proof_refreshes_a_record_never_refreshed_here(

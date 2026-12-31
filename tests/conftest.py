@@ -92,6 +92,9 @@ os.environ.pop("CLICOLOR_FORCE", None)
 os.environ["NO_COLOR"] = "1"
 os.environ["TERM"] = "dumb"
 
+# A script a test starts runs ``python3``: this one, however pytest itself was started.
+os.environ["PATH"] = f"{Path(sys.executable).parent}{os.pathsep}{os.environ['PATH']}"
+
 import printer.dashboard.auth as _auth  # noqa: E402
 from printer.agents.sleep.feed_streams import FeedStreamManager  # noqa: E402
 from printer.agents.sleep.relevance import EmbeddingGate  # noqa: E402

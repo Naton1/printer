@@ -1918,6 +1918,9 @@ class TestSleepWithWatcher:
         async def mock_check(**kwargs: object) -> RoleRunResult[WatcherCheckResult]:
             nonlocal call_count
             call_count += 1
+            if call_count == 2:
+                # The last check: one still running at the deadline would count as failed.
+                watcher_spec.poll_seconds = 3600
             check = (
                 WatcherCheckResult(triggered=False, error="SDK outage")
                 if call_count == 1
@@ -1929,7 +1932,6 @@ class TestSleepWithWatcher:
 
         from unittest.mock import patch
 
-        # Room to spare at the deadline: a check cut short there would time out.
         with (
             patch("printer.agents.sleep.watcher.run_role_agent", side_effect=mock_check),
             patch("printer.agents.sleep.watcher._MIN_REMAINING_FOR_CHECK", 0.5),
@@ -1945,8 +1947,7 @@ class TestSleepWithWatcher:
             )
 
         assert isinstance(result, WatcherSleepSummary)
-        assert result.error_count == 1
-        assert result.check_count > result.error_count
+        assert (result.check_count, result.error_count) == (2, 1)
         assert result.last_success_at is not None
 
     async def test_consecutive_check_failures_reset_on_success(

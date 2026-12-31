@@ -112,13 +112,15 @@ async def _check(context: BrowserContext, base: str, path: str) -> tuple[list[st
     try:
         await page.goto(base + path)
         await _quiet(inflight)
-        content: set[str] = set()
+        # Read the regions before forgetting the page's own requests: a tab that loads
+        # late and replaces itself is then among one or the other.
+        content = set(await page.evaluate(_CONTENT))
         asked.clear()
         for _ in range(5):
-            content |= set(await page.evaluate(_CONTENT))
             if page.url != base + path or not await page.evaluate(_USE_CONTROLS):
                 break
             await _quiet(inflight)
+            content |= set(await page.evaluate(_CONTENT))
         problems = [f"{path}: unmarked {html}" for html in await page.evaluate(_UNMARKED)]
         links: list[str] = await page.evaluate(_LINKS)
     finally:
