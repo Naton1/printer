@@ -1509,6 +1509,110 @@ class TestSetupBrokerKeys:
         alpaca.assert_not_called()
 
 
+class TestSetupCustomOpenAI:
+    """setup's API key or endpoint choice, and a .env the settings refuse."""
+
+    @pytest.fixture
+    def env_file(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+        """An empty .env that setup writes and ``Settings()`` reads back, as a real one."""
+        env_file = tmp_path / ".env"
+        env_file.touch()
+        monkeypatch.setattr("printer.cli_setup.ENV_FILE", env_file)
+        monkeypatch.setitem(Settings.model_config, "env_file", env_file)
+        return env_file
+
+    @staticmethod
+    def _setup(*answers: str) -> Result:
+        """Run setup: no password, no broker keys, then the endpoint choice and *answers*."""
+        return runner.invoke(app, ["setup"], input="\n".join(["n", "n", "y", "3", *answers, ""]))
+
+    def test_a_url_without_a_scheme_is_asked_again(self, env_file: Path) -> None:
+        url = "http://localhost:11434/v1"
+        # 6 = done, n = no Claude token, n = no Chrome
+        result = self._setup("localhost:11434/v1", f"{url}/", "placeholder", "6", "n", "n")
+
+        assert result.exit_code == 0, result.output
+        said = " ".join(result.output.split())
+        assert (
+            "Enter a full URL, starting with http:// or https://, such as "
+            "http://localhost:11434/v1. Responses API base URL"
+        ) in said
+        assert f"custom_openai runs now go to {url}." in said
+        assert env_file.read_text() == (
+            "CUSTOM_OPENAI__AUTH_MODE=api_key\n"
+            "CUSTOM_OPENAI__API_KEY=placeholder\n"
+            f"CUSTOM_OPENAI__BASE_URL={url}\n"
+        )
+
+    def test_a_refused_url_writes_nothing(self, env_file: Path) -> None:
+        """The input ends at the second asking."""
+        result = self._setup("localhost:11434/v1")
+
+        assert result.exit_code == 1
+        assert result.output.count("Responses API base URL") == 2
+        assert env_file.read_text() == ""
+
+    def test_a_blank_key_is_asked_again(self, env_file: Path) -> None:
+        result = self._setup("", "  ", "placeholder", "6", "n", "n")
+
+        assert result.exit_code == 0, result.output
+        assert result.output.count("OpenAI API key:") == 2
+        assert env_file.read_text() == (
+            "CUSTOM_OPENAI__AUTH_MODE=api_key\nCUSTOM_OPENAI__API_KEY=placeholder\n"
+        )
+
+    def test_an_env_that_doesnt_load_is_named_and_left_alone(self, env_file: Path) -> None:
+        broken = (
+            "CUSTOM_OPENAI__AUTH_MODE=api_key\n"
+            "CUSTOM_OPENAI__API_KEY=placeholder\n"
+            "CUSTOM_OPENAI__BASE_URL=localhost:11434/v1\n"
+        )
+        env_file.write_text(broken)
+
+        # n = no password, y = custom_openai; broker keys go unasked while .env doesn't load
+        result = runner.invoke(app, ["setup"], input="n\ny\n")
+
+        self._assert_stopped(
+            result, "CUSTOM_OPENAI__BASE_URL must be an http(s) URL, got 'localhost:11434/v1'"
+        )
+        assert env_file.read_text() == broken
+
+    @pytest.mark.parametrize(
+        ("url", "key", "why"),
+        [
+            ("http://${NO_SUCH_HOST}/v1", "placeholder", "CUSTOM_OPENAI__BASE_URL must be"),
+            ("", "${NO_SUCH_KEY}", "CUSTOM_OPENAI__API_KEY is required"),
+            ("", '"placeholder', "CUSTOM_OPENAI__API_KEY is required"),
+        ],
+        ids=["variable-in-url", "variable-in-key", "unmatched-quote"],
+    )
+    def test_an_answer_env_reads_back_differently_is_named(
+        self, env_file: Path, url: str, key: str, why: str
+    ) -> None:
+        self._assert_stopped(self._setup(url, key), why)
+
+    def test_check_reads_an_env_edited_while_the_menu_waits(
+        self, env_file: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def edit_then_check(*_: object, **__: object) -> str:
+            env_file.write_text("CUSTOM_OPENAI__AUTH_MODE=api_key\n")
+            return "4"
+
+        monkeypatch.setattr("printer.cli_openai.typer.prompt", edit_then_check)
+
+        self._assert_stopped(self._setup(), "CUSTOM_OPENAI__API_KEY is required")
+
+    @staticmethod
+    def _assert_stopped(result: Result, why: str) -> None:
+        """Setup ended on a plain message holding *why*, not a traceback."""
+        assert isinstance(result.exception, SystemExit), result.exception
+        assert result.exit_code == 1
+        said = " ".join(result.output.split())
+        assert "Configuration error: custom_openai" in said
+        assert why in said
+        assert said.endswith("Fix it in .env, then run uv run printer setup again.")
+
+
 class TestCodexSetup:
     """setup's Codex step copies a sign-in into .env only when asked to."""
 

@@ -21,7 +21,7 @@ import typer
 from rich.console import Console
 from rich.markup import escape
 
-from printer.config import OPENAI_API_BASE_URL, Settings
+from printer.config import OPENAI_API_BASE_URL, CustomOpenAISettings, Settings
 from printer.harnesses.custom.openai_record import (
     HostIdentity,
     SignInRecord,
@@ -185,15 +185,29 @@ def _drop_base_url(env_file: str) -> None:
         unset_key(env_file, "CUSTOM_OPENAI__BASE_URL")
 
 
+def _prompt_base_url() -> str:
+    """The base URL of the endpoint to use, asked again until it is one the settings take."""
+    while True:
+        answer = typer.prompt("Responses API base URL", default=OPENAI_API_BASE_URL, err=True)
+        try:
+            return CustomOpenAISettings.http_url(answer)
+        except ValueError:
+            err.print(
+                "[red]Enter a full URL, starting with http:// or https://, such as "
+                "http://localhost:11434/v1.[/red]"
+            )
+
+
 def setup_menu(env_file: str) -> None:
     """Choose how the custom_openai harness signs in: this machine's ChatGPT plan, a
     record for another machine, or an endpoint and its key; check it; or sign out."""
-    from printer.cli_setup import set_env_key
+    from printer.cli_setup import load_settings_or_exit, set_env_key
     from printer.harnesses.custom.openai_auth import load_openai_auth
 
+    hint = "Fix it in [bold].env[/bold], then run [bold]uv run printer setup[/bold] again."
     first = True
     while True:
-        status = load_openai_auth(Settings()).status()
+        status = load_openai_auth(load_settings_or_exit(hint)).status()
         err.print()
         err.print(f"[bold]custom_openai[/bold]: {status.label}: {status.detail}")
         # Nothing signed in yet: Enter starts the ChatGPT sign-in, once.
@@ -228,19 +242,17 @@ def setup_menu(env_file: str) -> None:
                     "command."
                 )
             case "3":
-                base_url = (
-                    typer.prompt("Responses API base URL", default=OPENAI_API_BASE_URL, err=True)
-                    .strip()
-                    .rstrip("/")
-                )
+                base_url = _prompt_base_url()
                 openai = base_url == OPENAI_API_BASE_URL
-                key = typer.prompt(
-                    "OpenAI API key"
-                    if openai
-                    else "Its API key (any placeholder for a server that doesn't check keys)",
-                    hide_input=True,
-                    err=True,
-                ).strip()
+                key = ""
+                while not key:  # the settings count a blank key as none
+                    key = typer.prompt(
+                        "OpenAI API key"
+                        if openai
+                        else "Its API key (any placeholder for a server that doesn't check keys)",
+                        hide_input=True,
+                        err=True,
+                    ).strip()
                 set_env_key(env_file, "CUSTOM_OPENAI__AUTH_MODE", "api_key")
                 set_env_key(env_file, "CUSTOM_OPENAI__API_KEY", key)
                 if openai:
@@ -254,7 +266,8 @@ def setup_menu(env_file: str) -> None:
                         'OpenAI-compatible endpoints"); then Check.'
                     )
             case "4":
-                asyncio.run(check(Settings()))
+                # Read again: .env may have been edited since the menu was shown.
+                asyncio.run(check(load_settings_or_exit(hint)))
             case "5":
                 _sign_out()
             case _:

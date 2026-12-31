@@ -453,7 +453,8 @@ class CustomOpenAISettings(BaseModel):
 
     @field_validator("base_url")
     @classmethod
-    def _http_url(cls, v: str) -> str:
+    def http_url(cls, v: str) -> str:
+        """*v* trimmed, without a trailing slash; ValueError unless it's an http(s) URL."""
         parts = urlsplit(v.strip())
         if parts.scheme not in ("http", "https") or not parts.hostname:
             raise ValueError(f"CUSTOM_OPENAI__BASE_URL must be an http(s) URL, got {v!r}")
