@@ -1121,6 +1121,14 @@ class TestBuildCyclePrompt:
         [rules] = system_prompts([strategy], make_settings()).values()
         assert f"(25% of {base})\n" in rules
 
+    def test_an_exposure_limit_above_the_allocation_reads_as_the_allocation(self) -> None:
+        from tests.golden_suite import system_prompts
+
+        settings = make_settings(risk=RiskLimits(max_exposure=Decimal("50000")))
+        strategy = make_strategy(capital_allocation=Decimal("4000"))
+        [rules] = system_prompts([strategy], settings).values()
+        assert "- Max total exposure: $4,000\n" in rules
+
     def test_positions_with_pnl_in_context(self) -> None:
         """Positions with current price and unrealized P&L are formatted into context."""
         from printer.trading.models import OrderSide, Position

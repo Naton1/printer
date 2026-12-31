@@ -354,43 +354,6 @@ class TestRiskLimitsPercentage:
         assert resolved.max_exposure == Decimal("40000")
 
 
-class TestRiskLimitsCapitalBackstop:
-    """Auto-derived max_exposure from a strategy's capital allocation budget."""
-
-    def test_derives_from_allocation_and_realized(self) -> None:
-        limits = RiskLimits()
-        resolved = limits.with_capital_backstop(Decimal("1000"), Decimal("200"))
-        assert resolved.max_exposure == Decimal("1200")
-
-    def test_no_allocation_unchanged(self) -> None:
-        limits = RiskLimits()
-        resolved = limits.with_capital_backstop(None, Decimal("0"))
-        assert resolved is limits
-        assert resolved.max_exposure is None
-
-    def test_explicit_max_exposure_opts_out(self) -> None:
-        limits = RiskLimits(max_exposure=Decimal("500"))
-        resolved = limits.with_capital_backstop(Decimal("1000"), Decimal("200"))
-        assert resolved is limits
-        assert resolved.max_exposure == Decimal("500")
-
-    def test_max_exposure_pct_opts_out(self) -> None:
-        limits = RiskLimits(max_exposure_pct=Decimal("80"))
-        resolved = limits.with_capital_backstop(Decimal("1000"), Decimal("200"))
-        assert resolved is limits
-        assert resolved.max_exposure is None
-
-    def test_negative_budget_clamps_to_zero(self) -> None:
-        limits = RiskLimits()
-        resolved = limits.with_capital_backstop(Decimal("1000"), Decimal("-1200"))
-        assert resolved.max_exposure == Decimal("0")
-
-    def test_positive_realized_raises_cap_above_allocation(self) -> None:
-        limits = RiskLimits()
-        resolved = limits.with_capital_backstop(Decimal("1000"), Decimal("350"))
-        assert resolved.max_exposure == Decimal("1350")
-
-
 class TestMaxLossPct:
     """max_loss_pct field and resolution via _RISK_PCT_PAIRS."""
 

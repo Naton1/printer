@@ -23,7 +23,7 @@ from printer.core.strategy import Strategy, StrategyNotFoundError, load_strategy
 from printer.dashboard.formatters import fmt_decimal
 from printer.dashboard.routes._data import trade_prediction
 from printer.support.types import AgentHarnessType
-from printer.support.utils import dec_str, pluralize
+from printer.support.utils import ZERO, dec_str, pluralize
 from printer.tracking.models import Session, SessionStatus
 from printer.tracking.store import TrackingStore
 
@@ -177,6 +177,9 @@ def strategy_facts(settings: Settings, strategy: Strategy) -> str:
     allocation = strategy.capital_allocation
     if allocation is not None and allocation > 0:
         limits, _ = limits.resolve_percentages(allocation)
+    # With no exposure limit, the cap is the allocation the line already states.
+    if limits.max_exposure is not None:
+        limits = limits.with_capital_backstop(allocation, ZERO)
     facts = [
         f"{fmt_decimal(allocation, places=0)} allocated"
         if allocation is not None

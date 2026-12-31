@@ -22,7 +22,7 @@ harness: claude_agent_sdk
 # Medium effort, below the default, lowers what each cycle costs.
 effort: medium
 capital_allocation: 1000
-# With no exposure limit set, the allocation caps what the session can invest.
+# The allocation caps what the session can invest.
 risk:
   allowed_symbols: [VTI, VXUS, BND, SGOV, GLD]
   max_position_value_pct: 40 # of allocated equity, in any one fund

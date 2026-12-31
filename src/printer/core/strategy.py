@@ -100,9 +100,9 @@ class Strategy(BaseModel):
     when it declares one."""
     capital_allocation: Decimal | None = None
     """Dollars the session trades with. Its buying power and percentage limits are
-    measured against this plus realized P&L, which also caps its exposure when no
-    exposure limit is set. Required to trade live, here or in `overrides.live`. Unset
-    (paper only): the whole broker account."""
+    measured against this plus realized P&L, which also caps its exposure: an exposure
+    limit can only lower that cap. Required to trade live, here or in `overrides.live`.
+    Unset (paper only): the whole broker account."""
     risk: RiskLimits | None = None
     """Risk limits, each replacing the global `RISK__*` one of the same name."""
     default_interval_seconds: int | None = Field(default=None, gt=0)

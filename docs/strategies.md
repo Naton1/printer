@@ -18,7 +18,7 @@ A strategy is a YAML file anywhere under `strategies/`, named after its `name`. 
 | `strategy` | string | — | The mandate in plain language, in the agent's prompt every cycle. Required for every harness but `scripted`. |
 | `script_class` | string | — | `scripted` only, and required there: the class to run, as `module.path:ClassName`, with an async `cycle` method. |
 | `config` | map of string to any value | — | `scripted` only: passed to the script class, and checked against its config model when it declares one. |
-| `capital_allocation` | number | — | Dollars the session trades with. Its buying power and percentage limits are measured against this plus realized P&L, which also caps its exposure when no exposure limit is set. Required to trade live, here or in `overrides.live`. Unset (paper only): the whole broker account. |
+| `capital_allocation` | number | — | Dollars the session trades with. Its buying power and percentage limits are measured against this plus realized P&L, which also caps its exposure: an exposure limit can only lower that cap. Required to trade live, here or in `overrides.live`. Unset (paper only): the whole broker account. |
 | `risk` | [risk limits](#risk) | — | Risk limits, each replacing the global `RISK__*` one of the same name. |
 | `default_interval_seconds` | integer | — | Seconds to sleep after a cycle whose report sets none. A failed cycle backs off from 60 seconds, doubling, up to this. Unset: `SCHEDULE__DEFAULT_INTERVAL_SECONDS` (900). |
 | `agent_timeout_seconds` | integer | — | Wall-clock limit on one cycle, in seconds. Unset: `AGENT_TIMEOUT_SECONDS` (2,700). |
@@ -51,7 +51,7 @@ Each limit is opt-in: an unset one isn't checked. A limit set here replaces the 
 | `allowed_series` | list of string | `[]` | Prediction only: when set, the only series it may trade. |
 | `max_position_value` | number | — | Dollars in any one position. Option legs on one underlying are one position, at their max loss. |
 | `max_order_value` | number | — | Dollars in one order. |
-| `max_exposure` | number | — | Dollars invested in all. Option legs on one underlying and expiry count together at their max loss, the figure their spread order reserves while it works. |
+| `max_exposure` | number | — | Dollars invested in all; can only lower the cap `capital_allocation` sets. Option legs on one underlying and expiry count together at their max loss, the figure their spread order reserves while it works. |
 | `max_positions` | integer | — | Positions open at once. Each option leg counts as one. |
 | `max_loss` | number | — | Realized loss, in dollars, that halts new entries; exits still go through. |
 | `max_drawdown` | number | — | Peak-to-trough equity decline, as a ratio (`0.20` is 20%), that halts new entries; exits still go through. |

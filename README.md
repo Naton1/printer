@@ -200,7 +200,7 @@ For the full list, including ops, feedback, tool testing, and backup commands, r
 
 If Printer itself doesn't answer, stop it (Ctrl+C, or `docker compose down` for the container). Then cancel orders and, if you must, close positions on the broker's own site or app, which works whatever state Printer is in.
 
-Before you start Printer again or resume a session, read [Stopping in a hurry](docs/operations.md#stopping-in-a-hurry): sessions resume by themselves on start, and a position you closed at the broker is still in its session's book.
+Before you start Printer again, resume a session, or liquidate one, read [Stopping in a hurry](docs/operations.md#stopping-in-a-hurry): sessions resume by themselves on start, and a position you closed at the broker is still in its session's book.
 
 ## Configuration
 

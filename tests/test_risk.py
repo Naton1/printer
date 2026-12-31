@@ -2,15 +2,29 @@
 
 from decimal import Decimal
 from itertools import product
+from typing import Any
 
 import pytest
 
-from printer.config import PortfolioRiskLimits, RiskLimits
+from printer.config import PortfolioRiskLimits, RiskLimits, effective_risk_limits
+from printer.core.cycle import cycle_risk_limits
 from printer.core.risk import ContractEventContext, RejectionKind, RiskManager
+from printer.core.virtual_book import VirtualBook
+from printer.mcp.run_context import RunContextRegistry
+from printer.mcp.state import UnifiedResources
+from printer.support.types import TradingMode
 from printer.support.utils import ZERO
-from printer.trading.models import OrderRequest, OrderSide, OrderType, Position
+from printer.tracking.store import TrackingStore
+from printer.trading.models import (
+    OrderRequest,
+    OrderSide,
+    OrderType,
+    Position,
+    build_strategy_account,
+)
 from printer.trading.orders import PendingSells, check_price
 from printer.trading.prediction import ContractAction, ContractSide
+from tests.helpers import make_run_context, make_settings, make_strategy
 
 
 class TestRiskCheckOrder:
@@ -391,6 +405,162 @@ class TestMaxExposure:
         result = rm.check_order(order, virtual_positions=[existing], quote=Decimal("300"))
         assert not result.passed  # 750 + 600 = 1350 > 1000
         assert "max_exposure" in result.reason
+
+
+def _cycle_exposure(
+    *,
+    global_risk: dict[str, object] | None = None,
+    risk: dict[str, object] | None = None,
+    allocation: str | None = "1000",
+    realized: str = "0",
+    unrealized: str = "0",
+) -> tuple[Decimal | None, Decimal | None]:
+    """The exposure limit a cycle resolves and the percentage behind it. With no
+    *allocation*, the account's equity is the broker's, $100,000."""
+    strategy = make_strategy(
+        capital_allocation=allocation and Decimal(allocation),
+        risk=None if risk is None else RiskLimits.model_validate(risk),
+    )
+    settings = make_settings(risk=RiskLimits.model_validate(global_risk or {}))
+    held = _make_position().model_copy(update={"unrealized_pnl": Decimal(unrealized)})
+    account = build_strategy_account(
+        strategy.name, [held], Decimal(realized), strategy.capital_allocation
+    )
+    if allocation is None:
+        account = account.model_copy(update={"equity": Decimal("100000")})
+    limits, sources = cycle_risk_limits(
+        effective_risk_limits(settings, strategy), strategy, account
+    )
+    return limits.max_exposure, sources.get("max_exposure")
+
+
+class TestCycleRiskLimits:
+    """The allocation plus realized P&L is the ceiling on a session's exposure: an
+    exposure limit, the strategy's or the global one, lowers it and never raises it."""
+
+    @pytest.mark.parametrize(
+        ("limits", "exposure"),
+        [
+            ({}, "1000"),
+            ({"global_risk": {"max_exposure": "50000"}}, "1000"),
+            ({"global_risk": {"max_exposure": "800"}}, "800"),
+            ({"risk": {"max_exposure": "15000"}}, "1000"),
+            ({"risk": {"max_exposure": "800"}}, "800"),
+            # The strategy's own replaces the global one, then the ceiling applies.
+            ({"global_risk": {"max_exposure": "800"}, "risk": {"max_exposure": "15000"}}, "1000"),
+            ({"global_risk": {"max_exposure": "50000"}, "risk": {"max_exposure": None}}, "1000"),
+            ({"global_risk": {"max_exposure": "800"}, "risk": {"max_exposure": None}}, "1000"),
+            ({"realized": "200"}, "1200"),
+            ({"realized": "200", "risk": {"max_exposure": "15000"}}, "1200"),
+            ({"realized": "200", "risk": {"max_exposure": "1100"}}, "1100"),
+            ({"realized": "-300"}, "700"),
+            ({"realized": "-300", "risk": {"max_exposure": "15000"}}, "700"),
+            ({"realized": "-300", "risk": {"max_exposure": "900"}}, "700"),
+            ({"realized": "-1200"}, "0"),
+            ({"realized": "-1200", "risk": {"max_exposure": "15000"}}, "0"),
+        ],
+    )
+    def test_the_ceiling_against_a_dollar_limit(
+        self, limits: dict[str, Any], exposure: str
+    ) -> None:
+        assert _cycle_exposure(**limits) == (Decimal(exposure), None)
+
+    @pytest.mark.parametrize(
+        ("limits", "exposure", "pct"),
+        [
+            ({"risk": {"max_exposure_pct": "80"}}, "800", "80"),
+            ({"global_risk": {"max_exposure_pct": "80"}}, "800", "80"),
+            ({"risk": {"max_exposure_pct": "100"}}, "1000", "100"),
+            ({"risk": {"max_exposure_pct": "80", "max_exposure": "15000"}}, "800", "80"),
+            ({"risk": {"max_exposure_pct": "80", "max_exposure": "700"}}, "700", None),
+            ({"risk": {"max_exposure_pct": "80"}, "realized": "200"}, "960", "80"),
+            ({"risk": {"max_exposure_pct": "80"}, "realized": "-300"}, "560", "80"),
+            # On an account marked at a gain, a percentage reaches past the ceiling.
+            ({"risk": {"max_exposure_pct": "60"}, "unrealized": "500"}, "900", "60"),
+            ({"risk": {"max_exposure_pct": "80"}, "unrealized": "500"}, "1000", None),
+        ],
+    )
+    def test_the_ceiling_against_a_percentage(
+        self, limits: dict[str, Any], exposure: str, pct: str | None
+    ) -> None:
+        """The percentage is named only when it set the limit."""
+        assert _cycle_exposure(**limits) == (Decimal(exposure), pct and Decimal(pct))
+
+    def test_a_percentage_has_nothing_to_resolve_on_once_the_allocation_is_lost(self) -> None:
+        with pytest.raises(ValueError, match="no portfolio equity available"):
+            _cycle_exposure(risk={"max_exposure_pct": "80"}, realized="-1200")
+
+    @pytest.mark.parametrize(
+        ("limits", "exposure"),
+        [
+            ({}, None),
+            ({"global_risk": {"max_exposure": "50000"}}, "50000"),
+            ({"risk": {"max_exposure": "150000"}}, "150000"),
+            ({"risk": {"max_exposure_pct": "80"}}, "80000"),
+        ],
+    )
+    def test_without_an_allocation_only_the_limits_set_apply(
+        self, limits: dict[str, Any], exposure: str | None
+    ) -> None:
+        resolved, _ = _cycle_exposure(**limits, allocation=None, realized="-300")
+        assert resolved == (exposure and Decimal(exposure))
+
+    @pytest.mark.parametrize(
+        ("mode", "exposure"), [(TradingMode.LIVE, "1000"), (TradingMode.PAPER, "15000")]
+    )
+    def test_a_smaller_live_allocation_lowers_the_base_limit(
+        self, mode: TradingMode, exposure: str
+    ) -> None:
+        base = make_strategy(
+            capital_allocation=Decimal("15000"),
+            risk=RiskLimits(max_exposure=Decimal("15000")),
+            overrides={TradingMode.LIVE: {"capital_allocation": Decimal("1000")}},
+        )
+        strategy = base.resolve(mode)
+        account = build_strategy_account(strategy.name, [], ZERO, strategy.capital_allocation)
+        limits, _ = cycle_risk_limits(
+            effective_risk_limits(make_settings(), strategy), strategy, account
+        )
+        assert limits.max_exposure == Decimal(exposure)
+
+    @pytest.mark.parametrize(
+        ("global_risk", "risk"),
+        [({"max_exposure": "50000"}, None), ({}, {"max_exposure": "15000"})],
+        ids=["global", "strategy"],
+    )
+    async def test_the_server_enforces_the_ceiling_on_entries_alone(
+        self,
+        tracking_store: TrackingStore,
+        global_risk: dict[str, object],
+        risk: dict[str, object] | None,
+    ) -> None:
+        """Holding more than its new ceiling, a session can sell down and can't add."""
+        settings = make_settings(risk=RiskLimits.model_validate(global_risk))
+        strategy = make_strategy(
+            capital_allocation=Decimal("1000"),
+            risk=None if risk is None else RiskLimits.model_validate(risk),
+        )
+        held = _make_position("AAPL", Decimal("10"), Decimal("150"))
+        account = build_strategy_account(strategy.name, [held], ZERO, strategy.capital_allocation)
+        limits, _ = cycle_risk_limits(effective_risk_limits(settings, strategy), strategy, account)
+        manager = UnifiedResources(
+            settings=settings,
+            tracker=tracking_store,
+            virtual_book=VirtualBook(store=tracking_store),
+            registry=RunContextRegistry(),
+            mcp_http_url="http://127.0.0.1:0/mcp",
+        )._resolve_risk(make_run_context(risk_overrides=limits))
+
+        def verdict(symbol: str, side: OrderSide, qty: str, holding: list[Position]) -> Any:
+            order = OrderRequest(symbol=symbol, side=side, qty=Decimal(qty))
+            result = manager.check_order(order, virtual_positions=holding, quote=Decimal("150"))
+            return result.passed or result.rejection_kind
+
+        assert verdict("MSFT", OrderSide.BUY, "6", []) is True
+        assert verdict("MSFT", OrderSide.BUY, "7", []) is RejectionKind.MAX_EXPOSURE
+        assert verdict("MSFT", OrderSide.BUY, "1", [held]) is RejectionKind.MAX_EXPOSURE
+        assert verdict("AAPL", OrderSide.SELL, "4", [held]) is True
+        assert verdict("AAPL", OrderSide.SELL, "10", [held]) is True
 
 
 class TestPendingBuyReservation:

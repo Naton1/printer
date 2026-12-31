@@ -107,8 +107,9 @@ class RiskLimits(BaseModel):
     max_order_value: Decimal | None = None
     """Dollars in one order."""
     max_exposure: Decimal | None = None
-    """Dollars invested in all. Option legs on one underlying and expiry count together at
-    their max loss, the figure their spread order reserves while it works."""
+    """Dollars invested in all; can only lower the cap `capital_allocation` sets. Option
+    legs on one underlying and expiry count together at their max loss, the figure their
+    spread order reserves while it works."""
     max_positions: int | None = None
     """Positions open at once. Each option leg counts as one."""
     max_loss: Decimal | None = None
@@ -264,21 +265,18 @@ class RiskLimits(BaseModel):
     def with_capital_backstop(
         self, capital_allocation: Decimal | None, realized_pnl: Decimal
     ) -> RiskLimits:
-        """Default max_exposure to the strategy's deployable capital budget.
+        """Cap max_exposure at the strategy's deployable capital budget.
 
-        When no explicit exposure limit (absolute or percentage) is set and a
-        capital allocation is configured, cap total invested capital at
-        ``capital_allocation + realized_pnl`` — the same budget that gates buying
-        power. An explicit max_exposure / max_exposure_pct opts out. Returns self
-        unchanged when no allocation is configured or a limit is already set.
+        The budget is ``capital_allocation + realized_pnl``, never below zero: the
+        same one that gates buying power. A lower max_exposure stands, and a
+        max_exposure_pct still to resolve can only lower the cap. Returns self
+        unchanged when no allocation is configured or max_exposure is within it.
         """
-        if (
-            capital_allocation is None
-            or self.max_exposure is not None
-            or self.max_exposure_pct is not None
-        ):
+        if capital_allocation is None:
             return self
         budget = max(capital_allocation + realized_pnl, Decimal(0))
+        if self.max_exposure is not None and self.max_exposure <= budget:
+            return self
         return self.model_copy(update={"max_exposure": budget})
 
 

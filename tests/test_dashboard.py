@@ -518,10 +518,15 @@ class TestSessionsPage:
                 max_drawdown=Decimal("0.15"),
             ),
         )
+        above = make_strategy(
+            name="above",
+            capital_allocation=Decimal("1000"),
+            risk=RiskLimits(max_exposure=Decimal("15000")),
+        )
         bare = make_strategy(name="bare")
         monkeypatch.setattr(
             "printer.dashboard.routes.pages.strategy_catalog",
-            lambda **_: StrategyCatalog([sized, bare], []),
+            lambda **_: StrategyCatalog([sized, above, bare], []),
         )
         async with _client(make_app()) as client:
             page = (await client.get("/")).text
@@ -530,7 +535,8 @@ class TestSessionsPage:
             "$10,000 allocated · max 8 positions · max $2,000 per position · max $9,000 exposure"
             " · max 15% drawdown"
         )
-        assert facts == [sized_facts, "the whole broker account"]
+        above_facts = "$1,000 allocated · max $1,000 exposure"
+        assert facts == [sized_facts, above_facts, "the whole broker account"]
 
     async def test_live_card_without_an_allocation_cannot_start(
         self, make_app: Callable[..., FastAPI], monkeypatch: pytest.MonkeyPatch
@@ -3239,6 +3245,25 @@ class TestSessionPartials:
         assert "$2,120.00" not in html
         # The tab refreshes every 30 s; resolving is a cycle's event to log, not a render's.
         assert [e for e in logs if e["event"] == "pct_risk_resolved"] == []
+
+    async def test_risk_tab_shows_a_limit_above_the_allocation_as_the_ceiling(
+        self,
+        tracking_store: TrackingStore,
+        make_app: Callable[..., FastAPI],
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        sid = await seed_session(tracking_store)
+        await seed_position(tracking_store, sid, "MSFT", "0", "300", "100")
+        strategy = make_strategy(
+            capital_allocation=Decimal("10000"), risk=RiskLimits(max_exposure=Decimal("15000"))
+        )
+        monkeypatch.setattr(
+            "printer.dashboard.routes._setup.load_strategy", lambda name, **_: strategy
+        )
+        async with _client(make_app()) as client:
+            html = (await client.get(f"/partials/sessions/{sid}/risk")).text
+        assert re.search(r"<td>Max Exposure</td>\s*<td class=\"num\">\$10,100\.00</td>", html)
+        assert "15,000" not in html
 
     async def test_risk_partial_flags_unavailable_positions(
         self,

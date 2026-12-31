@@ -37,7 +37,7 @@ Printer already tells every agent how its notes, tools and sleep work. The Promp
 
 `capital_allocation` is the money the session may use, and live trading requires one. Sessions share the broker account, so keep the total allocation of the sessions you run within what the account holds.
 
-Printer only checks the limits you set. Pick the few that express the strategy, such as a symbol list or a cap on any one position. Prefer the `_pct` forms. Printer measures them against the allocation plus realized profit or loss, so they still fit when the allocation changes. If you set an allocation without an exposure limit, the allocation caps exposure.
+Printer only checks the limits you set. Pick the few that express the strategy, such as a symbol list or a cap on any one position. Prefer the `_pct` forms. Printer measures them against the allocation plus realized profit or loss, so they still fit when the allocation changes. The allocation caps exposure, and an exposure limit can only lower that cap.
 
 ## Cost
 
