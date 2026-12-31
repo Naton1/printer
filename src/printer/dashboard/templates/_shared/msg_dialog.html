@@ -28,9 +28,6 @@
         dlg.showModal();
         form.querySelector('textarea').focus();
     };
-    document.getElementById('msg-dialog').addEventListener('click', function(e) {
-        if (e.target === this) this.close();
-    });
     // Close only on success — a failed send keeps the dialog (and message) open.
     document.getElementById('msg-dialog-form').addEventListener('htmx:afterRequest', function(evt) {
         if (evt.detail.successful) document.getElementById('msg-dialog').close();

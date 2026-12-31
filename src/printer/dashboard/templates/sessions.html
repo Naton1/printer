@@ -202,14 +202,9 @@
         } else if (e.key === 'Enter') {
             // Only a card the arrow keys picked: Enter alone must not start the first one.
             e.preventDefault();
-            var target = hlIdx >= 0 && hlIdx < cards.length ? cards[hlIdx] : null;
-            var start = target && target.querySelector('form button[type="submit"]');
+            var start = cards[hlIdx] && cards[hlIdx].querySelector('form button[type="submit"]');
             if (start && !start.disabled) start.form.requestSubmit();
         }
-    });
-
-    dlg.addEventListener('click', function(e) {
-        if (e.target === dlg) dlg.close();
     });
 
     function resetFilters() {

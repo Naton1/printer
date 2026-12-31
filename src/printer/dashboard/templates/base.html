@@ -279,18 +279,13 @@
         });
         // The clicked one is found by position: under an open dialog a toast takes no
         // clicks, and the dialog would close on this one.
-        document.addEventListener('click', function(e) {
-            if (!e.detail) return;  // a key or a script clicks at no position
-            var clicked = Array.from(_toastArea.querySelectorAll('.toast')).find(function(toast) {
+        function toastAt(e) {
+            return Array.from(_toastArea.querySelectorAll('.toast')).find(function(toast) {
                 var box = toast.getBoundingClientRect();
                 return e.clientX >= box.left && e.clientX <= box.right
                     && e.clientY >= box.top && e.clientY <= box.bottom;
             });
-            if (!clicked) return;
-            e.preventDefault();
-            e.stopImmediatePropagation();
-            removeToast(clicked);
-        }, true);
+        }
 
         // Error responses targeting the toast area must still render: htmx
         // skips swapping 4xx/5xx by default, which silently drops every
@@ -330,25 +325,43 @@
         });
 
         // ── Double clicks ────────────────────────────────────────────────
-        // A button that acts ignores the rest of a double click: a click the browser counts as
-        // one, or any this soon after the last, as a phone may count every tap as a first. So
-        // does the confirm dialog, which opens under the pointer that asked for it.
+        // The rest of a double click does nothing: its first click can change what lies under
+        // the pointer. That is a click the browser counts as a second, or any this soon after
+        // the last, as a phone may count every tap as a first. It holds for toasts, buttons
+        // that act (a menu's own only opens it), the confirm dialog, and any dialog's
+        // backdrop, where a click closes it.
         var GHOST_TAP_MS = 400;
         var _lastClickAt = -Infinity;
         document.addEventListener('click', function(e) {
-            var guarded = e.target.closest(
-                'button:is([type="submit"], [hx-post], [hx-delete]), #confirm-dialog');
-            if (!guarded || !e.detail) return;  // a key or a script clicks with no count
-            var sinceLast = e.timeStamp - _lastClickAt;
+            if (!e.detail) return;  // a key or a script clicks with no count, at no position
+            var toast = toastAt(e);
+            var guarded = toast || e.target.matches('dialog') || e.target.closest(
+                'button:is([type="submit"], [hx-post], [hx-delete], [onclick]:not([aria-haspopup])),'
+                + '#confirm-dialog');
+            if (!guarded) return;
+            var isRest = e.detail > 1 || e.timeStamp - _lastClickAt < GHOST_TAP_MS;
             _lastClickAt = e.timeStamp;
-            if (e.detail > 1 || sinceLast < GHOST_TAP_MS) {
+            if (toast && !isRest) removeToast(toast);
+            if (toast || isRest) {
                 e.preventDefault();
                 e.stopPropagation();  // htmx acts on a prevented click too
             }
         }, true);
-        // Enter held down in a form's field submits again at every repeat.
+        // Enter held down in a field acts again at every repeat: only its first press counts.
         document.addEventListener('keydown', function(e) {
-            if (e.repeat && e.key === 'Enter' && e.target.matches('form input')) e.preventDefault();
+            if (e.repeat && e.key === 'Enter' && e.target.matches('input')) {
+                e.preventDefault();
+                e.stopPropagation();
+            }
+        }, true);
+
+        // ── Clicks outside a dialog ──────────────────────────────────────
+        // One closes it, unless the press began inside: selecting a field's text past the
+        // dialog's edge ends in a click the browser gives to the dialog, as one outside it.
+        var _pressedOn = null;
+        document.addEventListener('pointerdown', function(e) { _pressedOn = e.target; });
+        document.addEventListener('click', function(e) {
+            if (e.target === _pressedOn && e.target.matches('dialog')) e.target.close();
         });
 
         // ── Styled confirm dialog ────────────────────────────────────────
@@ -400,9 +413,6 @@
             dlg.addEventListener('close', function() {
                 pending = null;
                 restoreFocus();
-            });
-            dlg.addEventListener('click', function(e) {
-                if (e.target === dlg) dlg.close();
             });
         })();
 

@@ -363,11 +363,14 @@ async def test_the_first_start_still_toasts_after_the_page_redraws(
         assert "Started" in await toast.inner_text()
 
 
-async def _press(page: Page, button: Locator) -> Callable[[int, int], Awaitable[None]]:
+async def _press(
+    page: Page, button: Locator, *, under_dialog: bool = False
+) -> Callable[[int, int], Awaitable[None]]:
     """Click *button*. Returns a further click at the same spot, given the milliseconds
     since the first and the click count the browser reports: both are stated, so a slow
-    machine can't stretch a double click."""
-    await button.hover()
+    machine can't stretch a double click. *under_dialog*: an open dialog takes the clicks
+    meant for *button*, which Playwright would otherwise wait out."""
+    await button.hover(force=under_dialog)
     box = await button.bounding_box()
     assert box is not None
     x, y = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
@@ -428,23 +431,146 @@ async def test_a_failure_toast_stays_to_be_read_and_a_click_dismisses_it(
         assert await page.locator("#toast-area .toast").all_inner_texts() == ["Stopped"]
 
 
-async def test_a_click_on_a_toast_leaves_the_dialog_under_it_open(
+@_SECOND_CLICKS
+async def test_a_double_click_on_a_toast_leaves_the_next_one_to_be_read(
+    make_app: Callable[..., FastAPI], second_click: tuple[int, int]
+):
+    """The next toast takes the dismissed one's place under the pointer."""
+    async with _logged_in(make_app(), _LAPTOP) as (page, _):
+        await page.evaluate("showToast('Timed out', false); showToast('Check the broker', false)")
+        toasts = page.locator("#toast-area .toast")
+        click_again = await _press(page, toasts.first)
+        await click_again(*second_click)
+        assert await toasts.all_inner_texts() == ["Check the broker"]
+
+
+_DIALOGS = pytest.mark.parametrize(
+    ("opener", "field"),
+    [("Message", "#msg-dialog textarea"), ("Start Strategy", "#strategy-search")],
+)
+
+
+async def _opener(page: Page, name: str) -> Locator:
+    """Home's button *name*, which opens a dialog, brought into view."""
+    if name == "Message":
+        await page.get_by_role("button", name="More actions for").click()
+        return page.get_by_role("menuitem", name=name)
+    return page.get_by_role("button", name=name)
+
+
+@_SECOND_CLICKS
+@_DIALOGS
+async def test_a_double_click_on_a_toast_leaves_the_dialog_under_it_open(
+    tracking_store: TrackingStore,
+    make_app: Callable[..., FastAPI],
+    opener: str,
+    field: str,
+    second_click: tuple[int, int],
+):
+    """A dialog closes on a click outside it, and what was typed in it goes with it."""
+    await seed_session(tracking_store)
+    async with _logged_in(make_app(), _LAPTOP) as (page, _):
+        await (await _opener(page, opener)).press("Enter")  # a key, as a click would count
+        await page.fill(field, "Hold.")
+        await page.evaluate("showToast('Request timed out', false)")
+        toast = page.locator("#toast-area .toast")
+
+        click_again = await _press(page, toast, under_dialog=True)
+        await expect(toast).to_have_count(0)
+        await click_again(*second_click)
+        await expect(page.locator(field)).to_be_visible()
+        await expect(page.locator(field)).to_have_value("Hold.")
+
+
+async def test_a_click_on_a_toast_leaves_the_button_under_it_alone(
     tracking_store: TrackingStore, make_app: Callable[..., FastAPI]
 ):
-    """A dialog closes on a click outside it, and a message being written goes with it."""
-    sid = await seed_stopped_session(tracking_store)
-    async with _logged_in(make_app(), _LAPTOP) as (page, base):
-        await page.goto(f"{base}/sessions/{sid}")
-        await _settle(page)
-        await page.evaluate("(sid) => openMsgDialog(sid, 'test-strategy')", sid)
-        message = page.locator("#msg-dialog textarea")
-        await message.fill("Hold.")
+    """Under an open dialog a toast takes no clicks: the browser gives this one to Send."""
+    await seed_session(tracking_store)
+    async with _logged_in(make_app(), _LAPTOP) as (page, _):
+        await (await _opener(page, "Message")).press("Enter")  # a key, as a click would count
+        await page.fill("#msg-dialog textarea", "Hold.")
+        posts = _posts(page)
         await page.evaluate("showToast('Request timed out', false)")
-
-        await _tap(page, "#toast-area .toast")
+        await page.locator("#toast-area").evaluate(
+            "(area, send) => { area.style.top = `${send.y}px`; area.style.left = `${send.x}px`; }",
+            await page.get_by_role("button", name="Send").bounding_box(),
+        )
+        await _tap(page, "#msg-dialog button[type='submit']")
         await expect(page.locator("#toast-area .toast")).to_have_count(0)
-        await expect(message).to_be_visible()
-        await expect(message).to_have_value("Hold.")
+
+    assert posts == []
+
+
+@_SECOND_CLICKS
+@_DIALOGS
+async def test_a_double_click_opens_a_dialog_and_a_later_click_outside_closes_it(
+    tracking_store: TrackingStore,
+    make_app: Callable[..., FastAPI],
+    opener: str,
+    field: str,
+    second_click: tuple[int, int],
+):
+    """The dialog opens clear of its button: every click after the first lands outside it."""
+    await seed_session(tracking_store)
+    async with _logged_in(make_app(), _LAPTOP) as (page, _):
+        click_again = await _press(page, await _opener(page, opener))
+        await expect(page.locator(field)).to_be_visible()
+        await click_again(*second_click)
+        await expect(page.locator(field)).to_be_visible()
+        await click_again(1050, 1)
+        await expect(page.locator(field)).to_be_hidden()
+
+
+async def test_a_click_outside_a_dialog_closes_it_and_one_inside_does_not(
+    tracking_store: TrackingStore, make_app: Callable[..., FastAPI]
+):
+    await seed_session(tracking_store)
+    async with _logged_in(make_app(), _LAPTOP) as (page, _):
+        errors: list[str] = []
+        page.on("pageerror", lambda error: errors.append(error.message))
+        await page.evaluate("() => { GHOST_TAP_MS = 0; }")  # each click here is its own
+        for name in ("confirm", "msg", "strategy", "strategy-view"):
+            dialog = page.locator(f"#{name}-dialog")
+            await dialog.evaluate("(dialog) => dialog.showModal()")
+            await dialog.locator("article").click(position={"x": 5, "y": 5})
+            await expect(dialog).to_be_visible()
+            await page.mouse.click(5, 5)
+            await expect(dialog).to_be_hidden()
+
+    assert errors == []
+
+
+@_DIALOGS
+async def test_text_selected_past_a_dialogs_edge_leaves_it_open(
+    tracking_store: TrackingStore, make_app: Callable[..., FastAPI], opener: str, field: str
+):
+    """The browser gives the click that ends the drag to the dialog, as one outside it."""
+    await seed_session(tracking_store)
+    async with _logged_in(make_app(), _LAPTOP) as (page, _):
+        await (await _opener(page, opener)).press("Enter")  # a key, as a click would count
+        await page.fill(field, "Hold.")
+        await page.locator(field).hover()
+        await page.mouse.down()
+        await page.mouse.move(5, 5)
+        await page.mouse.up()
+        await expect(page.locator(field)).to_be_visible()
+        await expect(page.locator(field)).to_have_value("Hold.")
+
+
+async def test_a_dialogs_own_fields_take_every_click(
+    tracking_store: TrackingStore, make_app: Callable[..., FastAPI]
+):
+    """A double click selects a word, and a box ticks however soon after another click."""
+    await seed_session(tracking_store)
+    async with _logged_in(make_app(), _LAPTOP) as (page, _):
+        await page.evaluate("() => { GHOST_TAP_MS = 60000; }")  # however slow the machine
+        await (await _opener(page, "Start Strategy")).click()
+        search = page.locator("#strategy-search")
+        await search.fill("momentum")
+        await search.dblclick(position={"x": 80, "y": 20})
+        assert await page.evaluate("() => getSelection().toString()") == "momentum"
+        await page.get_by_label("Show test").check()
 
 
 @_SECOND_CLICKS
@@ -568,6 +694,23 @@ async def test_a_double_click_asks_before_a_delete_and_deletes_once(
     assert deletes == [f"{base}/api/sessions/{sid}"]
 
 
+async def test_a_double_tap_across_a_button_and_its_question_leaves_it_unanswered(
+    tracking_store: TrackingStore, make_app: Callable[..., FastAPI]
+):
+    """A question can open with its own button under the tap that asked for it."""
+    await seed_session(tracking_store)
+    async with _logged_in(make_app(), _LAPTOP) as (page, _):
+        posts = _posts(page)
+        await page.evaluate("() => { GHOST_TAP_MS = 60000; }")  # however slow the machine
+        await page.get_by_role("button", name="Stop", exact=True).click()
+        question = page.locator("#confirm-dialog")
+        await question.get_by_role("button", name="Stop").click()
+        await _settle(page)
+        await expect(question).to_be_visible()
+
+    assert posts == []
+
+
 async def test_a_button_acts_again_once_the_taps_pause(
     tracking_store: TrackingStore, make_app: Callable[..., FastAPI]
 ):
@@ -661,3 +804,27 @@ async def test_enter_held_in_the_reply_sends_it_once(
 
     assert posts == [f"{base}/api/feedback/{fid}/outcome"]
     assert len(await tracking_store.get_unacknowledged_messages(sid)) == 1
+
+
+async def test_enter_held_in_the_strategy_search_asks_for_one_start(
+    tracking_store: TrackingStore, make_app: Callable[..., FastAPI]
+):
+    """A refused start leaves the search open, its Start enabled again."""
+    await seed_session(tracking_store)
+    async with _logged_in(make_app(settings={"anthropic_api_key": "sk"}), _LAPTOP) as (page, _):
+        posts = _posts(page)
+        refusal = '<div class="toast negative">Already running</div>'
+        await page.route(
+            lambda url: url.endswith("/api/strategies/start"),
+            lambda route: route.fulfill(status=409, body=refusal),
+        )
+        await page.get_by_role("button", name="Start Strategy").click()
+        await page.keyboard.press("ArrowDown")
+        await page.keyboard.down("Enter")
+        await expect(page.locator("#toast-area .toast")).to_have_text("Already running")
+        await expect(page.locator("#strategy-dialog [aria-busy]")).to_have_count(0)
+        await page.keyboard.down("Enter")  # held: the key is already down
+        await page.keyboard.up("Enter")
+        await _settle(page)
+
+    assert len(posts) == 1
