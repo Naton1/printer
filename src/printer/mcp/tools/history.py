@@ -31,9 +31,9 @@ from printer.tracking._search import fts_match_query
 from printer.tracking.metrics import (
     RoundTrip,
     compute_alpha,
-    compute_portfolio_metrics,
     expectancy,
     profit_factor,
+    session_pnl_metrics,
     win_rate,
 )
 from printer.tracking.models import HistorySource, OrderLog
@@ -51,19 +51,16 @@ async def get_session_metrics(ctx: Context) -> SessionMetrics:
     state: BaseServerState = get_state(ctx)
     if not state.session_id:
         raise ToolError("No session context — cannot compute metrics")
-    snapshots, baseline, journal = await asyncio.gather(
+    snapshots, journal = await asyncio.gather(
         state.tracker.get_portfolio_snapshots(
             session_id=state.session_id, limit=MAX_SNAPSHOTS_PER_SESSION
         ),
-        state.tracker.get_first_portfolio_snapshot(state.session_id),
         load_trade_journal(state.tracker, state.session_id),
     )
     if not snapshots and not journal.orders:
         raise ToolError("No data in this session yet")
-    # Baseline anchors total_pnl to session start (the windowed fetch drops it
-    # past the row cap); alpha stays windowed and labels its window start.
-    metrics = compute_portfolio_metrics(snapshots, baseline=baseline)
-    alpha = compute_alpha(snapshots)
+    metrics = session_pnl_metrics(snapshots[0] if snapshots else None)  # newest first
+    alpha = compute_alpha(snapshots)  # over the rows fetched; it names the window's start
 
     rts = replay_trades(journal).round_trips
     wins = win_rate(rts)

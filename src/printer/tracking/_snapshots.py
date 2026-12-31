@@ -128,20 +128,6 @@ class SnapshotsMixin(TrackingStoreBase):
         rows = await cursor.fetchall()
         return [row_to_snapshot(r) for r in rows]
 
-    async def get_first_portfolio_snapshot(self, session_id: str) -> PortfolioSnapshot | None:
-        """The session's earliest snapshot — the true P&L baseline.
-
-        Windowed fetches cap at ``MAX_SNAPSHOTS_PER_SESSION`` newest rows, so
-        long sessions lose their start; this is the uncapped anchor for
-        session-cumulative deltas.
-        """
-        cursor = await self._conn.execute(
-            "SELECT * FROM portfolio_snapshots WHERE session_id = ? ORDER BY timestamp ASC LIMIT 1",
-            (session_id,),
-        )
-        row = await cursor.fetchone()
-        return row_to_snapshot(row) if row else None
-
     async def get_latest_portfolio_snapshots_bulk(
         self, session_ids: list[str], *, at_or_before: datetime | None = None
     ) -> dict[str, PortfolioSnapshot]:

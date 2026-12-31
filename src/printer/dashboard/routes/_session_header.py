@@ -15,10 +15,10 @@ from printer.dashboard.routes._data import (
     format_account_data,
     session_header_meta,
 )
-from printer.dashboard.routes._formatting import alpha_summary, order_metrics, session_pnl_metrics
+from printer.dashboard.routes._formatting import alpha_summary, order_metrics
 from printer.dashboard.routes._runs import format_session_cost_summary
 from printer.dashboard.routes._setup import resume_confirms
-from printer.tracking.metrics import RoundTrip, capital_base
+from printer.tracking.metrics import RoundTrip, capital_base, session_pnl_metrics
 from printer.tracking.models import Session
 from printer.tracking.store import TrackingStore
 from printer.trading.models import TERMINAL_ORDER_STATUSES
@@ -54,7 +54,7 @@ async def load_session_header(
     )
     confirms = await resume_confirms(settings, [session])
 
-    total_pnl, total_return = session_pnl_metrics(snapshots)
+    total_pnl, total_return = session_pnl_metrics(snapshots[0] if snapshots else None)
     # When the live account view is unavailable, keep the hero P&L live (matching
     # the always-live overview rows) instead of falling back to a snapshot delta.
     if not account_data and snapshots:

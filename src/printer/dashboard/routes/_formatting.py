@@ -25,7 +25,6 @@ from printer.support.types import AgentRole
 from printer.support.utils import ZERO, dec_str, format_age, pluralize, pnl_fraction, share_price
 from printer.tracking.metrics import (
     RoundTrip,
-    capital_base,
     compute_alpha,
     fee_summary,
     is_shortable_symbol,
@@ -272,18 +271,6 @@ def portfolio_closed_position_to_row(
 
 
 # ── Metric formatting ────────────────────────────────────────────────────────
-
-
-def session_pnl_metrics(
-    snapshots: list[PortfolioSnapshot],
-) -> tuple[Decimal, Decimal]:
-    """Total P&L, zero at the session's birth, and its return (a fraction of the
-    current capital), from the newest of the session's portfolio snapshots."""
-    if not snapshots:
-        return ZERO, ZERO
-    latest = max(snapshots, key=lambda s: s.timestamp)
-    base = capital_base(latest)
-    return latest.total_pnl, latest.total_pnl / base if base > ZERO else ZERO
 
 
 def alpha_summary(snapshots: list[PortfolioSnapshot]) -> dict[str, Any] | None:

@@ -7,13 +7,13 @@ from printer.core.trade_replay import TradeJournal, replay_trades
 from printer.tracking.metrics import (
     RoundTrip,
     compute_alpha,
-    compute_portfolio_metrics,
     expectancy,
     fee_summary,
     format_alpha,
     format_recent_performance,
     max_drawdown,
     profit_factor,
+    session_pnl_metrics,
     session_total_pnl,
     symbol_attribution,
     win_loss_profile,
@@ -139,89 +139,24 @@ def _benchmark_return(snaps: list[PortfolioSnapshot]) -> Decimal:
     return alpha.benchmark_return
 
 
-class TestPortfolioMetrics:
-    def test_empty_snapshots(self) -> None:
-        m = compute_portfolio_metrics([])
-        assert m.total_pnl == Decimal("0")
+class TestSessionPnlMetrics:
+    def test_no_snapshot_yet_is_zero(self) -> None:
+        assert session_pnl_metrics(None) == (Decimal("0"), Decimal("0"))
 
-    def test_pnl_gain(self) -> None:
-        snaps = [
-            _snap(Decimal("100000"), 0, total_pnl=Decimal("0")),
-            _snap(Decimal("101000"), 1, total_pnl=Decimal("1000")),
-            _snap(Decimal("102500"), 2, total_pnl=Decimal("2500")),
-        ]
-        m = compute_portfolio_metrics(snaps)
-        assert m.total_pnl == Decimal("2500")
+    def test_counts_from_zero_at_the_sessions_birth(self) -> None:
+        """The figure a snapshot carries is the P&L since birth, whatever the first
+        snapshot already held."""
+        latest = _snap(Decimal("10500"), 3, total_pnl=Decimal("500"))
+        assert session_pnl_metrics(latest) == (Decimal("500"), Decimal("0.05"))
 
-    def test_pnl_drawdown(self) -> None:
-        snaps = [
-            _snap(Decimal("100000"), 0, total_pnl=Decimal("0")),
-            _snap(Decimal("102000"), 1, total_pnl=Decimal("2000")),
-            _snap(Decimal("99000"), 2, total_pnl=Decimal("-1000")),
-            _snap(Decimal("101000"), 3, total_pnl=Decimal("1000")),
-        ]
-        m = compute_portfolio_metrics(snaps)
-        assert m.total_pnl == Decimal("1000")
+    def test_capital_added_is_not_a_gain(self) -> None:
+        """$10k added to $10,500 leaves the +$500, now over $20,000 of capital: 2.5%."""
+        added = _snap(Decimal("20500"), 2, total_pnl=Decimal("500"))
+        assert session_pnl_metrics(added) == (Decimal("500"), Decimal("0.025"))
 
-    def test_single_snapshot(self) -> None:
-        m = compute_portfolio_metrics([_snap(Decimal("100000"))])
-        assert m.total_pnl == Decimal("0")
-
-    def test_flat_pnl(self) -> None:
-        snaps = [
-            _snap(Decimal("100000"), 0),
-            _snap(Decimal("100000"), 1),
-            _snap(Decimal("100000"), 2),
-        ]
-        m = compute_portfolio_metrics(snaps)
-        assert m.total_pnl == Decimal("0")
-
-    def test_baseline_anchors_pnl_to_session_start(self) -> None:
-        """A capped window that lost the session start must not shrink P&L.
-
-        Mirrors the prod bug: 10k+ snapshots, window holds only the newest N
-        whose first row already carries most of the session's P&L.
-        """
-        window = [
-            _snap(Decimal("10733"), 100, total_pnl=Decimal("733")),
-            _snap(Decimal("10803"), 101, total_pnl=Decimal("803")),
-        ]
-        baseline = _snap(Decimal("10000"), 0, total_pnl=Decimal("0"))
-        m = compute_portfolio_metrics(window, baseline=baseline)
-        assert m.total_pnl == Decimal("803")
-        # Without the baseline it degrades to the windowed delta.
-        assert compute_portfolio_metrics(window).total_pnl == Decimal("70")
-
-    def test_baseline_noop_when_window_reaches_session_start(self) -> None:
-        snaps = [
-            _snap(Decimal("10000"), 0, total_pnl=Decimal("0")),
-            _snap(Decimal("10500"), 1, total_pnl=Decimal("500")),
-        ]
-        m = compute_portfolio_metrics(snaps, baseline=snaps[0])
-        assert m.total_pnl == Decimal("500")
-
-    def test_capital_addition_not_reported_as_pnl(self) -> None:
-        """Bumping capital_allocation mid-session must not show up as gain."""
-        snaps = [
-            _snap(Decimal("10000"), 0, total_pnl=Decimal("0")),
-            _snap(Decimal("10500"), 1, total_pnl=Decimal("500")),
-            # User adds $10k: equity jumps 10500 → 20500 but PnL unchanged.
-            _snap(Decimal("20500"), 2, total_pnl=Decimal("500")),
-        ]
-        m = compute_portfolio_metrics(snaps)
-        assert m.total_pnl == Decimal("500")
-        # Return base = current capital (post-add) = 20500 - 500 = 20000 → 2.5%.
-        assert m.total_return == Decimal("0.025")
-
-    def test_capital_addition_after_loss(self) -> None:
-        """Capital injection after a loss preserves the negative PnL signal."""
-        snaps = [
-            _snap(Decimal("10000"), 0, total_pnl=Decimal("0")),
-            _snap(Decimal("9000"), 1, total_pnl=Decimal("-1000")),
-            _snap(Decimal("19000"), 2, total_pnl=Decimal("-1000")),
-        ]
-        m = compute_portfolio_metrics(snaps)
-        assert m.total_pnl == Decimal("-1000")
+    def test_no_capital_left_reads_no_return(self) -> None:
+        gone = _snap(Decimal("50"), 1, total_pnl=Decimal("50"))
+        assert session_pnl_metrics(gone) == (Decimal("50"), Decimal("0"))
 
 
 class TestComputeAlpha:

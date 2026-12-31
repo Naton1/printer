@@ -364,48 +364,28 @@ def format_recent_performance(days: int, pnl: Decimal, rts: list[RoundTrip]) -> 
     return " | ".join([head, *format_round_trip_stats(rts)])
 
 
-class PortfolioReturn(NamedTuple):
-    """P&L delta and percentage return across a snapshot window."""
-
-    total_pnl: Decimal
-    total_return: Decimal  # fraction of the current capital base
-
-
-def compute_portfolio_metrics(
-    snapshots: list[PortfolioSnapshot],
-    baseline: PortfolioSnapshot | None = None,
-) -> PortfolioReturn:
-    """Compute P&L change across the input window from portfolio snapshots.
-
-    Uses each snapshot's ``total_pnl`` (realized + unrealized, capital-independent)
-    so capital additions or withdrawals don't masquerade as gains/losses.
-    Windowed fetches cap at the newest N rows, so for a long session the
-    window's first snapshot is NOT the session start — pass ``baseline`` (the
-    session's true first snapshot) for session-cumulative P&L; without it the
-    result is a delta across the input window only.
-    """
-    if not snapshots:
-        return PortfolioReturn(ZERO, ZERO)
-
-    # Caller may pass newest-first from DB.
-    sorted_snaps = sorted(snapshots, key=lambda s: s.timestamp)
-
-    anchor = baseline if baseline is not None else sorted_snaps[0]
-    total_pnl = sorted_snaps[-1].total_pnl - anchor.total_pnl
-    # Return base = current capital, so a mid-window capital change doesn't distort the
-    # percentage (keeps this consistent with the headline P&L and alpha).
-    base = capital_base(sorted_snaps[-1])
-    total_return = total_pnl / base if base > ZERO else ZERO
-
-    return PortfolioReturn(total_pnl=total_pnl, total_return=total_return)
-
-
 def session_total_pnl(latest: PortfolioSnapshot | None, live_pnl: Decimal | None) -> Decimal:
     """A session's lifetime P&L, zero at its birth: the live realized+unrealized
     cumulative when priced, else its latest snapshot's; zero without either."""
     if live_pnl is not None:
         return live_pnl
     return latest.total_pnl if latest is not None else ZERO
+
+
+class SessionReturn(NamedTuple):
+    """A session's lifetime P&L, and that as a fraction of its current capital."""
+
+    total_pnl: Decimal
+    total_return: Decimal
+
+
+def session_pnl_metrics(latest: PortfolioSnapshot | None) -> SessionReturn:
+    """A session's lifetime P&L (``session_total_pnl``) and return as of its *latest*
+    snapshot, both zero before its first. On the current capital, as alpha is, so money
+    added or withdrawn counts as neither gain nor loss."""
+    total_pnl = session_total_pnl(latest, live_pnl=None)
+    base = capital_base(latest) if latest is not None else ZERO
+    return SessionReturn(total_pnl, total_pnl / base if base > ZERO else ZERO)
 
 
 def session_equity(latest: PortfolioSnapshot | None, live_pnl: Decimal | None) -> Decimal | None:

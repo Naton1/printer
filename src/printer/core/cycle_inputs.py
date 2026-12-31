@@ -58,10 +58,10 @@ from printer.support.utils import (
 )
 from printer.tracking.metrics import (
     compute_alpha,
-    compute_portfolio_metrics,
     format_alpha,
     format_recent_performance,
     format_round_trip_stats,
+    session_pnl_metrics,
 )
 from printer.tracking.models import (
     AgentNote,
@@ -170,11 +170,7 @@ async def build_performance_context(store: TrackingStore, session_id: str) -> st
             return "Cycles run but no portfolio snapshots yet"
         return ""
 
-    # Anchor P&L to the session's true first snapshot — the windowed fetch
-    # above drops the session start once it exceeds the row cap. Alpha stays
-    # windowed and labels its window start.
-    baseline = await store.get_first_portfolio_snapshot(session_id)
-    metrics = compute_portfolio_metrics(snapshots, baseline=baseline)
+    metrics = session_pnl_metrics(snapshots[0])  # newest first
 
     recent_start = datetime.now(UTC) - _RECENT_WINDOW
     journal, recent_baselines = await asyncio.gather(
@@ -188,7 +184,7 @@ async def build_performance_context(store: TrackingStore, session_id: str) -> st
     lines = [
         f"Orders: {order_count} | P&L: ${metrics.total_pnl:+,.2f}",
     ]
-    alpha = compute_alpha(snapshots)
+    alpha = compute_alpha(snapshots)  # over the rows fetched; it names the window's start
     if alpha is not None:
         lines.append(format_alpha(alpha))
     if dd > 0:
