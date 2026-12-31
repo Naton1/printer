@@ -16,14 +16,14 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
-from typing import TYPE_CHECKING
-from unittest.mock import AsyncMock, MagicMock
+from typing import TYPE_CHECKING, Any
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 import structlog
 from fastapi import FastAPI
 from fastapi.templating import Jinja2Templates
-from httpx import ASGITransport, AsyncClient
+from httpx import ASGITransport, AsyncClient, Response
 
 # Runs before any printer import: paths.py resolves ~/.printer at import. Each
 # pytest process (xdist workers too) gets a throwaway HOME; the operator's .env
@@ -117,6 +117,8 @@ from printer.harnesses.claude_agent_sdk import _CLI_PATH_ENV, resolve_cli  # noq
 from printer.tracking.store import TrackingStore  # noqa: E402
 
 if TYPE_CHECKING:
+    from typer.testing import Result
+
     from printer.demo.server import DemoFiles
 from printer.trading.models import OrderRequest, OrderSide  # noqa: E402
 
@@ -442,6 +444,30 @@ async def dashboard_client(
         if not loopback:
             await client.post("/login", data={"password": TEST_PASSWORD})
         yield client
+
+
+async def run_ctl(app: FastAPI, *argv: str, answer: str | None = None) -> Result:
+    """Run ``printer ctl`` with its requests answered by *app*, on this loop, and
+    *answer* typed at its question. Its logging setup is skipped: it caches every logger
+    first used meanwhile, the server's included, for the rest of the run."""
+    from typer.testing import CliRunner
+
+    from printer.cli import app as cli_app
+
+    loop = asyncio.get_running_loop()
+    async with AsyncClient(transport=ASGITransport(app=app)) as client:
+
+        def request(method: str, url: str, **kwargs: Any) -> Response:
+            sent = client.request(method, url, **kwargs)
+            return asyncio.run_coroutine_threadsafe(sent, loop).result()
+
+        with (
+            patch("printer.cli_ctl.httpx.request", side_effect=request),
+            patch("printer.cli.configure_logging", lambda **_: None),
+        ):
+            return await asyncio.to_thread(
+                CliRunner().invoke, cli_app, ["ctl", *argv], input=answer
+            )
 
 
 @pytest.fixture

@@ -453,6 +453,20 @@ async def record_close(
     }
 
 
+@router.post("/sessions/{session_id}/record-close/preview")
+async def preview_close(
+    session_id: str,
+    manager: Annotated[StrategyManager, Depends(get_manager)],
+    body: RecordCloseRequest,
+) -> dict[str, str]:
+    """What ``record-close`` would book for the same body, as the sentence to confirm,
+    or the refusal it would give. Records nothing."""
+    preview = await commands.preview_close(
+        manager, session_id, body.symbol, body.price, qty=body.qty, fee=body.fee
+    )
+    return {"preview": preview}
+
+
 @router.post("/sessions/{session_id}/wake")
 async def wake_session(
     session_id: str,

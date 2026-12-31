@@ -47,9 +47,11 @@ from printer.brokers.base import Broker
 from printer.config import Settings, effective_risk_limits
 from printer.core.external_close import (
     CloseNotRecordedError,
+    PlannedClose,
     RecordedClose,
     RefusalKind,
     book_symbol,
+    plan_external_close,
     record_external_close,
 )
 from printer.core.fill_alerts import FillAlerts
@@ -756,6 +758,30 @@ class StrategyManager:
         (and the cases ``record_external_close`` refuses), and
         :class:`LiquidationInProgressError` while a liquidation runs.
         """
+        async with self._recording_close(session_id):
+            return await record_external_close(
+                self._store, session_id, book_symbol(symbol), price, qty=qty, fee=fee, note=note
+            )
+
+    async def preview_external_close(
+        self,
+        session_id: str,
+        symbol: str,
+        price: Decimal,
+        *,
+        qty: Decimal | None = None,
+        fee: Decimal = ZERO,
+    ) -> PlannedClose:
+        """What ``record_external_close`` would book, or the refusal it would raise;
+        writes nothing."""
+        async with self._recording_close(session_id):
+            return await plan_external_close(
+                self._store, session_id, book_symbol(symbol), price, qty=qty, fee=fee
+            )
+
+    @contextlib.asynccontextmanager
+    async def _recording_close(self, session_id: str) -> AsyncIterator[None]:
+        """Hold the session's book for a record-close, refusing a missing or trading one."""
         with self._claim_book(session_id, "record-close"):
             session = await self._store.get_session(session_id)
             if session is None:
@@ -771,9 +797,7 @@ class StrategyManager:
                     "can't trade the position meanwhile"
                 )
                 raise CloseNotRecordedError(msg, RefusalKind.CONFLICT)
-            return await record_external_close(
-                self._store, session_id, book_symbol(symbol), price, qty=qty, fee=fee, note=note
-            )
+            yield
 
     @contextlib.contextmanager
     def _claim_book(self, session_id: str, action: str) -> Iterator[None]:

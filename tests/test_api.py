@@ -8,15 +8,13 @@ from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
-from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
-import httpx
 import pytest
 from fastapi import FastAPI
 from fastapi.templating import Jinja2Templates
 from httpx import ASGITransport, AsyncClient
-from typer.testing import CliRunner, Result
+from typer.testing import CliRunner
 
 from printer.brokers.alpaca.client import AlpacaAPIError
 from printer.cli import app as cli_app
@@ -47,6 +45,7 @@ from printer.support.utils import generate_id
 from printer.tracking.models import OperatorOutcome
 from printer.tracking.store import TrackingStore
 from tests.agent_fakes import FakeOpenAIAuth
+from tests.conftest import run_ctl as _ctl
 from tests.helpers import (
     DASHBOARD_URL,
     close_receipt,
@@ -330,24 +329,6 @@ _REPLIED = (
     'On your feedback of 2026-11-16 ("Orders refused at the open: the quote feed lagged…"): '
     + _REPLY
 )
-
-
-async def _ctl(app: FastAPI, *argv: str) -> Result:
-    """Run ``printer ctl`` with its requests answered by *app*, on this loop. Its
-    logging setup is skipped: it caches every logger first used meanwhile, the
-    server's included, for the rest of the run."""
-    loop = asyncio.get_running_loop()
-    async with _anon_client(app) as client:
-
-        def request(method: str, url: str, **kwargs: Any) -> httpx.Response:
-            sent = client.request(method, url, **kwargs)
-            return asyncio.run_coroutine_threadsafe(sent, loop).result()
-
-        with (
-            patch("printer.cli_ctl.httpx.request", side_effect=request),
-            patch("printer.cli.configure_logging", lambda **_: None),
-        ):
-            return await asyncio.to_thread(CliRunner().invoke, cli_app, ["ctl", *argv])
 
 
 class TestFeedbackReply:

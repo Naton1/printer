@@ -43,6 +43,18 @@ class CloseNotRecordedError(Exception):
 
 
 @dataclass(frozen=True, slots=True)
+class PlannedClose:
+    """What recording a close books: *closed* of the *held* quantity, both signed,
+    realizing *pnl* net of the fee."""
+
+    symbol: str
+    held: Decimal
+    closed: Decimal
+    pnl: Decimal
+    realized: Decimal  # what the position had realized before it
+
+
+@dataclass(frozen=True, slots=True)
 class RecordedClose:
     """A recorded close: the signed qty taken off the book, at the price given."""
 
@@ -73,7 +85,7 @@ def close_notice(close: RecordedClose, held: Decimal) -> str:
     )
 
 
-async def record_external_close(
+async def plan_external_close(
     store: TrackingStore,
     session_id: str,
     symbol: str,
@@ -81,19 +93,10 @@ async def record_external_close(
     *,
     qty: Decimal | None = None,
     fee: Decimal = ZERO,
-    note: str | None = None,
-) -> RecordedClose:
-    """Close the session's *symbol* position at *price*, or *qty* of it.
-
-    *price* is the fill price as the broker shows it: per share for an option,
-    the held contract's price for a prediction contract. *fee*, what the broker
-    charged for the close, is folded into the booked price, so realized P&L
-    comes out as Printer's own close books it. The session must not
-    be trading (the caller holds that gate). Raises :class:`CloseNotRecordedError`,
-    writing nothing, when the position isn't held, an order of the session in
-    it is still working, *qty* is more than held, a contract price is above $1,
-    or the position changes before the write.
-    """
+) -> PlannedClose:
+    """What :func:`record_external_close` would book, writing nothing. Raises
+    :class:`CloseNotRecordedError` when the position isn't held, an order of the session
+    in it is still working, *qty* is more than held, or a contract price is above $1."""
     row = await store.get_session_position(session_id, symbol)
     if row is None or row["qty"] == ZERO:
         msg = f"No open {symbol} position in this session"
@@ -119,9 +122,39 @@ async def record_external_close(
         raise CloseNotRecordedError(msg, RefusalKind.INVALID)
 
     closed = held if qty is None else (qty if held > ZERO else -qty)
-    unit_price = position_unit_price(symbol, price) - fee / closed
+    return PlannedClose(
+        symbol=symbol,
+        held=held,
+        closed=closed,
+        pnl=closed * (position_unit_price(symbol, price) - row["avg_entry_price"]) - fee,
+        realized=row["realized_pnl"],
+    )
+
+
+async def record_external_close(
+    store: TrackingStore,
+    session_id: str,
+    symbol: str,
+    price: Decimal,
+    *,
+    qty: Decimal | None = None,
+    fee: Decimal = ZERO,
+    note: str | None = None,
+) -> RecordedClose:
+    """Close the session's *symbol* position at *price*, or *qty* of it.
+
+    *price* is the fill price as the broker shows it: per share for an option,
+    the held contract's price for a prediction contract. *fee*, what the broker
+    charged for the close, is folded into the booked price, so realized P&L
+    comes out as Printer's own close books it. The session must not
+    be trading (the caller holds that gate). Raises :class:`CloseNotRecordedError`,
+    writing nothing, when :func:`plan_external_close` refuses it or the position
+    changes before the write.
+    """
+    plan = await plan_external_close(store, session_id, symbol, price, qty=qty, fee=fee)
+    unit_price = position_unit_price(symbol, price) - fee / plan.closed
     if not await store.virtual_book.record_settlement(
-        session_id, symbol, unit_price, qty=closed, source=SettlementSource.OPERATOR, note=note
+        session_id, symbol, unit_price, qty=plan.closed, source=SettlementSource.OPERATOR, note=note
     ):
         msg = (
             f"The {symbol} position changed while recording, so nothing was recorded — "
@@ -133,18 +166,18 @@ async def record_external_close(
         raise RuntimeError(f"{symbol} position vanished while recording its close")
     close = RecordedClose(
         symbol=symbol,
-        closed=closed,
+        closed=plan.closed,
         price=price,
-        pnl=after["realized_pnl"] - row["realized_pnl"],
+        pnl=after["realized_pnl"] - plan.realized,
         remaining=after["qty"],
     )
-    await store.add_system_notice(session_id, close_notice(close, held))
+    await store.add_system_notice(session_id, close_notice(close, plan.held))
     logger.info(
         "external_close_recorded",
         source="operator",
         session_id=session_id,
         symbol=symbol,
-        qty=str(closed),
+        qty=str(close.closed),
         price=str(price),
         pnl=str(close.pnl),
         remaining=str(close.remaining),

@@ -13,7 +13,7 @@ import socket
 import subprocess
 import sys
 import threading
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
@@ -3005,137 +3005,6 @@ class TestCtlResolveByScope:
         assert "→ example-options-trader 0123456789ab (stopped, started 2026-06-02 13:30)" in (
             result.output
         )
-
-    @staticmethod
-    def _held(symbol: str, qty: str, avg: str) -> Callable[..., httpx.Response]:
-        """The server, holding one position in session 0123456789ab."""
-        list_resp = _mock_response(json_data={"sessions": [_OLD]})
-        detail = _mock_response(
-            json_data={"positions": [{"symbol": symbol, "qty": qty, "avg_entry_price": avg}]}
-        )
-
-        def _mock_request(method: str, url: str, **kwargs: object) -> httpx.Response:
-            return detail if url.endswith("/sessions/0123456789ab") else list_resp
-
-        return _mock_request
-
-    @pytest.mark.parametrize(
-        ("held", "args", "preview"),
-        [
-            (
-                ("NVDA", "10", "100"),
-                ("nvda", "--price", "110", "--fee", "0.05"),
-                "10 of 10 NVDA closed outside Printer at $110, fee $0.05, realizing +$99.95.",
-            ),
-            (
-                ("EXMPL991231C00200000", "2", "250"),
-                ("EXMPL991231C00200000", "--price", "3.10", "--qty", "1", "--fee", "0.07"),
-                (
-                    "1 of 2 EXMPL991231C00200000 closed outside Printer at $3.10, fee $0.07, "
-                    "realizing +$59.93."
-                ),
-            ),
-            (
-                ("EXMPL", "-10", "100"),
-                ("EXMPL", "--price", "90"),
-                "10 of 10 short EXMPL closed outside Printer at $90, fee $0, realizing +$100.00.",
-            ),
-            (  # an option priced per contract instead of per share
-                ("EXMPL991231C00200000", "2", "250"),
-                ("EXMPL991231C00200000", "--price", "310"),
-                (
-                    "2 of 2 EXMPL991231C00200000 closed outside Printer at $310, fee $0, "
-                    "realizing +$61,500.00."
-                ),
-            ),
-            (
-                ("KXEXMPL-27JAN15:no", "3.5", "0.70"),
-                ("KXEXMPL-27JAN15:no", "--price", "0.65", "--fee", "0.06"),
-                (
-                    "3.5 of 3.5 KXEXMPL-27JAN15:no closed outside Printer at $0.65, fee $0.06, "
-                    "realizing -$0.24."
-                ),
-            ),
-        ],
-        ids=["long", "option_part", "short", "option_per_contract", "half_cent"],
-    )
-    def test_record_close_shows_what_it_books(
-        self, held: tuple[str, str, str], args: tuple[str, ...], preview: str
-    ) -> None:
-        with patch("printer.cli_ctl.httpx.request", side_effect=self._held(*held)) as request:
-            result = runner.invoke(app, ["ctl", "record-close", "0123456789ab", *args], input="n\n")
-
-        assert result.exit_code == 0, result.output
-        assert result.output == (
-            "→ example-options-trader 0123456789ab (stopped, started 2026-06-02 13:30)\n"
-            f"{preview}\n"
-            "Nothing is sent to the broker, and this can't be undone. Record it? [y/N]: n\n"
-        )
-        assert all(c.args[0] == "GET" for c in request.call_args_list)
-
-    def test_record_close_without_the_position_asks_nothing(self) -> None:
-        with patch(
-            "printer.cli_ctl.httpx.request", side_effect=self._held("NVDA", "10", "100")
-        ) as request:
-            result = runner.invoke(
-                app, ["ctl", "record-close", "0123456789ab", "AAPL", "--price", "1"]
-            )
-
-        assert result.exit_code == 1
-        assert "No open AAPL position in this session" in result.output
-        assert all(c.args[0] == "GET" for c in request.call_args_list)
-
-    def test_record_close_names_a_bare_ticker_s_book(self) -> None:
-        with patch(
-            "printer.cli_ctl.httpx.request",
-            side_effect=self._held("KXEXMPL-27JAN15:yes", "5", "0.4"),
-        ):
-            result = runner.invoke(
-                app, ["ctl", "record-close", "0123456789ab", "KXEXMPL-27JAN15", "--price", "1"]
-            )
-
-        assert result.exit_code == 1
-        assert (
-            "No open KXEXMPL-27JAN15 position in this session; it holds KXEXMPL-27JAN15:yes"
-            in " ".join(result.output.split())
-        )
-
-    def test_record_close_asks_then_posts_the_close(self) -> None:
-        posted: list[object] = []
-        held = self._held("NVDA", "10", "100")
-
-        def _mock_request(method: str, url: str, **kwargs: object) -> httpx.Response:
-            if method == "GET":
-                return held(method, url)
-            posted.append((url, kwargs["json"]))
-            return _mock_response(
-                json_data={
-                    "symbol": "NVDA",
-                    "qty_closed": "10",
-                    "price": "110",
-                    "pnl": "-8.9",
-                    "qty_after": "0",
-                }
-            )
-
-        args = [
-            *("ctl", "record-close", "0123456789ab", "nvda"),
-            *("--price", "110", "--fee", "0.05", "--note", "x"),
-        ]
-        with patch("printer.cli_ctl.httpx.request", side_effect=_mock_request):
-            declined = runner.invoke(app, args, input="n\n")
-            accepted = runner.invoke(app, [*args, "--yes"])
-
-        assert declined.exit_code == 0, declined.output
-        assert "Nothing is sent to the broker" in declined.output
-        assert accepted.exit_code == 0, accepted.output
-        assert posted == [
-            (
-                "http://127.0.0.1:8080/api/ctl/sessions/0123456789ab/record-close",
-                {"symbol": "nvda", "price": "110", "fee": "0.05", "note": "x"},
-            )
-        ]
-        assert "NVDA: 10 closed at $110, P&L -$8.90; 0 left" in accepted.output
 
     def test_liquidate_asks_first_and_says_what_it_leaves_in_place(self) -> None:
         result, calls = _invoke_against([_OLD], "liquidate", "0123456789ab")

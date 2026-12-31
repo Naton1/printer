@@ -6,11 +6,15 @@ the brokers are mocks that must never be called.
 
 from __future__ import annotations
 
+import contextlib
+import re
+from collections.abc import Callable
 from decimal import Decimal
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 import structlog
+from fastapi import FastAPI
 from fastmcp.exceptions import ToolError
 
 from printer.brokers.alpaca.broker import AlpacaBroker
@@ -45,6 +49,7 @@ from printer.tracking.models import (
 )
 from printer.tracking.store import TrackingStore
 from printer.trading.models import Order, OrderSide, OrderStatus, TimeInForce
+from tests.conftest import TEST_PASSWORD, run_ctl
 from tests.helpers import (
     make_base_state_kwargs,
     make_ctx,
@@ -758,3 +763,190 @@ class TestAfterTheRecord:
 
         assert result is not None and result.closed == 1
         assert [c.args[0] for c in alpaca.close_position.await_args_list] == ["OTHER"]
+
+
+# ── printer ctl record-close, through the real command and API ─────────────
+
+
+class TestCtl:
+    """The operator is asked only about a close the server would record, in its words."""
+
+    @staticmethod
+    async def _run(
+        app: FastAPI, sid: str, *args: str, answer: str | None = None
+    ) -> tuple[int, str]:
+        """The command's exit code and what it printed, unwrapped, after naming the
+        session. The server logs to the same captured output: its lines are dropped."""
+        result = await run_ctl(
+            app, "--password", TEST_PASSWORD, "record-close", sid, *args, answer=answer
+        )
+        said = [line for line in result.output.splitlines() if not re.match(r"\d{4}-\d\d-", line)]
+        return result.exit_code, " ".join(" ".join(said).split()).partition(") ")[2]
+
+    @staticmethod
+    async def _unrecorded(store: TrackingStore, sid: str) -> bool:
+        return not (await store.get_session_settlements(sid) or await _notices(store, sid))
+
+    @pytest.mark.parametrize(
+        ("market", "held", "args", "question", "recorded"),
+        [
+            (
+                MarketType.STOCKS,
+                ("NVDA", "10", "100"),
+                ("nvda", "--price", "110", "--fee", "0.05"),
+                "10 of 10 NVDA closed outside Printer at $110, fee $0.05, realizing +$99.95.",
+                "NVDA: 10 closed at $110, P&L +$99.95; 0 left",
+            ),
+            (
+                MarketType.OPTIONS,
+                (_LIVE_CALL, "2", "2.50"),
+                (_LIVE_CALL, "--price", "3.10", "--qty", "1.0", "--fee", "0.07"),
+                (
+                    f"1.0 of 2 {_LIVE_CALL} closed outside Printer at $3.10, fee $0.07, "
+                    "realizing +$59.93."
+                ),
+                f"{_LIVE_CALL}: 1 closed at $3.1, P&L +$59.93; 1 left",
+            ),
+            (
+                MarketType.STOCKS,
+                ("EXMPL", "-10", "100"),
+                ("EXMPL", "--price", "90"),
+                "10 of 10 short EXMPL closed outside Printer at $90, fee $0, realizing +$100.00.",
+                "EXMPL: -10 closed at $90, P&L +$100.00; 0 left",
+            ),
+            (  # an option priced per contract instead of per share
+                MarketType.OPTIONS,
+                (_LIVE_CALL, "2", "2.50"),
+                (_LIVE_CALL, "--price", "310"),
+                (
+                    f"2 of 2 {_LIVE_CALL} closed outside Printer at $310, fee $0, "
+                    "realizing +$61,500.00."
+                ),
+                f"{_LIVE_CALL}: 2 closed at $310, P&L +$61,500.00; 0 left",
+            ),
+            (
+                MarketType.PREDICTION,
+                ("KXEXMPL-27JAN15:no", "3.5", "0.70"),
+                ("KXEXMPL-27JAN15:no", "--price", "0.65", "--fee", "0.06"),
+                (
+                    "3.5 of 3.5 KXEXMPL-27JAN15:no closed outside Printer at $0.65, fee $0.06, "
+                    "realizing -$0.24."
+                ),
+                "KXEXMPL-27JAN15:no: 3.5 closed at $0.65, P&L -$0.24; 0 left",
+            ),
+        ],
+        ids=["long", "option_part", "short", "option_per_contract", "half_cent"],
+    )
+    async def test_asks_with_what_it_then_books(
+        self,
+        manager: StrategyManager,
+        tracking_store: TrackingStore,
+        make_app: Callable[..., FastAPI],
+        market: MarketType,
+        held: tuple[str, str, str],
+        args: tuple[str, ...],
+        question: str,
+        recorded: str,
+    ) -> None:
+        sid = await _stopped_session(tracking_store, market)
+        await _hold(tracking_store, sid, *held)
+        app = make_app(manager=manager)
+        asks = (
+            f"{question} Nothing is sent to the broker, and this can't be undone. Record it? [y/N]:"
+        )
+
+        assert await self._run(app, sid, *args, answer="n\n") == (0, f"{asks} n")
+        assert await self._unrecorded(tracking_store, sid)
+
+        accepted = await self._run(app, sid, *args, "--note", "why", answer="y\n")
+        assert accepted == (0, f"{asks} y Recorded {recorded}")
+        [settled] = await tracking_store.get_session_settlements(sid)
+        assert (settled.source, settled.note) == (SettlementSource.OPERATOR, "why")
+
+    async def test_yes_records_without_a_preview(
+        self,
+        manager: StrategyManager,
+        tracking_store: TrackingStore,
+        make_app: Callable[..., FastAPI],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        sid = await _stopped_session(tracking_store, MarketType.STOCKS)
+        await _hold(tracking_store, sid, "EXMPL", "10", "100")
+        monkeypatch.setattr(manager, "preview_external_close", None)
+        said = await self._run(make_app(manager=manager), sid, "EXMPL", "--price", "110", "-y")
+        assert said == (0, "Recorded EXMPL: 10 closed at $110, P&L +$100.00; 0 left")
+
+    @pytest.mark.parametrize(
+        ("held", "args", "reason"),
+        [
+            ("EXMPL", ("OTHER", "--price", "1"), "No open OTHER position in this session"),
+            (
+                "KXEXMPL-27JAN15:no",
+                ("KXEXMPL-27JAN15", "--price", "0.5"),
+                "No open KXEXMPL-27JAN15 position in this session; it holds KXEXMPL-27JAN15:no",
+            ),
+            (
+                "EXMPL",
+                ("EXMPL", "--price", "110", "--qty", "11"),
+                "Can't record closing 11 of EXMPL: the session holds 10",
+            ),
+            (
+                "KXEXMPL-27JAN15:no",
+                ("KXEXMPL-27JAN15:no", "--price", "55"),
+                "A contract's price is at most $1, not $55",
+            ),
+            ("EXMPL", ("EXMPL", "--price", "ten"), "price: Input should be a valid decimal"),
+        ],
+        ids=["no_position", "bare_ticker", "more_than_held", "contract_price", "not_a_number"],
+    )
+    async def test_a_close_it_would_refuse_is_refused_before_the_question(
+        self,
+        manager: StrategyManager,
+        tracking_store: TrackingStore,
+        make_app: Callable[..., FastAPI],
+        held: str,
+        args: tuple[str, ...],
+        reason: str,
+    ) -> None:
+        market = MarketType.PREDICTION if ":" in held else MarketType.STOCKS
+        sid = await _stopped_session(tracking_store, market)
+        await _hold(tracking_store, sid, held, "10", "0.40")
+        app = make_app(manager=manager)
+        asked = await self._run(app, sid, *args, answer="y\n")
+        assert asked == await self._run(app, sid, *args, "--yes") == (1, f"Error: {reason}")
+        assert await self._unrecorded(tracking_store, sid)
+
+    @pytest.mark.parametrize("state", ["running", "working order", "being liquidated"])
+    async def test_a_session_it_would_refuse_is_refused_before_the_question(
+        self,
+        manager: StrategyManager,
+        tracking_store: TrackingStore,
+        make_app: Callable[..., FastAPI],
+        state: str,
+    ) -> None:
+        sid = await _stopped_session(tracking_store, MarketType.STOCKS)
+        await _hold(tracking_store, sid, "EXMPL", "10", "100")
+        claim: contextlib.AbstractContextManager[None] = contextlib.nullcontext()
+        if state == "running":
+            await tracking_store.reopen_session(
+                sid, harness="noop", model="m", markets=frozenset({MarketType.STOCKS})
+            )
+            reason = (
+                f"Session {sid} isn't stopped: stop it first, so its agent can't trade the "
+                "position meanwhile"
+            )
+        elif state == "working order":
+            await _hold(tracking_store, sid, "EXMPL", "-10", "120", status="new")
+            reason = (
+                "EXMPL has 1 working order in this session: record the close once it has "
+                "ended, or a late fill would count twice"
+            )
+        else:
+            claim = manager._claim_book(sid, "liquidation")
+            reason = f"A liquidation of session {sid} is already in progress"
+        app = make_app(manager=manager)
+        with claim:
+            asked = await self._run(app, sid, "EXMPL", "--price", "110", answer="y\n")
+            assert asked == (1, f"Error: {reason}")
+            assert asked == await self._run(app, sid, "EXMPL", "--price", "110", "--yes")
+        assert await self._unrecorded(tracking_store, sid)

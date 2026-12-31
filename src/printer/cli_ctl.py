@@ -8,7 +8,7 @@ import shutil
 import subprocess
 import time
 from dataclasses import dataclass
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 from enum import StrEnum
 from pathlib import Path
 from typing import Annotated, Any, NoReturn, cast
@@ -26,7 +26,6 @@ from printer.support.utils import (
     error_text,
     format_error_details,
     pluralize,
-    position_unit_price,
 )
 from printer.tracking.models import (
     FEEDBACK_QUEUE_CATEGORIES,
@@ -710,34 +709,6 @@ def adjust_position(
     console.print("[bold green]Adjusted[/bold green]", _literal(change))
 
 
-def _close_preview(
-    cfg: CtlConfig, session_id: str, symbol: str, price: str, qty: str | None, fee: str | None
-) -> str:
-    """What recording the close books, from the position the session holds."""
-    data = _api_request(cfg, "GET", f"/api/ctl/sessions/{session_id}").json()
-    held_row = next((p for p in data["positions"] if p["symbol"].upper() == symbol.upper()), None)
-    if held_row is None:
-        msg = f"No open {symbol} position in this session"
-        books = [p["symbol"] for p in data["positions"] if p["symbol"].startswith(f"{symbol}:")]
-        if books:
-            msg += f"; it holds {', '.join(books)}"
-        console.print("[red]Error:[/red]", _literal(msg))
-        raise typer.Exit(1)
-    try:
-        held, avg = Decimal(held_row["qty"]), Decimal(held_row["avg_entry_price"])
-        closing = abs(held) if qty is None else Decimal(qty)
-        charged = Decimal(fee or 0)
-        closed = closing if held > 0 else -closing
-        pnl = closed * (position_unit_price(held_row["symbol"], Decimal(price)) - avg) - charged
-    except InvalidOperation:
-        raise typer.BadParameter("--price, --qty and --fee take numbers") from None
-    short = " short" if held < 0 else ""
-    return (
-        f"{closing} of {abs(held)}{short} {held_row['symbol']} closed "
-        f"outside Printer at ${price}, fee ${charged}, realizing {fmt_pnl(pnl)['value']}."
-    )
-
-
 @ctl_app.command("record-close")
 def record_close(
     ctx: typer.Context,
@@ -779,11 +750,6 @@ def record_close(
     """
     cfg: CtlConfig = ctx.obj
     session_id = _resolve_target(cfg, target, _EXACT)
-    if not yes and not typer.confirm(
-        f"{_close_preview(cfg, session_id, symbol, price, qty, fee)}\n"
-        "Nothing is sent to the broker, and this can't be undone. Record it?"
-    ):
-        raise typer.Exit(0)
     body: dict[str, object] = {"symbol": symbol, "price": price}
     if qty is not None:
         body["qty"] = qty
@@ -791,7 +757,14 @@ def record_close(
         body["fee"] = fee
     if note:
         body["note"] = note
-    resp = _api_request(cfg, "POST", f"/api/ctl/sessions/{session_id}/record-close", json_body=body)
+    path = f"/api/ctl/sessions/{session_id}/record-close"
+    if not yes:
+        preview = _api_request(cfg, "POST", f"{path}/preview", json_body=body).json()["preview"]
+        if not typer.confirm(
+            f"{preview}\nNothing is sent to the broker, and this can't be undone. Record it?"
+        ):
+            raise typer.Exit(0)
+    resp = _api_request(cfg, "POST", path, json_body=body)
     result = resp.json()
     change = (
         f"{result['symbol']}: {result['qty_closed']} closed at ${result['price']}, "

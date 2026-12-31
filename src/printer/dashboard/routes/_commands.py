@@ -4,7 +4,8 @@ Each runs one action and returns its result, or raises ``HTTPException`` with
 the status and the message the operator sees.
 """
 
-from collections.abc import Awaitable
+from collections.abc import Awaitable, Iterator
+from contextlib import contextmanager
 from datetime import UTC
 from decimal import Decimal
 
@@ -17,9 +18,10 @@ from printer.core.manager import (
     StartRefusedError,
     StrategyManager,
 )
+from printer.dashboard.formatters import fmt_pnl
 from printer.dashboard.routes._ops import parse_outcome
 from printer.support.text import truncate
-from printer.support.utils import dec_str, pluralize
+from printer.support.utils import ZERO, dec_str, pluralize
 from printer.tracking.models import AgentFeedback, OperatorOutcome, OpsFindingRow
 from printer.tracking.store import TrackingStore
 
@@ -240,10 +242,38 @@ async def record_close(
 ) -> RecordedClose:
     """Record that a stopped session's position, or *qty* of it, was closed outside
     Printer at *price*, charged *fee*. Writes the book only; nothing goes to the broker."""
-    try:
+    with _refused_close():
         return await manager.record_external_close(
             session_id, symbol, price, qty=qty, fee=fee, note=note
         )
+
+
+async def preview_close(
+    manager: StrategyManager,
+    session_id: str,
+    symbol: str,
+    price: Decimal,
+    *,
+    qty: Decimal | None,
+    fee: Decimal,
+) -> str:
+    """The sentence the operator confirms before ``record_close`` books the same close,
+    refused as that would be. Writes nothing."""
+    with _refused_close():
+        plan = await manager.preview_external_close(session_id, symbol, price, qty=qty, fee=fee)
+    held = dec_str(abs(plan.held))
+    short = " short" if plan.held < ZERO else ""
+    return (
+        f"{held if qty is None else format(qty, 'f')} of {held}{short} {plan.symbol} closed "
+        f"outside Printer at ${price:f}, fee ${fee:f}, realizing {fmt_pnl(plan.pnl)['value']}."
+    )
+
+
+@contextmanager
+def _refused_close() -> Iterator[None]:
+    """A close the manager refuses, as the status and the reason the operator sees."""
+    try:
+        yield
     except CloseNotRecordedError as exc:
         raise HTTPException(_REFUSAL_STATUS[exc.kind], detail=str(exc)) from None
     except LiquidationInProgressError as exc:
