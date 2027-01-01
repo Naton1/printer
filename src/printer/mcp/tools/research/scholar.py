@@ -28,8 +28,6 @@ _MAX_LIMIT = 25
 # Over-fetch for citation re-sort. /paper/search caps at 100 — pull the BM25 top
 # and re-rank by cites so canonical papers surface within the topic-relevant set.
 _OVERFETCH_FOR_CITATIONS = 100
-# year_min upper bound: current year + 1 (typo guard; future years just return empty).
-_MAX_YEAR = datetime.now(UTC).year + 1
 
 SortBy = Literal["relevance", "citations"]
 
@@ -74,6 +72,9 @@ class ScholarClient(AsyncHttpClient):
             "fields": _S2_FIELDS,
         }
         if year_min is not None:
+            # Checked here, not in the schema: a limit there would change with the date.
+            if year_min > datetime.now(UTC).year + 1:
+                raise ToolError(f"year_min {year_min} is in the future")
             params["year"] = f"{year_min}-"
 
         headers = {"x-api-key": self._api_key}
@@ -152,7 +153,6 @@ async def search_papers(
             description="Optional earliest publication year (inclusive). E.g. 2015 "
             "to exclude older results. Omit for no year filter.",
             ge=1900,
-            le=_MAX_YEAR,
         ),
     ] = None,
     limit: Annotated[

@@ -1,5 +1,6 @@
 """Tests for the Semantic Scholar paper search MCP tool."""
 
+from datetime import UTC, datetime
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -118,6 +119,20 @@ class TestScholarClient:
 
         params = http.get.call_args.kwargs["params"]
         assert params["year"] == "2015-"
+
+    async def test_a_year_in_the_future_is_refused_before_any_request(
+        self, client: ScholarClient, http: AsyncMock
+    ) -> None:
+        http.get.return_value = mock_response(200, _SAMPLE_S2_RESPONSE)
+        next_year = datetime.now(UTC).year + 1
+
+        await client.search("test", year_min=next_year, limit=10)
+        assert http.get.call_args.kwargs["params"]["year"] == f"{next_year}-"
+
+        http.get.reset_mock()
+        with pytest.raises(ToolError, match=f"year_min {next_year + 1} is in the future"):
+            await client.search("test", year_min=next_year + 1, limit=10)
+        http.get.assert_not_called()
 
     async def test_relevance_uses_search_endpoint_with_user_limit(
         self, client: ScholarClient, http: AsyncMock

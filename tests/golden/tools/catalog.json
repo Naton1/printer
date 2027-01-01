@@ -3139,7 +3139,6 @@
         "year_min": {
           "anyOf": [
             {
-              "maximum": 2027,
               "minimum": 1900,
               "type": "integer"
             },

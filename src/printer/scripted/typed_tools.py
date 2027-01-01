@@ -4304,7 +4304,7 @@ class TypedTools:
 
         Parameters:
             query: Search query (free text). E.g. 'volatility risk premium', 'momentum factor crashes', 'binary option mispricing'. Matched against title and abstract via BM25. Avoid hyphenated terms — write 'out of the money' not 'out-of-the-money' (Semantic Scholar drops hyphenated tokens). Multi-word queries narrow results — single common words ('momentum') may return cross-domain results; add a finance discriminator ('momentum factor').
-            year_min: Optional earliest publication year (inclusive). E.g. 2015 to exclude older results. Omit for no year filter. (>=1900, <=2027)
+            year_min: Optional earliest publication year (inclusive). E.g. 2015 to exclude older results. Omit for no year filter. (>=1900)
             limit: Max number of papers to return (1-25, default 10). (>=1, <=25)
             sort_by: 'relevance' (default) ranks by text-match + recency — best for specific questions. 'citations' ranks by citation count — best for surveying an established literature where you want canonical foundational papers. (one of: 'relevance', 'citations')
         """
